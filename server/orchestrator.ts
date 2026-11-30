@@ -449,6 +449,9 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     }
     move(rec, 'PRODUCTION', 'server', `Production run ${run}: ${pass === 'done' ? 'corrections' : passInfo(pass).label}`);
     rec.o = { ...rec.o, productionRuns: run, registry: markExecuting(rec.o.registry, active) };
+    // Saved at once: a restart while the run is being set up must still see that a run was under way.
+    await save(rec);
+    if (cancelled(rec)) return;
 
     let referenceFile: string | null = null;
     if (rec.job.reference) {
@@ -871,7 +874,7 @@ ${rulesBlock(rec.job.studioRules)}`;
       track(() => conceptRound(rec, note || null), rec);
     } else {
       const registry = unblock(rec.o.registry);
-      rec.o = { ...rec.o, blocker: null, resumeTo: null, registry, corrections: [...openDefects(registry), ...(note ? [`Designer: ${note}`] : [])] };
+      rec.o = { ...rec.o, blocker: null, resumeTo: null, registry, corrections: [...openDefects(registry, activeStages(rec.o.pass ?? 'comp')), ...(note ? [`Designer: ${note}`] : [])] };
       await save(rec);
       enqueue(rec);
     }

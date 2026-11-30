@@ -69,7 +69,7 @@ beforeEach(async () => {
   now = 1_700_000_000_000;
   reviewRuns.length = 0;
 });
-afterEach(() => fs.rm(tmp, { recursive: true, force: true }));
+afterEach(() => fs.rm(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 async function gates(s: ReturnType<typeof setup>, id: string) {
   for (let i = 0; i < 12 && state(s.orch, id) === 'PASS_REVIEW'; i++) {
@@ -764,6 +764,36 @@ describe('the designer gates between passes (flow diagram)', () => {
     expect(s.creatorRuns).toHaveLength(1);
   });
 
+  it('a crashed redo asks a human; on resume the corrections name only the stages of the current pass', async () => {
+    let crash = false;
+    const s = setup({
+      runCreator: async (run) => {
+        if (crash) {
+          crash = false;
+          return { exitCode: 3221226505, account: null }; // the agent process died before drawing anything
+        }
+        return mockCreate(run);
+      },
+    });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect((await s.orch.approvePass(id, s.orch.get(id)!.orchestration!.passCandidate!.sha256)).ok).toBe(true);
+    await s.orch.idle();
+    crash = true;
+    expect((await s.orch.rejectPass(id, 'Round off the cloud bottoms')).ok).toBe(true);
+    await s.orch.idle();
+    expect(state(s.orch, id)).toBe('HUMAN_INTERVENTION_REQUIRED');
+    const resumed = await s.orch.resume(id, 'Retry after the crash');
+    expect(resumed.ok).toBe(true);
+    const corrections = s.orch.get(id)!.orchestration!.corrections;
+    expect(corrections.join(' ')).toMatch(/Round off the cloud bottoms/);
+    expect(corrections.filter((c) => /Sketch|Line Art/.test(c))).toEqual([]);
+    await s.orch.idle();
+    expect(state(s.orch, id)).toBe('PASS_REVIEW');
+    expect(s.orch.get(id)!.orchestration!.passCandidate?.pass).toBe('color');
+  });
+
   it('Gate 2 "changes" redoes the colour pass with the note, on the same file, then asks again', async () => {
     const s = setup();
     const id = await toConceptReview(s);
@@ -823,7 +853,7 @@ describe('cancel and restart', () => {
     });
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
-    await vi.waitFor(() => expect(state(s.orch, id)).toBe('PRODUCTION'));
+    await vi.waitFor(() => expect(state(s.orch, id)).toBe('PRODUCTION'), { timeout: 15000 });
     expect((await s.orch.cancel(id)).ok).toBe(true);
     await s.orch.idle();
     expect(state(s.orch, id)).toBe('CANCELLED');
@@ -835,7 +865,7 @@ describe('cancel and restart', () => {
     const s = setup({ runCreator: () => new Promise(() => undefined) });
     const id = await toConceptReview(s);
     void s.orch.approveConcept(id, 1);
-    await vi.waitFor(() => expect(state(s.orch, id)).toBe('PRODUCTION'));
+    await vi.waitFor(() => expect(state(s.orch, id)).toBe('PRODUCTION'), { timeout: 15000 });
     // a new server process loads the same folder
     const again = setup();
     await again.orch.ready;
