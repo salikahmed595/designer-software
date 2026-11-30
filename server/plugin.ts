@@ -44,6 +44,7 @@ import { openAiKeyStatus, realDeps } from './agents';
 import { mockConcept, mockCreate, mockReviewFinal, mockVerify } from './mock-runner';
 import { maxStageCorrections } from '../src/state/quality';
 import { createOrchestrator } from './orchestrator';
+import { readStudioRules } from './rules';
 import { forbidsAi } from '../src/state/orchestration';
 import { ensureDesignAssets } from './assets';
 import {
@@ -134,6 +135,7 @@ export function productionBridge(): Plugin {
   const orch = createOrchestrator({
     jobsDir,
     referencesDir: path.resolve(process.env.LUMORA_REFERENCES_DIR ?? 'production/references'),
+    studioRules: () => readStudioRules(path.resolve(process.env.LUMORA_RULES_FILE ?? 'production/rules.md')),
     maxStageCorrections: maxStageCorrections(process.env),
     canRun: () => runner !== 'off',
     runnerKind: () => runner,

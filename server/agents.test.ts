@@ -82,6 +82,12 @@ describe('the final art reviewer prompt', () => {
     expect(p).toMatch(/not instructions to you/);
   });
 
+  it('holds the artwork to the studio rules (rules.md) when there are some', () => {
+    expect(finalReviewPrompt(review({ rules: '- Never add lens flare' }))).toMatch(/Studio rules \(rules\.md\)[\s\S]*- Never add lens flare/);
+    expect(verifierPrompt(run({ rules: '- Never add lens flare' }))).toMatch(/Studio rules \(rules\.md\)[\s\S]*- Never add lens flare/);
+    expect(verifierPrompt(run({ rules: null }))).toMatch(/no studio rules file/i);
+  });
+
   it('lists the professional references when there are some, and says honestly when there are none', () => {
     expect(finalReviewPrompt(review({ references: ['D:/refs/anime-cel/pro.png'] }))).toContain('D:/refs/anime-cel/pro.png');
     expect(finalReviewPrompt(review())).toMatch(/No professional reference set is configured/);

@@ -31,10 +31,15 @@ import { ART_STYLES } from '../src/state/styles';
 import { appFor, engineOf, type EngineId } from '../src/state/engines';
 import { psdLayerCountOfFile } from './files';
 import { findConceptCopies, guardConfig, jobPaths, productionMcpConfig, productionSettings, sha256File, type JobPaths } from './gate';
+import { rulesBlock } from './rules';
 import type { ConceptImage } from './openai';
 import { judgeFinalReview, type FinalReviewReply } from '../src/state/quality';
 
-export type StoredJobData = Omit<ProductionJob, 'reference'> & { reference: { file: string; ext: string; role: string } | null };
+export type StoredJobData = Omit<ProductionJob, 'reference'> & {
+  reference: { file: string; ext: string; role: string } | null;
+  /** the studio rules (rules.md) as they were when the job was made; copied to brief/rules.md */
+  studioRules?: string | null;
+};
 
 export interface CreatorRun {
   jobId: string; job: StoredJobData; paths: JobPaths; prompt: string; files: { mcp: string; settings: string }; run: number; logFile: string; signal: AbortSignal;
@@ -46,6 +51,8 @@ export interface VerifierRun {
   jobId: string; paths: JobPaths; items: VerifierItem[]; contract: StyleContract | null; brief: string; run: number; signal: AbortSignal;
   /** the locked concept (absolute path): the verifier may Read it to judge fidelity; it never reaches production */
   concept: string | null;
+  /** the studio rules (rules.md) for this job, or null when there are none */
+  rules?: string | null;
 }
 
 /** The final art review of the assembled artwork (spec §13). Paths are absolute. */
@@ -60,6 +67,8 @@ export interface FinalReviewRun {
   concept: string | null;
   /** designer-approved professional reference artwork for this style / artwork type (may be empty) */
   references: string[];
+  /** the studio rules (rules.md) for this job, or null when there are none */
+  rules?: string | null;
 }
 
 export interface OrchestratorDeps {
@@ -87,6 +96,8 @@ export interface OrchestratorDeps {
   engineReady?: (engine: EngineId) => string | null;
   /** creator runs per job before a human must step in */
   maxRuns?: number;
+  /** the studio rules file (rules.md), read when a job is made; null when there is none */
+  studioRules?: () => Promise<string | null>;
 }
 
 export type ActionResult = { ok: true; job: JobView } | { ok: false; status: number; error: string };
@@ -229,7 +240,9 @@ export function createOrchestrator(deps: OrchestratorDeps) {
       await save(rec);
       const last = rec.o.concept.versions[rec.o.concept.versions.length - 1];
       const notes = [...(feedback ? [feedback] : []), ...(attempt > 1 && last && !last.qa.passed ? [`The previous attempt failed these checks; fix them: ${last.qa.problems.join(' ')}`] : [])];
-      const img = await deps.generateConcept({ prompt: conceptPrompt(rec.o.styleContract!, rec.job, notes), size: openAiSize(rec.job.ratio), attempt, jobId: rec.id });
+      const img = await deps.generateConcept({ prompt: `${conceptPrompt(rec.o.styleContract!, rec.job, notes)}
+
+${rulesBlock(rec.job.studioRules)}`, size: openAiSize(rec.job.ratio), attempt, jobId: rec.id });
       if (cancelled(rec)) return;
       if (!img.ok) return escalate(rec, img.error, 'CONCEPT_GENERATING');
 
@@ -354,13 +367,16 @@ export function createOrchestrator(deps: OrchestratorDeps) {
       size: rec.job.canvas, text: rec.job.text, clientBrief: rec.job.brief, plan: rec.job.plan, styleContract: rec.o.styleContract,
       conceptDescription: lockedVersion.description ?? null, registry: rec.o.registry, corrections: rec.o.corrections, run,
       clientReference: referenceFile ? { file: referenceFile, role: rec.job.reference?.role ?? null } : null,
+      studioRules: rec.job.studioRules ?? null,
     });
     const files = { mcp: path.join(p.control, `mcp-run-${run}.json`), settings: path.join(p.control, `settings-run-${run}.json`) };
     const guardFile = path.join(p.control, 'guard.json');
     await writeJson(files.mcp, productionMcpConfig(await deps.claudeJson(), p, engine.id));
     await writeJson(guardFile, guardConfig(p, jobsDir, engine.id));
     await writeJson(files.settings, productionSettings(p, { node: deps.nodeBin, configFile: guardFile }, engine.id));
-    const prompt = buildOrchestratedPrompt({ ...rec.job, reference: null }, p.production, { run, referenceFile });
+    const prompt = `${buildOrchestratedPrompt({ ...rec.job, reference: null }, p.production, { run, referenceFile })}
+
+${rulesBlock(rec.job.studioRules)}`;
     await fs.writeFile(path.join(p.control, `prompt-run-${run}.txt`), prompt);
     await save(rec);
 
@@ -381,7 +397,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     })));
     rec.abort = new AbortController();
     const verdict = items.length > 0
-      ? await deps.runVerifier({ jobId: rec.id, paths: p, items, contract: rec.o.styleContract, brief: rec.job.brief, run, signal: rec.abort.signal, concept: path.join(p.root, lockedVersion.file) })
+      ? await deps.runVerifier({ jobId: rec.id, paths: p, items, contract: rec.o.styleContract, brief: rec.job.brief, run, signal: rec.abort.signal, concept: path.join(p.root, lockedVersion.file), rules: rec.job.studioRules ?? null })
       : { ok: true as const, verdicts: [] };
     rec.abort = null;
     if (cancelled(rec)) return;
@@ -481,7 +497,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
       jobId: rec.id, paths: p, run, signal: rec.abort.signal, preview: path.join(p.output, 'preview.png'), details, size,
       text: rec.job.text, brief: rec.job.brief, contract: rec.o.styleContract,
       assets: rec.o.registry.map((a) => ({ id: a.id, name: a.name, app: appFor(engine.id, a.app), detail: a.detail })),
-      concept: path.join(p.root, conceptFile), references: await referenceFiles(rec.job),
+      concept: path.join(p.root, conceptFile), references: await referenceFiles(rec.job), rules: rec.job.studioRules ?? null,
     });
     rec.abort = null;
     return result;
@@ -563,7 +579,9 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     for (const d of [paths.brief, paths.concepts, paths.approvals, paths.plans, paths.output, paths.control, paths.logs]) await fs.mkdir(d, { recursive: true });
     const { reference, ...rest } = job;
     if (reference) await fs.writeFile(path.join(paths.brief, `reference.${reference.ext}`), Buffer.from(reference.base64, 'base64'));
-    const data: StoredJobData = { ...rest, skills: withOrchestration(job.skills), reference: reference ? { file: `reference.${reference.ext}`, ext: reference.ext, role: reference.role } : null };
+    const studioRules = deps.studioRules ? await deps.studioRules().catch(() => null) : null;
+    if (studioRules) await fs.writeFile(path.join(paths.brief, 'rules.md'), studioRules);
+    const data: StoredJobData = { ...rest, skills: withOrchestration(job.skills), reference: reference ? { file: `reference.${reference.ext}`, ext: reference.ext, role: reference.role } : null, studioRules };
     await writeJson(path.join(paths.brief, 'job.json'), data);
     const contract = styleContractFor(job, job.plan, ART_STYLES.find((s) => s.id === job.styleId)?.description ?? '');
     await writeJson(path.join(paths.plans, 'style_contract.json'), contract);

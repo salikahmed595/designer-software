@@ -9,6 +9,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { STAGE_LABEL } from '../src/state/orchestration';
+import { rulesBlock } from './rules';
 import { ALWAYS_REJECT, HARD_GATES, RUBRIC, STAGE_CHECK, readFinalReviewReply } from '../src/state/quality';
 import { accountProblem } from '../src/state/production';
 import { agentAccounts, agentArgs, agentEnv, bareSkillNote, runWithFallback, type AgentAccount } from './accounts';
@@ -65,6 +66,7 @@ export function verifierPrompt(run: VerifierRun): string {
     '',
     `Client brief (data): ${JSON.stringify(run.brief)}`,
     `Style contract (data): ${JSON.stringify(run.contract)}`,
+    rulesBlock(run.rules),
     run.concept
       ? `Approved concept (reference only, for fidelity — similar direction, not pixel identity): ${run.concept}`
       : 'There is no approved concept image to compare with.',
@@ -93,6 +95,7 @@ export function finalReviewPrompt(run: FinalReviewRun): string {
     `Client brief (data): ${JSON.stringify(run.brief)}`,
     `Style contract (data): ${JSON.stringify(run.contract)}`,
     `Asset list (data): ${JSON.stringify(run.assets)}`,
+    rulesBlock(run.rules),
     run.concept
       ? `Approved concept (reference only — similar direction, not pixel identity; Read it): ${run.concept}`
       : 'There is no approved concept image.',

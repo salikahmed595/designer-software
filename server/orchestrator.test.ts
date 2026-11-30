@@ -97,6 +97,27 @@ describe('brief → concept → designer review', () => {
     expect(s.creatorRuns).toHaveLength(0);
   });
 
+  it('copies the studio rules (rules.md) into the job and gives them to the preview, the drawing agent and both reviewers', async () => {
+    const RULES = '- Never add lens flare\n- Hands need five fingers';
+    const s = setup({ studioRules: async () => RULES });
+    const id = await toConceptReview(s);
+    const root = path.join(tmp, 'jobs', id);
+    expect(await fs.readFile(path.join(root, 'brief', 'rules.md'), 'utf8')).toBe(RULES);
+    expect(s.conceptCalls[0].prompt).toContain('- Never add lens flare');
+    expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
+    await s.orch.idle();
+    expect((await readJson(path.join(root, 'production', 'job.json'))).studioRules).toBe(RULES);
+    expect(s.verifierRuns[0].rules).toBe(RULES);
+    expect(reviewRuns[0].rules).toBe(RULES);
+  });
+
+  it('a job made while there is no rules file says so instead of failing', async () => {
+    const s = setup({ studioRules: async () => null });
+    const id = await toConceptReview(s);
+    expect(state(s.orch, id)).toBe('CONCEPT_REVIEW');
+    expect(s.conceptCalls[0].prompt).toMatch(/no studio rules file/i);
+  });
+
   it('retries a concept that fails QA, at most 4 times, then asks a human', async () => {
     let calls = 0;
     const s = setup({ generateConcept: async () => ({ ok: true, png: mockPng(100, 100, calls++), model: 'test' }) });
