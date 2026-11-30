@@ -186,6 +186,7 @@ test('the whole job: choose artwork → brief → send → finished in Jobs', as
     await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth)).toBeGreaterThan(0);
   }
   await noOverflow(page);
+  await expect(finalReview.getByLabel('Structure check')).toContainText(/0 compound paths, 0 clipping masks, \d+ groups — passed/);
   await finalReview.getByRole('button', { name: 'Approve this version' }).click();
   await expect(job).toHaveAttribute('data-status', 'done', { timeout: 15000 });
   await expect(job.getByRole('region', { name: 'Client breakdown' }).getByRole('img', { name: '3. Colour' })).toBeVisible();

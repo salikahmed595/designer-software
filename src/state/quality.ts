@@ -238,3 +238,30 @@ export function briefIssues(brief: string, max: number, pastedLength?: number): 
   if (brief.length >= max) return [`The brief reached the ${n(max)}-character limit, so its end may be cut off. Check that the last line is complete.`];
   return [];
 }
+
+/* ---------- structure check of the hand-off file (flow diagram step 10, before Gate 4) ---------- */
+
+/** What the Illustrator connector's doc_structure reports about artwork.ai. */
+export interface StructureReport {
+  document?: string;
+  compoundPaths: number;
+  clipping: number;
+  /** every layer path, and every group name at any depth */
+  layers: string[];
+  groups: string[];
+  /** generic names of layers and top-level groups ("layer Layer 1", "group (unnamed) on layer X") */
+  generic: string[];
+}
+
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+/** The studio rules for a file a human edits: no compound paths, no clipping masks, one named group per asset, plain names. */
+export function structureProblems(r: StructureReport, assetNames: readonly string[]): string[] {
+  const out: string[] = [];
+  if (r.compoundPaths > 0) out.push(`Structure check: artwork.ai has ${plural(r.compoundPaths, 'compound path')}. Redraw each as plain closed paths (a hole is its own shape on top) — no compound paths.`);
+  if (r.clipping > 0) out.push(`Structure check: artwork.ai has ${plural(r.clipping, 'clipping mask')}. Draw the visible shape directly instead — no clipping masks.`);
+  const names = new Set([...r.groups, ...r.layers.map((l) => l.split('/').pop() ?? l)].map((n) => n.trim().toLowerCase()));
+  for (const a of assetNames) if (!names.has(a.trim().toLowerCase())) out.push(`Structure check: no group named "${a}" — every asset needs its own named group.`);
+  if (r.generic.length > 0) out.push(`Structure check: generic names: ${r.generic.slice(0, 8).join(', ')}. Give every layer and group a plain name (never "Layer 1" or "Path 37").`);
+  return out;
+}

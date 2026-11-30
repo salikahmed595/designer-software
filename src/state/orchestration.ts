@@ -13,7 +13,7 @@
  * The server owns every transition; the drawing agent can only hand in evidence, which the server checks.
  * Only the designer can approve (concept, final) and only the designer can cancel or resume a blocked job.
  */
-import { isBlocking, jsonObjectIn, normaliseDefect, readCliResult } from './quality';
+import { isBlocking, jsonObjectIn, normaliseDefect, readCliResult, type StructureReport } from './quality';
 
 export const JOB_STATES = [
   'BRIEF_PENDING', 'ART_DIRECTION_READY', 'CONCEPT_GENERATING', 'CONCEPT_QA', 'CONCEPT_REVIEW', 'CONCEPT_APPROVED',
@@ -219,6 +219,8 @@ export interface Orchestration {
   /** PASS_REVIEW: the preview the designer is looking at (sha256 of production/output/preview.png) */
   passCandidate: { pass: PassId; sha256: string; createdAt: number } | null;
   passApprovals: Array<{ pass: PassId; sha256: string; by: string; at: number }>;
+  /** the last structure check of artwork.ai (flow diagram step 10); absent when it has not run */
+  structure?: { run: number; report: StructureReport; problems: string[] } | null;
   /** HUMAN_INTERVENTION_REQUIRED: why, and where resuming goes */
   blocker: string | null;
   resumeTo: 'CONCEPT_GENERATING' | 'STAGE_CORRECTING' | null;

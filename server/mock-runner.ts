@@ -50,6 +50,11 @@ export async function mockConcept(r: { size: string; attempt: number; parts?: Ar
   };
 }
 
+/** Demo structure check: a clean report naming one group per asset. The demo runner draws nothing, so nothing is inspected. */
+export async function mockStructure(assetNames: string[]) {
+  return { ok: true as const, report: { document: 'artwork.ai (demo runner — not inspected)', compoundPaths: 0, clipping: 0, layers: ['Artwork'], groups: assetNames, generic: [] } };
+}
+
 export interface MockCreatorOptions {
   /** leave this stage without a report, or report it as failed */
   skip?: { asset: string; stage: Stage };

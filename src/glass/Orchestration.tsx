@@ -151,6 +151,11 @@ export function OrchestratedJob({ job, act }: { job: JobView & { orchestration: 
         <section className="orch-review" aria-label="Final review">
           <img className="orch-concept" src={`/api/production/jobs/${job.id}/preview?v=${o.finalCandidate.version.slice(0, 12)}`} alt="Finished artwork preview" />
           <p className="orch-note">Version <code>{o.finalCandidate.version.slice(0, 12)}</code> — files: {o.finalCandidate.files.map((f) => f.name).join(', ')}. Only this exact version is exported.</p>
+          <p className="orch-note" aria-label="Structure check">
+            {o.structure
+              ? <>Structure check of artwork.ai: {o.structure.report.compoundPaths} compound paths, {o.structure.report.clipping} clipping masks, {o.structure.report.groups.length} groups{o.structure.problems.length ? ` — ${o.structure.problems.length} problem(s)` : ' — passed'}.</>
+              : <>Structure check: not run (no Illustrator file, or no checker connected).</>}
+          </p>
           <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void run('final/approve', { version: o.finalCandidate?.version })}>Approve this version</button>
           <Feedback label="What should change?" button="Send back for correction" onSend={(feedback) => run('final/reject', { feedback })} />
         </section>

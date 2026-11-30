@@ -45,9 +45,10 @@ import { combineReadiness, engineRefusal, type EnginesReadiness } from './readin
 import { ENGINES, engineOf } from '../src/state/engines';
 import { runProcess } from './process';
 import { openAiKeyStatus, realDeps } from './agents';
-import { mockConcept, mockCreate, mockReviewFinal, mockVerify } from './mock-runner';
+import { mockConcept, mockCreate, mockReviewFinal, mockStructure, mockVerify } from './mock-runner';
 import { maxStageCorrections } from '../src/state/quality';
 import { createOrchestrator } from './orchestrator';
+import { illustratorCliFor, structureChecker } from './structure';
 import { readStudioRules } from './rules';
 import { forbidsAi } from '../src/state/orchestration';
 import { ensureDesignAssets } from './assets';
@@ -153,8 +154,19 @@ export function productionBridge(): Plugin {
       return names.filter((n) => skillStatus(n, have) === 'missing');
     },
     ...(mockRunner
-      ? { generateConcept: (r) => mockConcept(r), runCreator: (r) => mockCreate(r), runVerifier: (r) => mockVerify(r), reviewFinal: (r) => mockReviewFinal(r) }
-      : realDeps({ env: process.env, claudeBin, appDir: process.cwd(), skillDirs })),
+      ? {
+        generateConcept: (r) => mockConcept(r), runCreator: (r) => mockCreate(r), runVerifier: (r) => mockVerify(r), reviewFinal: (r) => mockReviewFinal(r),
+        checkStructure: async (r) => mockStructure(orch.get(r.jobId)?.orchestration?.registry.map((a) => a.name) ?? []),
+      }
+      : {
+        ...realDeps({ env: process.env, claudeBin, appDir: process.cwd(), skillDirs }),
+        // Flow diagram step 10: the real Illustrator opens artwork.ai and reports its structure.
+        checkStructure: async (r) => {
+          const cli = illustratorCliFor(process.env, await fs.readFile(path.join(os.homedir(), '.claude.json'), 'utf8').catch(() => ''));
+          if (!cli) return { ok: false as const, error: 'No Illustrator connector is registered (the "illustrator" MCP server in ~/.claude.json, or LUMORA_ILLUSTRATOR_CLI).' };
+          return structureChecker({ command: cli })(r);
+        },
+      }),
   });
 
   const ready = (async () => {

@@ -291,6 +291,48 @@ describe('three thumbnails, the designer picks one (flow diagram)', () => {
   });
 });
 
+describe('structure check before Gate 4 (flow diagram)', () => {
+  const clean = { compoundPaths: 0, clipping: 0, layers: ['Artwork'], groups: [] as string[], generic: [] as string[] };
+
+  it('a compound path in artwork.ai sends the job back for a correction run; once clean it reaches final review', async () => {
+    const checks: string[] = [];
+    let n = 0;
+    const s = setup({
+      checkStructure: async (r) => {
+        checks.push(r.file);
+        const reg = s.orch.get(r.jobId)!.orchestration!.registry.map((a) => a.name);
+        return { ok: true, report: { ...clean, groups: reg, compoundPaths: n++ === 0 ? 2 : 0 } };
+      },
+    });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    await gates(s, id);
+    await s.orch.idle();
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.state).toBe('FINAL_REVIEW');
+    expect(checks).toHaveLength(2);
+    expect(checks[0]).toMatch(/production[\\/]output[\\/]artwork\.ai$/);
+    expect(o.history.some((h) => /Structure check: 1 problem/.test(h.reason))).toBe(true);
+    expect(((await readJson(path.join(s.creatorRuns.at(-1)!.paths.production, 'job.json'))).corrections as string[]).join(' ')).toMatch(/2 compound paths/);
+    expect(o.structure).toMatchObject({ problems: [] });
+    expect(existsSync(path.join(tmp, 'jobs', id, 'logs', `structure-run-${o.productionRuns}.json`))).toBe(true);
+  });
+
+  it('when the structure check cannot run, nothing reaches the designer: a human is asked', async () => {
+    const s = setup({ checkStructure: async () => ({ ok: false, error: 'Illustrator did not answer.' }) });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    await gates(s, id);
+    await s.orch.idle();
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.state).toBe('HUMAN_INTERVENTION_REQUIRED');
+    expect(o.blocker).toMatch(/structure check could not run.*Illustrator did not answer/i);
+    expect(o.finalCandidate).toBeNull();
+  });
+});
+
 describe('production gate', () => {
   it('no drawing run before the designer approves; then one run with the locked concept, both skills, and the per-job gate', async () => {
     const s = setup();
