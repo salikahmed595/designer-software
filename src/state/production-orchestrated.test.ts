@@ -55,6 +55,11 @@ describe('the orchestrated production prompt', () => {
     expect(p).toMatch(/never place, open, embed or import the SVG files themselves/i);
   });
 
+  it('never suggests clipping masks anywhere (the masters must stay editable without them)', () => {
+    expect(prompt).toMatch(/no clipping masks/);
+    expect(prompt.replace(/no clipping masks|never clipping masks/g, '')).not.toMatch(/clipping mask/i);
+  });
+
   it('asks for the client breakdown: the sketch, the line art and the coloured artwork as three images', () => {
     for (const f of ['breakdown-1-sketch.png', 'breakdown-2-line-art.png', 'breakdown-3-color.png']) expect(prompt).toContain(`D:/jobs/abc/production/output/${f}`);
   });

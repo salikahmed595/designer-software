@@ -599,7 +599,7 @@ const layerRules = (e: Engine) => [
   'Layers — a designer will open your files and change things by hand, so:',
   '- Every visual part sits on its own named layer, grouped logically (e.g. Background / Character > Hair, Face, Eyes, Mouth, Body, Clothes, Hands, Props / Effects / Text). Name layers in plain English; never leave "Layer 1" or "Path 12".',
   '- Every piece of text is live, editable text in a real font — never outlined or rasterized.',
-  '- Shading, highlights, glow and shadows go on their own layers (clipping masks, layer styles or adjustment layers) so they can be switched off or recoloured.',
+  '- Shading, highlights, glow and shadows go on their own layers (their own shapes, layer styles or adjustment layers — never clipping masks) so they can be switched off or recoloured.',
   `- Keep vector shapes as vectors in ${e.apps.Illustrator}. Use masks instead of erasing.`,
   '- Never flatten or merge the source files. Only preview.png is flattened.',
 ];
