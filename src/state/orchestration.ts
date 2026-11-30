@@ -78,6 +78,8 @@ export interface ConceptVersion {
   model?: string;
   /** a words-only description from the read-only concept viewer (no pixels); the only form in which production learns about it */
   description?: string | null;
+  /** the vector preview: the merged SVG and every asset as its own SVG + PNG (paths relative to the job folder) */
+  vector?: { final: string; assets: Array<{ id: string; name: string; svg: string; png: string }> } | null;
 }
 export interface Approval { by: string; at: number }
 export interface ConceptLock extends Approval { version: number; sha256: string }

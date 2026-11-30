@@ -84,11 +84,14 @@ test('the whole job: choose artwork → brief → send → finished in Jobs', as
   await page.getByRole('radio', { name: /^Chibi/ }).click();
   await page.getByLabel(/paste the client’s brief/i).fill(brief);
   await page.getByLabel(/mascot name/i).fill('Blaze');
-  await page.locator('input[type=file]').setInputFiles({ name: 'client-ref.png', mimeType: 'image/png', buffer: PNG });
+  await page.getByLabel('Upload reference image').setInputFiles({ name: 'client-ref.png', mimeType: 'image/png', buffer: PNG });
   await expect(page.getByText('client-ref.png')).toBeVisible();
   await page.getByRole('button', { name: /plan with claude/i }).click();
   await expect(page.getByRole('alert').filter({ hasText: /reference image should be used/i }).first()).toBeVisible();
   await page.getByRole('radio', { name: 'Character reference' }).click();
+  // A second reference with its own role (the background the client showed).
+  await page.getByLabel('Choose an extra reference image').setInputFiles({ name: 'bg-ref.png', mimeType: 'image/png', buffer: PNG });
+  await page.getByRole('radiogroup', { name: 'What is bg-ref.png for?' }).getByRole('radio', { name: 'Background reference' }).click();
   await page.getByRole('radiogroup', { name: 'Size' }).getByRole('radio', { name: 'Portrait', exact: true }).click();
   await expect(page.getByRole('list', { name: 'Checklist' })).toContainText('Portrait · 1080 × 1350');
   // The designer picks the drawing apps per job; Adobe is the default.
@@ -102,7 +105,7 @@ test('the whole job: choose artwork → brief → send → finished in Jobs', as
   await page.getByRole('button', { name: /continue/i }).click();
   await expect(page.getByLabel(/paste the client’s brief/i)).toHaveValue(brief);
   await expect(page.getByRole('radio', { name: /^Chibi/ })).toHaveAttribute('aria-checked', 'true');
-  await page.locator('input[type=file]').setInputFiles({ name: 'client-ref.png', mimeType: 'image/png', buffer: PNG });
+  await page.getByLabel('Upload reference image').setInputFiles({ name: 'client-ref.png', mimeType: 'image/png', buffer: PNG });
   await page.getByRole('radio', { name: 'Character reference' }).click();
 
   // Claude plans first (the demo runner returns a fixed plan); nothing is drawn until the designer approves it.
@@ -121,14 +124,17 @@ test('the whole job: choose artwork → brief → send → finished in Jobs', as
   await expect(job).toBeVisible();
   await expect(job).toContainText('Mascot Character');
   await expect(job).toHaveAttribute('data-status', 'review', { timeout: 15000 });
-  const conceptReview = job.getByRole('region', { name: 'Concept review' });
-  await expect(conceptReview.getByRole('img', { name: 'AI concept version 1' })).toBeVisible();
-  await expect(conceptReview).toContainText(/reference only/i);
+  const conceptReview = job.getByRole('region', { name: 'Preview review' });
+  await expect(conceptReview.getByRole('img', { name: 'Preview version 1' })).toBeVisible();
+  const assets = conceptReview.getByRole('list', { name: 'Preview assets' });
+  await expect(assets.getByRole('listitem').first()).toBeVisible();
+  await expect(assets.getByRole('img').first()).toHaveJSProperty('complete', true);
+  expect(await assets.getByRole('img').first().evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
   const jobId = /job (\S+)\s*$/.exec((await job.locator('.job-meta').textContent()) ?? '')?.[1];
   expect(jobId).toBeTruthy();
   expect((await page.request.get(`/api/production/jobs/${jobId}/files/artwork.psd`)).status()).toBe(404);
   await noOverflow(page);
-  await conceptReview.getByRole('button', { name: 'Approve concept v1' }).click();
+  await conceptReview.getByRole('button', { name: 'Approve preview v1' }).click();
 
   // Production: every asset through the seven stages, independently verified; then one exact version waits for the designer.
   const finalReview = job.getByRole('region', { name: 'Final review' });
@@ -261,7 +267,7 @@ async function fillHandmadeBrief(page: Page, extra: string) {
   await page.getByRole('textbox', { name: 'Something to take out' }).fill('The small tagline');
   await page.getByRole('textbox', { name: 'Something to take out' }).press('Enter');
   await expect(page.getByRole('list', { name: 'Take out of the design' }).getByRole('listitem')).toHaveCount(1);
-  await page.locator('input[type=file]').setInputFiles({ name: 'machine-corps.png', mimeType: 'image/png', buffer: PNG });
+  await page.getByLabel('Upload reference image').setInputFiles({ name: 'machine-corps.png', mimeType: 'image/png', buffer: PNG });
 }
 
 test('hand-made: a request for an agent redraw still becomes a job sheet — no agent ever draws it', async ({ request }) => {
@@ -449,11 +455,11 @@ test('master orchestration gates: reject with feedback, no step out of order, no
   await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Jobs' }).click();
   await page.getByRole('button', { name: 'Refresh' }).click();
   const card = page.getByRole('list', { name: 'Jobs' }).getByRole('listitem').filter({ hasText: brief });
-  const review = card.getByRole('region', { name: 'Concept review' });
-  await review.getByLabel('What should change in the concept?').fill('Make the owl purple');
-  await review.getByRole('button', { name: 'Make a new concept' }).click();
-  await expect(card.getByRole('button', { name: 'Approve concept v2' })).toBeVisible({ timeout: 15000 });
-  await expect(card.getByRole('img', { name: 'AI concept version 2' })).toBeVisible();
+  const review = card.getByRole('region', { name: 'Preview review' });
+  await review.getByLabel('What should change in the preview?').fill('Make the owl purple');
+  await review.getByRole('button', { name: 'Make a new preview' }).click();
+  await expect(card.getByRole('button', { name: 'Approve preview v2' })).toBeVisible({ timeout: 15000 });
+  await expect(card.getByRole('img', { name: 'Preview version 2' })).toBeVisible();
   expect((await jobOf(request, r.id))?.orchestration?.concept.versions[1].feedback).toBe('Make the owl purple');
   expect((await act(request, r.id, 'concept/approve', { version: 1 })).status(), 'only the newest concept can be approved').toBe(409);
   await noOverflow(page);

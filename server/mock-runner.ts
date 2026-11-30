@@ -39,10 +39,14 @@ export function mockPng(width: number, height: number, seed = 0): Buffer {
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
 
-export async function mockConcept(r: { size: string; attempt: number }) {
+export async function mockConcept(r: { size: string; attempt: number; parts?: Array<{ id: string; name: string }> }) {
   const [w, h] = r.size.split('x').map(Number);
   await new Promise((res) => setTimeout(res, 50));
-  return { ok: true as const, png: mockPng(w || 1024, h || 1024, r.attempt), model: 'mock (demo runner — not OpenAI)' };
+  const box = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w || 1024} ${h || 1024}"></svg>`;
+  return {
+    ok: true as const, png: mockPng(w || 1024, h || 1024, r.attempt), model: 'mock (demo runner — not Claude)', description: 'Demo preview from the mock runner.',
+    ...(r.parts?.length ? { vector: { finalSvg: box, assets: r.parts.map((p, i) => ({ id: p.id, name: p.name, svg: box, png: mockPng(64, 64, r.attempt + i) })) } } : {}),
+  };
 }
 
 export interface MockCreatorOptions {

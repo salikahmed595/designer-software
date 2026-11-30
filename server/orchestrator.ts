@@ -21,7 +21,7 @@ import {
   MAX_CONCEPT_ATTEMPTS, STAGES, applyStageReports, applyVerdicts, approveConcept as approveConceptRule, approveFinal as approveFinalRule,
   buildRegistry, conceptPrompt, conceptQa, markExecuting, newOrchestration, openAiSize, openDefects, pngSize, registrySummary,
   reopenStages, styleContractFor, transition, unblock, viewStatus,
-  type Actor, type CheckedReport, type ConceptQa, type JobState, type Orchestration, type Stage, type StyleContract, type Verdict,
+  type Actor, type CheckedReport, type ConceptQa, type ConceptVersion, type JobState, type Orchestration, type Stage, type StyleContract, type Verdict,
 } from '../src/state/orchestration';
 import {
   SOURCE_FILES, buildOrchestratedPrompt, judgeResult, withOrchestration,
@@ -73,6 +73,29 @@ export interface FinalReviewRun {
   rules?: string | null;
 }
 
+/** What the concept maker is asked for: the art direction, the canvas, the planned assets and the client references. */
+/** a planned asset id (a slug), safe as a file name */
+const ASSET_ID = /^[a-z0-9][a-z0-9-]{0,59}$/;
+
+export interface ConceptRequest {
+  prompt: string; size: string; attempt: number; jobId: string;
+  /** the preview canvas (the concept PNG's size) */
+  canvas: { width: number; height: number };
+  /** the planned assets, back to front, with the ids production will use */
+  parts: Array<{ id: string; name: string; detail: string }>;
+  /** the client's reference images (absolute paths in brief/) with their roles */
+  references: Array<{ file: string; role: string }>;
+  /** a folder of its own for the run's prompt and log (under the job's control folder; never production) */
+  workDir: string;
+}
+/** A concept: the merged PNG, and for a vector preview every asset as its own SVG + PNG. */
+export type ConceptResult =
+  | (Extract<ConceptImage, { ok: true }> & {
+    description?: string | null;
+    vector?: { finalSvg: string; assets: Array<{ id: string; name: string; svg: string; png: Buffer }> };
+  })
+  | Extract<ConceptImage, { ok: false }>;
+
 export interface OrchestratorDeps {
   jobsDir: string;
   now?: () => number;
@@ -81,7 +104,7 @@ export interface OrchestratorDeps {
   runnerKind: () => RunnerKind;
   claudeJson: () => Promise<string>;
   nodeBin: string;
-  generateConcept: (r: { prompt: string; size: string; attempt: number; jobId: string }) => Promise<ConceptImage>;
+  generateConcept: (r: ConceptRequest) => Promise<ConceptResult>;
   /** optional read-only visual critic of the concept (its own process; never production) */
   critiqueConcept?: (r: { file: string; contract: StyleContract | null; jobId: string }) => Promise<ConceptQa & { description?: string | null }>;
   runCreator: (run: CreatorRun) => Promise<{ exitCode: number | null; account: string | null }>;
@@ -242,9 +265,18 @@ export function createOrchestrator(deps: OrchestratorDeps) {
       await save(rec);
       const last = rec.o.concept.versions[rec.o.concept.versions.length - 1];
       const notes = [...(feedback ? [feedback] : []), ...(attempt > 1 && last && !last.qa.passed ? [`The previous attempt failed these checks; fix them: ${last.qa.problems.join(' ')}`] : [])];
-      const img = await deps.generateConcept({ prompt: `${conceptPrompt(rec.o.styleContract!, rec.job, notes)}
-
-${rulesBlock(rec.job.studioRules)}`, size: openAiSize(rec.job.ratio), attempt, jobId: rec.id });
+      const size = openAiSize(rec.job.ratio);
+      const [cw, ch] = size.split('x').map(Number);
+      const img = await deps.generateConcept({
+        prompt: `${conceptPrompt(rec.o.styleContract!, rec.job, notes)}\n\n${rulesBlock(rec.job.studioRules)}`, size, attempt, jobId: rec.id,
+        canvas: { width: cw, height: ch },
+        parts: buildRegistry(rec.job.plan, rec.job).map((a) => ({ id: a.id, name: a.name, detail: a.detail })),
+        references: [
+          ...(rec.job.reference ? [{ file: path.join(rec.paths.brief, rec.job.reference.file), role: rec.job.reference.role }] : []),
+          ...(rec.job.moreReferences ?? []).map((r) => ({ file: path.join(rec.paths.brief, r.file), role: r.role })),
+        ],
+        workDir: path.join(rec.paths.control, `concept-v${rec.o.concept.versions.length + 1}-attempt-${attempt}`),
+      });
       if (cancelled(rec)) return;
       if (!img.ok) return escalate(rec, img.error, 'CONCEPT_GENERATING');
 
@@ -254,20 +286,36 @@ ${rulesBlock(rec.job.studioRules)}`, size: openAiSize(rec.job.ratio), attempt, j
       await fs.mkdir(path.dirname(file), { recursive: true });
       await fs.writeFile(file, img.png, { flag: 'wx' });
       const sha256 = await sha256File(file);
+      let vector: ConceptVersion['vector'] = null;
+      if (img.vector) {
+        const dir = `concepts/reference_only/concept-v${version}`;
+        await fs.mkdir(path.join(rec.paths.root, dir, 'assets'), { recursive: true });
+        await fs.writeFile(path.join(rec.paths.root, dir, 'final.svg'), img.vector.finalSvg);
+        const assets: NonNullable<ConceptVersion['vector']>['assets'] = [];
+        for (const a of img.vector.assets) {
+          if (!ASSET_ID.test(a.id)) continue;
+          const svg = `${dir}/assets/${a.id}.svg`;
+          const png = `${dir}/assets/${a.id}.png`;
+          await fs.writeFile(path.join(rec.paths.root, svg), a.svg);
+          await fs.writeFile(path.join(rec.paths.root, png), a.png);
+          assets.push({ id: a.id, name: a.name, svg, png });
+        }
+        vector = { final: `${dir}/final.svg`, assets };
+      }
       let qa = conceptQa({ head: img.png.subarray(0, 33), bytes: img.png.length, ratio: rec.job.ratio });
-      let description: string | null = null;
+      let description: string | null = img.description ?? null;
       if (qa.passed && deps.critiqueConcept) {
         const critic = await deps.critiqueConcept({ file, contract: rec.o.styleContract, jobId: rec.id });
         qa = { passed: critic.passed, problems: critic.problems };
-        description = critic.description ?? null;
+        description = critic.description ?? description;
       }
       if (cancelled(rec)) return;
-      const size = pngSize(img.png.subarray(0, 33));
+      const dims = pngSize(img.png.subarray(0, 33));
       rec.o = {
         ...rec.o,
         concept: {
           ...rec.o.concept,
-          versions: [...rec.o.concept.versions, { version, file: rel, sha256, createdAt: now(), attempt, width: size?.width ?? null, height: size?.height ?? null, qa, feedback, model: img.model, description }],
+          versions: [...rec.o.concept.versions, { version, file: rel, sha256, createdAt: now(), attempt, width: dims?.width ?? null, height: dims?.height ?? null, qa, feedback, model: img.model, description, vector }],
         },
       };
       await writeJson(file.replace(/\.png$/, '.json'), { version, sha256, model: img.model, attempt, qa, feedback, referenceOnly: true });
@@ -720,6 +768,12 @@ ${rulesBlock(rec.job.studioRules)}`;
       const rec = find(id);
       const v = rec?.o.concept.versions.find((x) => x.version === version);
       return rec && v ? path.join(rec.paths.root, v.file) : null;
+    },
+    /** one asset's PNG from a vector preview, or null */
+    conceptAssetFile(id: string, version: number, assetId: string): string | null {
+      const rec = find(id);
+      const a = rec?.o.concept.versions.find((x) => x.version === version)?.vector?.assets.find((x) => x.id === assetId);
+      return rec && a ? path.join(rec.paths.root, a.png) : null;
     },
     previewFile(id: string): string | null {
       const rec = find(id);

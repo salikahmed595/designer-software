@@ -129,6 +129,37 @@ describe('brief → concept → designer review', () => {
     expect(s.creatorRuns[0].prompt).toContain('Background reference');
   });
 
+  it('a vector preview keeps every asset as its own SVG and PNG beside the merged image; the request names the planned assets', async () => {
+    const calls: Array<Parameters<OrchestratorDeps['generateConcept']>[0]> = [];
+    const box = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"></svg>';
+    const s = setup({
+      generateConcept: async (r) => {
+        calls.push(r);
+        const c = await mockConcept(r);
+        return { ...c, model: 'Claude vector preview', description: 'A fox knight on orange',
+          vector: { finalSvg: box, assets: [{ id: 'background', name: 'Background', svg: box, png: mockPng(8, 8, 1) }, { id: 'fox', name: 'Fox', svg: box, png: mockPng(8, 8, 2) }] } };
+      },
+    });
+    const png = Buffer.from('iVBORw0KGgo=', 'base64').toString('base64');
+    const id = await toConceptReview(s, { ...JOB, reference: { mime: 'image/png', ext: 'png', base64: png, role: 'Style reference' }, moreReferences: [{ mime: 'image/png', ext: 'png', base64: png, role: 'Character reference' }] });
+    const root = path.join(tmp, 'jobs', id);
+    expect(calls[0].parts.map((p) => p.id)).toEqual(['background', 'fox']);
+    expect(calls[0].canvas).toEqual({ width: 1024, height: 1024 });
+    expect(calls[0].references).toEqual([
+      { file: path.join(root, 'brief', 'reference.png'), role: 'Style reference' },
+      { file: path.join(root, 'brief', 'reference-more-1.png'), role: 'Character reference' },
+    ]);
+    const v = s.orch.get(id)!.orchestration!.concept.versions[0];
+    expect(v.description).toBe('A fox knight on orange');
+    expect(v.vector?.assets.map((a) => a.id)).toEqual(['background', 'fox']);
+    expect(v.vector!.final.startsWith('concepts/reference_only/')).toBe(true);
+    expect(await fs.readFile(path.join(root, v.vector!.final), 'utf8')).toBe(box);
+    expect(existsSync(path.join(root, v.vector!.assets[1].svg))).toBe(true);
+    expect(s.orch.conceptAssetFile(id, 1, 'fox')).toBe(path.join(root, v.vector!.assets[1].png));
+    expect(s.orch.conceptAssetFile(id, 1, '../brief')).toBeNull();
+    expect(s.orch.conceptAssetFile(id, 2, 'fox')).toBeNull();
+  });
+
   it('a job made while there is no rules file says so instead of failing', async () => {
     const s = setup({ studioRules: async () => null });
     const id = await toConceptReview(s);

@@ -73,13 +73,24 @@ export function OrchestratedJob({ job, act }: { job: JobView & { orchestration: 
       <p className="orch-state"><strong>{STATE_LABEL[o.state]}</strong>{o.productionRuns > 0 && <> · production run {o.productionRuns}</>}</p>
 
       {o.state === 'CONCEPT_REVIEW' && latest && (
-        <section className="orch-review" aria-label="Concept review">
-          <img className="orch-concept" src={`/api/production/jobs/${job.id}/concepts/${latest.version}`} alt={`AI concept version ${latest.version}`} />
-          <p className="orch-note">Concept v{latest.version} — made by AI as a <strong>reference only</strong>. It is never placed, traced or painted over: the artwork is drawn from scratch in {engine.apps.Photoshop} / {engine.apps.Illustrator} after you approve.</p>
+        <section className="orch-review" aria-label="Preview review">
+          <img className="orch-concept" src={`/api/production/jobs/${job.id}/concepts/${latest.version}`} alt={`Preview version ${latest.version}`} />
+          <p className="orch-note">Preview v{latest.version} — the whole design first, so you see the result before anything is drawn. {latest.vector ? <>Claude drew it as vectors, one asset at a time; approve it and every asset is rebuilt as editable, named layers in {engine.apps.Photoshop} / {engine.apps.Illustrator}.</> : <>It is a <strong>reference only</strong>: the artwork is drawn from scratch in {engine.apps.Photoshop} / {engine.apps.Illustrator} after you approve.</>}</p>
+          {latest.description && <p className="orch-note">{latest.description}</p>}
+          {latest.vector && latest.vector.assets.length > 0 && (
+            <ul className="orch-assets" aria-label="Preview assets">
+              {latest.vector.assets.map((a) => (
+                <li key={a.id}>
+                  <img src={`/api/production/jobs/${job.id}/concepts/${latest.version}/assets/${a.id}`} alt={`${a.name} (asset)`} loading="lazy" />
+                  <span>{a.name}</span>
+                </li>
+              ))}
+            </ul>
+          )}
           <div className="flex flex-wrap gap-2">
-            <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void run('concept/approve', { version: latest.version })}>Approve concept v{latest.version}</button>
+            <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void run('concept/approve', { version: latest.version })}>Approve preview v{latest.version}</button>
           </div>
-          <Feedback label="What should change in the concept?" button="Make a new concept" onSend={(feedback) => run('concept/reject', { feedback })} />
+          <Feedback label="What should change in the preview?" button="Make a new preview" onSend={(feedback) => run('concept/reject', { feedback })} />
         </section>
       )}
 

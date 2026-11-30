@@ -1,6 +1,8 @@
 /**
  * The real workers behind the orchestrator (dev server only, this computer only):
- *  - the concept generator: OpenAI Images, server-side, key read per request and never logged or returned;
+ *  - the concept maker: a read-only Claude run (the subscription, no paid image API) that designs every planned asset
+ *    as its own SVG; the server checks each one, merges them and renders the PNGs. OpenAI Images only when
+ *    LUMORA_CONCEPT_ENGINE=openai (key read per request and never logged or returned);
  *  - the creator: a Claude Code agent with only the per-job drawing-app connectors (Adobe or PhotoCraft/VectorCraft,
  *    rooted in the job's production folder), the guard hook and deny rules from ./gate, started in that folder;
  *  - the independent verifier: a separate, read-only Claude Code run with no connectors and no write tools.
@@ -18,12 +20,15 @@ import { productionArgs } from './gate';
 import { engineOf } from '../src/state/engines';
 import { DEFAULT_IMAGE_MODEL, generateConceptImage, keyFiles, readOpenAiKey } from './openai';
 import { runProcess } from './process';
+import { mergePreview, previewPrompt, readPreviewReply } from './preview';
+import { rasterizeSvgs } from './raster';
 import type { CreatorRun, FinalReviewRun, OrchestratorDeps, VerifierRun } from './orchestrator';
 
 type Env = Record<string, string | undefined>;
 
 const CREATOR_TIMEOUT_MS = 60 * 60 * 1000;
 const VERIFIER_TIMEOUT_MS = 15 * 60 * 1000;
+const PREVIEW_TIMEOUT_MS = 20 * 60 * 1000;
 /** Read-only: no connectors, no write or shell tools, no skills, no user plugins. */
 const VERIFIER_ARGS = ['-p', '--output-format', 'json', '--tools', 'Read', '--allowedTools', 'Read', '--strict-mcp-config', '--disable-slash-commands', '--setting-sources', 'project'];
 export const NO_OPENAI_KEY = 'No OpenAI key is set up on this computer, so the concept can’t be made. Put the key in the OPENAI_API_KEY environment variable or in the key file (see the README), then resume.';
@@ -122,11 +127,38 @@ export const creatorArgs = (acct: AgentAccount, run: Pick<CreatorRun, 'files' | 
 export function realDeps(o: { env: Env; claudeBin: string; appDir: string; skillDirs: () => string[] }): Pick<OrchestratorDeps, 'generateConcept' | 'runCreator' | 'runVerifier' | 'reviewFinal'> {
   const { env, claudeBin } = o;
   return {
-    async generateConcept({ prompt, size }) {
-      // Read per request, so a key added later works without a restart. The key stays in this function.
-      const found = await readOpenAiKey(env, keyFiles(env, o.appDir));
-      if (!found) return { ok: false, error: NO_OPENAI_KEY };
-      return generateConceptImage({ key: found.key, prompt, size, model: env.LUMORA_IMAGE_MODEL?.trim() || DEFAULT_IMAGE_MODEL, quality: env.LUMORA_IMAGE_QUALITY?.trim() || undefined });
+    async generateConcept(req) {
+      if (env.LUMORA_CONCEPT_ENGINE?.trim().toLowerCase() === 'openai') {
+        // Read per request, so a key added later works without a restart. The key stays in this function.
+        const found = await readOpenAiKey(env, keyFiles(env, o.appDir));
+        if (!found) return { ok: false, error: NO_OPENAI_KEY };
+        return generateConceptImage({ key: found.key, prompt: req.prompt, size: req.size, model: env.LUMORA_IMAGE_MODEL?.trim() || DEFAULT_IMAGE_MODEL, quality: env.LUMORA_IMAGE_QUALITY?.trim() || undefined });
+      }
+      // The vector preview: a read-only Claude run (it can Read the client references, nothing else), JSON out.
+      await fs.mkdir(req.workDir, { recursive: true });
+      const mcpFile = path.join(req.workDir, 'mcp.json');
+      await fs.writeFile(mcpFile, JSON.stringify({ mcpServers: {} }));
+      const logFile = path.join(req.workDir, 'preview.log');
+      const prompt = previewPrompt({ direction: req.prompt, size: req.canvas, parts: req.parts, references: req.references });
+      await fs.writeFile(path.join(req.workDir, 'prompt.txt'), prompt);
+      const result = await runWithFallback(agentAccounts(env), async (acct) => {
+        await runProcess(claudeBin, agentArgs(VERIFIER_ARGS, acct, mcpFile), req.workDir, prompt, PREVIEW_TIMEOUT_MS, logFile, agentEnv(env, acct));
+        const output = await fs.readFile(logFile, 'utf8').catch(() => '');
+        const reply = readPreviewReply(output, req.parts, req.canvas);
+        return { problem: reply.ok ? null : accountProblem(output.slice(-4000)), value: reply };
+      });
+      const reply = result.value;
+      if (!reply.ok) return reply;
+      const finalSvg = mergePreview(reply.assets, req.canvas);
+      try {
+        const [png, ...assetPngs] = await rasterizeSvgs([{ svg: finalSvg }, ...reply.assets.map((a) => ({ svg: a.svg, transparent: true }))], req.canvas);
+        return {
+          ok: true, png, model: 'Claude vector preview', description: reply.description,
+          vector: { finalSvg, assets: reply.assets.map((a, i) => ({ ...a, png: assetPngs[i] })) },
+        };
+      } catch (e) {
+        return { ok: false, error: `The preview was drawn but could not be rendered to an image (is Chrome installed?): ${(e as Error).message.slice(0, 200)}` };
+      }
     },
 
     async runCreator(run) {

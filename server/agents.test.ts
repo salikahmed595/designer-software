@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { NO_OPENAI_KEY, creatorArgs, finalReviewPrompt, openAiKeyStatus, realDeps, verifierPrompt } from './agents';
 import { jobPaths } from './gate';
-import type { FinalReviewRun, VerifierRun } from './orchestrator';
+import type { ConceptRequest, FinalReviewRun, VerifierRun } from './orchestrator';
 import { ALWAYS_REJECT, HARD_GATES, RUBRIC, STAGE_CHECK } from '../src/state/quality';
 
 const FAKE = 'sk-test-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd';
@@ -94,10 +94,65 @@ describe('the final art reviewer prompt', () => {
   });
 });
 
-describe('the real concept generator', () => {
+const REQ = (over: Partial<ConceptRequest> = {}): ConceptRequest => ({
+  prompt: 'A fox knight. Studio rules (rules.md): - Never add lens flare', size: '1024x1024', attempt: 1, jobId: 'abcdefabcdef',
+  canvas: { width: 1024, height: 1024 }, parts: [{ id: 'background', name: 'Background', detail: 'orange' }, { id: 'fox', name: 'Fox', detail: 'the knight' }],
+  references: [], workDir: path.join(tmp, 'preview-work'), ...over,
+});
+
+/** A stand-in for the claude command: records its arguments and prompt, then replies like `claude -p --output-format json`. */
+async function fakeClaude(reply: unknown): Promise<{ bin: string; seen: () => Promise<{ args: string[]; prompt: string }> }> {
+  const dir = await fs.mkdtemp(path.join(tmp, 'fake-claude-'));
+  const script = path.join(dir, 'fake.mjs');
+  const seenFile = path.join(dir, 'seen.json');
+  await fs.writeFile(script, `import { readFileSync, writeFileSync } from 'node:fs';
+const prompt = readFileSync(0, 'utf8');
+writeFileSync(${JSON.stringify(seenFile)}, JSON.stringify({ args: process.argv.slice(2), prompt }));
+process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: ${JSON.stringify(JSON.stringify(reply))} }) + String.fromCharCode(10));
+`);
+  const bin = process.platform === 'win32' ? path.join(dir, 'claude.cmd') : path.join(dir, 'claude');
+  await fs.writeFile(bin, process.platform === 'win32' ? `@"${process.execPath}" "${script}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
+  return { bin, seen: async () => JSON.parse(await fs.readFile(seenFile, 'utf8')) };
+}
+
+describe('the vector preview (Claude, on the subscription — no paid image API)', () => {
+  const box = (inner: string) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">${inner}</svg>`;
+
+  it('runs a read-only Claude, checks every asset SVG, merges them and renders the PNGs', async () => {
+    const fake = await fakeClaude({ description: 'A fox knight on orange', assets: [
+      { id: 'background', svg: box('<rect width="1024" height="1024" fill="#ff6a1a"/>') },
+      { id: 'fox', svg: box('<defs><linearGradient id="g"><stop offset="0" stop-color="#111"/></linearGradient></defs><circle cx="512" cy="512" r="200" fill="url(#g)"/>') },
+    ] });
+    const deps = realDeps({ env: {}, claudeBin: fake.bin, appDir: path.join(tmp, 'app'), skillDirs: () => [] });
+    const r = await deps.generateConcept(REQ({ references: [{ file: 'D:/job/brief/reference-more-1.png', role: 'Character reference' }] }));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.model).toMatch(/Claude/);
+    expect(r.description).toBe('A fox knight on orange');
+    expect(r.png.subarray(1, 4).toString('latin1')).toBe('PNG');
+    expect(r.vector?.assets.map((a) => a.id)).toEqual(['background', 'fox']);
+    expect(r.vector?.finalSvg).toContain('id="fox-g"');
+    expect(r.vector?.assets[1].png.subarray(1, 4).toString('latin1')).toBe('PNG');
+    const seen = await fake.seen();
+    expect(seen.args.join(' ')).toMatch(/--tools Read --allowedTools Read/);
+    expect(seen.args).not.toContain('Write');
+    expect(seen.prompt).toContain('Never add lens flare');
+    expect(seen.prompt).toContain('D:/job/brief/reference-more-1.png (Character reference)');
+  }, 60_000);
+
+  it('fails plainly, naming the asset, when one SVG is unsafe; nothing is rendered', async () => {
+    const fake = await fakeClaude({ assets: [{ id: 'background', svg: box('') }, { id: 'fox', svg: box('<script>alert(1)</script>') }] });
+    const deps = realDeps({ env: {}, claudeBin: fake.bin, appDir: path.join(tmp, 'app'), skillDirs: () => [] });
+    const r = await deps.generateConcept(REQ({ workDir: path.join(tmp, 'preview-work-2') }));
+    expect(r).toMatchObject({ ok: false });
+    expect(!r.ok && r.error).toMatch(/"fox" was refused: it contains a script/);
+  }, 60_000);
+});
+
+describe('the OpenAI concept (only when LUMORA_CONCEPT_ENGINE=openai)', () => {
   it('refuses with a plain message when there is no key (and never calls OpenAI)', async () => {
-    const deps = realDeps({ env: { LUMORA_OPENAI_KEY_FILE: path.join(tmp, 'none.txt') }, claudeBin: 'claude', appDir: path.join(tmp, 'app'), skillDirs: () => [] });
-    expect(await deps.generateConcept({ prompt: 'x', size: '1024x1024', attempt: 1, jobId: 'abcdefabcdef' })).toEqual({ ok: false, error: NO_OPENAI_KEY });
+    const deps = realDeps({ env: { LUMORA_CONCEPT_ENGINE: 'openai', LUMORA_OPENAI_KEY_FILE: path.join(tmp, 'none.txt') }, claudeBin: 'claude', appDir: path.join(tmp, 'app'), skillDirs: () => [] });
+    expect(await deps.generateConcept(REQ())).toEqual({ ok: false, error: NO_OPENAI_KEY });
   });
 
   it('reports where the key is without ever showing it', async () => {

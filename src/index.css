@@ -323,6 +323,10 @@ textarea.field.skill-text { min-height: 150px; font-family: ui-monospace, SFMono
 .orch-review, .orch-blocker { display: grid; gap: 10px; padding: 14px; border-radius: 14px; background: rgba(255, 255, 255, 0.04); }
 .orch-blocker p[role='alert'] { color: var(--danger); font-size: 14px; }
 .orch-concept { width: min(100%, 420px); max-height: 420px; border-radius: 12px; object-fit: contain; background: #0b0e0c; }
+.orch-assets { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; list-style: none; margin: 0; padding: 0; }
+.orch-assets li { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-secondary); min-width: 0; }
+.orch-assets img { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 8px; background: repeating-conic-gradient(#1a1f1c 0 25%, #121614 0 50%) 0 0 / 16px 16px; }
+.orch-assets span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .orch-note { font-size: 13px; color: var(--text-secondary); }
 .orch-feedback { display: grid; gap: 6px; }
 .orch-label { font-size: 13px; font-weight: 700; }
