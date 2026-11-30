@@ -12,8 +12,11 @@ import { DEFAULT_ENGINE, ENGINE_IDS, type EngineId } from './engines';
 export type Page = 'home' | 'brief' | 'jobs' | 'skills';
 
 /** 'Original to redraw' is used only by hand-made jobs (set automatically, never picked). */
-export const REF_ROLES = ['Style reference', 'Character reference', 'Edit this image', 'Original to redraw'] as const;
+export const REF_ROLES = ['Style reference', 'Character reference', 'Background reference', 'Other reference', 'Edit this image', 'Original to redraw'] as const;
 export const PICKABLE_REF_ROLES = REF_ROLES.filter((r) => r !== 'Original to redraw');
+/** Extra references beside the main one: what each one is for. */
+export const MORE_REF_ROLES = ['Character reference', 'Background reference', 'Style reference', 'Other reference'] as const;
+export const MAX_MORE_REFS = 5;
 /** Hand-made: what the designer says to add or remove compared with the client's original. */
 export const MAX_CHANGES = 30;
 export const MAX_CHANGE_CHARS = 200;
@@ -46,6 +49,8 @@ export interface FlowState {
   brief: Brief;
   /** in-memory copy of the uploaded reference; never saved to the device */
   referencePreview: string | null;
+  /** extra references (character, background, style, other), in memory only; never saved to the device */
+  moreRefs: Array<{ name: string; preview: string; role: RefRole | null }>;
   showErrors: boolean;
   notice: string | null;
   /** Claude's design plan and the brief it was made for (never saved on the device) */
@@ -66,6 +71,9 @@ export type FlowAction =
   | { type: 'setReference'; name: string; preview: string }
   | { type: 'clearReference' }
   | { type: 'setReferenceRole'; role: RefRole }
+  | { type: 'addMoreRef'; name: string; preview: string }
+  | { type: 'setMoreRefRole'; index: number; role: RefRole }
+  | { type: 'removeMoreRef'; index: number }
   | { type: 'setRatio'; ratio: Ratio }
   | { type: 'setEngine'; engine: EngineId }
   | { type: 'addChange'; list: keyof Changes; text: string }
@@ -93,15 +101,15 @@ export function cleanChanges(raw: unknown): string[] {
     .slice(0, MAX_CHANGES);
 }
 
-export const initialFlow = (): FlowState => ({ page: 'home', brief: emptyBrief(), referencePreview: null, showErrors: false, notice: null, plan: null, briefOverflow: null });
+export const initialFlow = (): FlowState => ({ page: 'home', brief: emptyBrief(), referencePreview: null, moreRefs: [], showErrors: false, notice: null, plan: null, briefOverflow: null });
 
 /** Everything Claude planned from: if any of it changes, the plan is out of date. */
-export const briefSignature = (b: Brief): string =>
-  JSON.stringify([b.templateId, b.artStyleId, b.prompt.trim(), b.displayName.trim(), b.ratio, b.referenceName, b.referenceRole, b.engine]);
+export const briefSignature = (b: Brief, more: FlowState['moreRefs'] = []): string =>
+  JSON.stringify([b.templateId, b.artStyleId, b.prompt.trim(), b.displayName.trim(), b.ratio, b.referenceName, b.referenceRole, b.engine, more.map((r) => [r.name, r.role])]);
 
 export type PlanStatus = 'none' | 'current' | 'outdated';
 export const planStatus = (state: FlowState): PlanStatus =>
-  !state.plan ? 'none' : state.plan.forBrief === briefSignature(state.brief) ? 'current' : 'outdated';
+  !state.plan ? 'none' : state.plan.forBrief === briefSignature(state.brief, state.moreRefs) ? 'current' : 'outdated';
 
 const patch = (state: FlowState, brief: Partial<Brief>): FlowState => ({ ...state, brief: { ...state.brief, ...brief } });
 
@@ -128,6 +136,12 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
       return { ...patch(state, { referenceName: null, referenceRole: null }), referencePreview: null };
     case 'setReferenceRole':
       return patch(state, { referenceRole: action.role });
+    case 'addMoreRef':
+      return state.moreRefs.length >= MAX_MORE_REFS ? state : { ...state, moreRefs: [...state.moreRefs, { name: action.name, preview: action.preview, role: null }] };
+    case 'setMoreRefRole':
+      return { ...state, moreRefs: state.moreRefs.map((r, i) => (i === action.index ? { ...r, role: action.role } : r)) };
+    case 'removeMoreRef':
+      return { ...state, moreRefs: state.moreRefs.filter((_, i) => i !== action.index) };
     case 'setRatio':
       return patch(state, { ratio: action.ratio });
     case 'setEngine':
@@ -147,7 +161,7 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
     case 'dismissNotice':
       return { ...state, notice: null };
     case 'planReady':
-      return { ...state, plan: { plan: action.plan, forBrief: briefSignature(state.brief) } };
+      return { ...state, plan: { plan: action.plan, forBrief: briefSignature(state.brief, state.moreRefs) } };
     case 'editPlan':
       return state.plan ? { ...state, plan: { ...state.plan, plan: action.plan } } : state;
     case 'discardPlan':

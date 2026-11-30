@@ -111,6 +111,24 @@ describe('brief → concept → designer review', () => {
     expect(reviewRuns[0].rules).toBe(RULES);
   });
 
+  it('keeps every extra reference with its role and hands them to the drawing agent', async () => {
+    const png = Buffer.from('iVBORw0KGgo=', 'base64').toString('base64');
+    const s = setup();
+    const id = await toConceptReview(s, { ...JOB, moreReferences: [{ mime: 'image/png', ext: 'png', base64: png, role: 'Character reference' }, { mime: 'image/png', ext: 'png', base64: png, role: 'Background reference' }] });
+    const root = path.join(tmp, 'jobs', id);
+    expect(existsSync(path.join(root, 'brief', 'reference-more-1.png'))).toBe(true);
+    expect(existsSync(path.join(root, 'brief', 'reference-more-2.png'))).toBe(true);
+    const stored = await readJson(path.join(root, 'brief', 'job.json'));
+    expect(stored.moreReferences).toEqual([{ file: 'reference-more-1.png', ext: 'png', role: 'Character reference' }, { file: 'reference-more-2.png', ext: 'png', role: 'Background reference' }]);
+    expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
+    await s.orch.idle();
+    const job = await readJson(path.join(root, 'production', 'job.json'));
+    expect(job.clientReferences).toEqual([{ file: 'client-reference-more-1.png', role: 'Character reference' }, { file: 'client-reference-more-2.png', role: 'Background reference' }]);
+    expect(existsSync(path.join(root, 'production', 'client-reference-more-2.png'))).toBe(true);
+    expect(s.creatorRuns[0].prompt).toContain('client-reference-more-1.png');
+    expect(s.creatorRuns[0].prompt).toContain('Background reference');
+  });
+
   it('a job made while there is no rules file says so instead of failing', async () => {
     const s = setup({ studioRules: async () => null });
     const id = await toConceptReview(s);

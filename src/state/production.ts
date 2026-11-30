@@ -7,7 +7,7 @@
  * Skills screen — so it is passed in rather than imported.
  */
 import { TEMPLATES, getTemplate, isHandmade, type MadeIn } from './catalog';
-import { RATIOS, REF_ROLES, cleanChanges, type Ratio, type RefRole } from './flow';
+import { MAX_MORE_REFS, MORE_REF_ROLES, RATIOS, REF_ROLES, cleanChanges, type Ratio, type RefRole } from './flow';
 import { ART_STYLES, type ArtStyle } from './styles';
 import { PLAN_LIMITS, parsePlan, type DesignPlan } from './plan';
 import type { Orchestration } from './orchestration';
@@ -214,10 +214,12 @@ export const ratioLabel = (ratio: Ratio): string => {
 
 export const MAX_BRIEF = 2000;
 export const MAX_REFERENCE_BYTES = 10 * 1024 * 1024;
+/** each extra reference (character, background, style, other) */
+export const MAX_MORE_REF_BYTES = 4 * 1024 * 1024;
 
 export const NEED_ORIGINAL = 'Add the client’s original design — the image to redraw.';
 
-export function productionIssues(input: { templateId: string | null; artStyleId: string | null; brief: string; hasReference: boolean; referenceRole: RefRole | null }): string[] {
+export function productionIssues(input: { templateId: string | null; artStyleId: string | null; brief: string; hasReference: boolean; referenceRole: RefRole | null; moreRefsMissingRole?: boolean }): string[] {
   // Hand-made copies the client's design: it needs the original, not an art style. Notes are optional.
   if (isHandmade(input.templateId)) return input.hasReference ? [] : [NEED_ORIGINAL];
   const issues: string[] = [];
@@ -225,6 +227,7 @@ export function productionIssues(input: { templateId: string | null; artStyleId:
   if (!getArtStyle(input.artStyleId)) issues.push('Choose an art style.');
   if (input.brief.trim() === '') issues.push('Write the client brief.');
   if (input.hasReference && !input.referenceRole) issues.push('Say how the reference image should be used.');
+  if (input.moreRefsMissingRole) issues.push('Say what each extra reference is for.');
   return issues;
 }
 
@@ -256,6 +259,8 @@ export interface ProductionJob {
   madeIn: MadeIn | null;
   text: string;
   reference: { mime: string; ext: string; base64: string; role: RefRole } | null;
+  /** extra references, each with its role (character, background, style, other); missing on older jobs = none */
+  moreReferences?: Array<{ mime: string; ext: string; base64: string; role: RefRole }>;
   /** the design plan the designer approved (checked on the server); null = drawn straight from the brief */
   plan: DesignPlan | null;
   /** which apps draw it (the designer's pick); missing on jobs saved before engines existed = Adobe */
@@ -354,14 +359,35 @@ type Validation = { ok: true; job: ProductionJob } | { ok: false; errors: string
  * anything the browser sends about skills, paths or sizes is ignored.
  */
 /** The reference image from a request: a real PNG/JPG/WebP data URL up to 10 MB. */
-function parseReference(raw: unknown, errors: string[], fixedRole?: RefRole): ProductionJob['reference'] {
+function parseReference(raw: unknown, errors: string[], fixedRole?: RefRole, opts: { maxBytes?: number; roles?: readonly RefRole[] } = {}): ProductionJob['reference'] {
+  const maxBytes = opts.maxBytes ?? MAX_REFERENCE_BYTES;
+  const mb = Math.round(maxBytes / 1024 / 1024);
   const ref = (raw ?? {}) as Record<string, unknown>;
-  const match = typeof ref.dataUrl === 'string' && ref.dataUrl.length < MAX_REFERENCE_BYTES * 1.4 ? IMAGE_DATA_URL.exec(ref.dataUrl) : null;
-  const role = fixedRole ?? REF_ROLES.find((x) => x === ref.role);
-  if (!match) errors.push('The reference must be a PNG, JPG or WebP image up to 10 MB.');
-  else if (match[2].length * 0.75 > MAX_REFERENCE_BYTES) errors.push('The reference image is larger than 10 MB.');
+  const match = typeof ref.dataUrl === 'string' && ref.dataUrl.length < maxBytes * 1.4 ? IMAGE_DATA_URL.exec(ref.dataUrl) : null;
+  const role = fixedRole ?? (opts.roles ?? REF_ROLES).find((x) => x === ref.role);
+  if (!match) errors.push(`The reference must be a PNG, JPG or WebP image up to ${mb} MB.`);
+  else if (match[2].length * 0.75 > maxBytes) errors.push(`The reference image is larger than ${mb} MB.`);
   if (!role) errors.push('Say how the reference image should be used.');
-  return match && role && match[2].length * 0.75 <= MAX_REFERENCE_BYTES ? { mime: match[1], ext: EXT[match[1]], base64: match[2], role } : null;
+  return match && role && match[2].length * 0.75 <= maxBytes ? { mime: match[1], ext: EXT[match[1]], base64: match[2], role } : null;
+}
+
+/** Extra references: up to MAX_MORE_REFS images, each up to 4 MB with a role from MORE_REF_ROLES. */
+function parseMoreReferences(raw: unknown, errors: string[]): NonNullable<ProductionJob['moreReferences']> {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    errors.push('The extra references must be a list.');
+    return [];
+  }
+  if (raw.length > MAX_MORE_REFS) {
+    errors.push(`Add at most ${MAX_MORE_REFS} extra references.`);
+    return [];
+  }
+  const out: NonNullable<ProductionJob['moreReferences']> = [];
+  for (const item of raw) {
+    const ref = parseReference(item, errors, undefined, { maxBytes: MAX_MORE_REF_BYTES, roles: MORE_REF_ROLES });
+    if (ref) out.push(ref);
+  }
+  return out;
 }
 
 /** Hand-made: the client's original is required; style, size and extra text come from the original, not the browser. */
@@ -408,6 +434,7 @@ export function validateJobRequest(map: SkillMap, raw: unknown): Validation {
   const text = typeof r.text === 'string' ? r.text.trim().slice(0, 60) : '';
 
   const reference = r.reference !== null && r.reference !== undefined ? parseReference(r.reference, errors) : null;
+  const moreReferences = parseMoreReferences(r.moreReferences, errors);
 
   let plan: DesignPlan | null = null;
   if (r.plan !== null && r.plan !== undefined) {
@@ -424,7 +451,7 @@ export function validateJobRequest(map: SkillMap, raw: unknown): Validation {
     ok: true,
     job: {
       styleId: style.id, styleName: style.name, skills: skillsFor(map, template?.id, style.id), ratio, canvas: canvasFor(ratio), brief,
-      templateId: template?.id ?? null, templateTitle: template?.title ?? null, madeIn: template?.madeIn ?? null, text, reference, handmade: null, plan,
+      templateId: template?.id ?? null, templateTitle: template?.title ?? null, madeIn: template?.madeIn ?? null, text, reference, moreReferences, handmade: null, plan,
       engine: engine.engine,
     },
   };
@@ -513,7 +540,7 @@ const STAGE_IDS = 'sketch, line_art, color_fill, texture, shadows_highlights, ef
  * brief, approved plan, style contract, asset registry with stage status, and the corrections to make — is data in
  * production/job.json. The server checks every stage report and its files; a claim alone passes nothing.
  */
-export function buildOrchestratedPrompt(job: ProductionJob, productionDir: string, opts: { run: number; referenceFile: string | null }): string {
+export function buildOrchestratedPrompt(job: ProductionJob, productionDir: string, opts: { run: number; referenceFile: string | null; moreReferenceFiles?: Array<{ file: string; role: string }> }): string {
   const dir = productionDir.replace(/\\/g, '/');
   const size = job.canvas ? `${job.canvas.width} × ${job.canvas.height} px` : 'the standard size for this artwork type (say which you chose)';
   const n = opts.run;
@@ -528,6 +555,9 @@ export function buildOrchestratedPrompt(job: ProductionJob, productionDir: strin
     opts.referenceFile
       ? `   The client's own reference ${dir}/${opts.referenceFile} (role "${job.reference?.role ?? 'reference'}") may be looked at as art direction.`
       : '   There is no client reference image.',
+    ...(opts.moreReferenceFiles?.length
+      ? [`   More client references, art direction only (look at each for what its role says): ${opts.moreReferenceFiles.map((r) => `${dir}/${r.file} (role "${r.role}")`).join(' ; ')}.`]
+      : []),
     `4. Start from a blank native document at ${size} (or open your own saved master from ${dir}/output/ when correcting). Use one group per asset with subgroups 01 Sketch … 07 Color Grading.`,
     `5. For every asset in the registry, in order, run the seven stages ${STAGE_NAMES} (ids: ${STAGE_IDS}). Skip stages job.json marks passed. For each stage:`,
     `   a. do the stage with native tools on named layers; b. save an editable checkpoint copy to ${dir}/checkpoints/<asset id>/<stage>/${n}/ (.psd or .ai);`,

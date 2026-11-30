@@ -57,7 +57,8 @@ import {
   fakePsd, installSkill, listSkills, psdLayerCountOfFile, readSkillMap, readSkillText, saveCapped, skillDirs, skillInstallDir, writeSkillMap,
 } from './files';
 
-const MAX_BODY_BYTES = 16 * 1024 * 1024;
+/** a 10 MB main reference plus up to five 4 MB extra references, base64-encoded */
+const MAX_BODY_BYTES = 48 * 1024 * 1024;
 const AGENT_TIMEOUT_MS = 45 * 60 * 1000;
 const PLAN_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_PLANS_AT_ONCE = 2;

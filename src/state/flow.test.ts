@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { initialFlow, flowReducer, planStatus, serialize, hydrate, type FlowAction, type FlowState } from './flow';
+import { MAX_MORE_REFS, initialFlow, flowReducer, planStatus, serialize, hydrate, type FlowAction, type FlowState } from './flow';
 
 const run = (actions: FlowAction[], from: FlowState = initialFlow()) => actions.reduce(flowReducer, from);
 
@@ -177,5 +177,28 @@ describe('the drawing apps the designer picks per job', () => {
   it('remembers the choice on this device, and drops anything unknown', () => {
     expect(hydrate(JSON.parse(serialize(run([{ type: 'setEngine', engine: 'craft' }])))).brief.engine).toBe('craft');
     expect(hydrate({ brief: { engine: 'gimp' } }).brief.engine).toBe('adobe');
+  });
+});
+
+describe('more references, each with its own role (character, background, style, other)', () => {
+  it('adds up to the limit, each needs a role, and any one can be removed', () => {
+    let s = run([{ type: 'pickTemplate', templateId: 'mascot' }]);
+    for (let i = 0; i < MAX_MORE_REFS + 2; i++) s = flowReducer(s, { type: 'addMoreRef', name: `r${i}.png`, preview: `data:${i}` });
+    expect(s.moreRefs).toHaveLength(MAX_MORE_REFS);
+    expect(s.moreRefs[0]).toEqual({ name: 'r0.png', preview: 'data:0', role: null });
+    s = flowReducer(s, { type: 'setMoreRefRole', index: 1, role: 'Background reference' });
+    expect(s.moreRefs[1].role).toBe('Background reference');
+    s = flowReducer(s, { type: 'removeMoreRef', index: 0 });
+    expect(s.moreRefs.map((r) => r.name)).toEqual(['r1.png', 'r2.png', 'r3.png', 'r4.png']);
+    expect(s.moreRefs[0].role).toBe('Background reference');
+  });
+
+  it('are never saved on the device, are cleared when a job is sent, and make a plan out of date', () => {
+    let s = run([{ type: 'pickTemplate', templateId: 'mascot' }, { type: 'planReady', plan: { assets: [] } as never }]);
+    expect(planStatus(s)).toBe('current');
+    s = flowReducer(s, { type: 'addMoreRef', name: 'bg.png', preview: 'data:bg' });
+    expect(planStatus(s)).toBe('outdated');
+    expect(serialize(s)).not.toContain('bg.png');
+    expect(flowReducer(s, { type: 'jobSent' }).moreRefs).toEqual([]);
   });
 });

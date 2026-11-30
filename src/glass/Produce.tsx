@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getTemplate } from '../state/catalog';
 import { ENGINES, ENGINE_IDS, type EngineId } from '../state/engines';
-import { MAX_BRIEF_CHARS, MAX_TEXT, PICKABLE_REF_ROLES, RATIOS, planStatus } from '../state/flow';
+import { MAX_BRIEF_CHARS, MAX_MORE_REFS, MAX_TEXT, MORE_REF_ROLES, PICKABLE_REF_ROLES, RATIOS, planStatus } from '../state/flow';
 import { parsePlan, type DesignPlan } from '../state/plan';
 import { briefIssues } from '../state/quality';
 import { PlanPanel } from './PlanPanel';
 import { OrchestratedJob, type Act } from './Orchestration';
 import {
-  ART_STYLES, HAND_IN, JOB_SHEET, getArtStyle, handInFileIssue, productionIssues, ratioLabel, skillsFor,
+  ART_STYLES, HAND_IN, JOB_SHEET, MAX_MORE_REF_BYTES, getArtStyle, handInFileIssue, productionIssues, ratioLabel, skillsFor,
   type BridgeHealth, type HandInKind, type HandmadeMode, type JobView, type SkillMap, type SkillRole, type SkillUse,
 } from '../state/production';
 import { IconCheck, IconClose, IconPlus } from '../components/icons';
@@ -139,7 +139,18 @@ export function BriefPage({ state, dispatch, onAddReference, bridge, skillMap }:
   const template = getTemplate(brief.templateId);
   const style = getArtStyle(brief.artStyleId);
   const tried = state.showErrors;
-  const issues = productionIssues({ templateId: brief.templateId, artStyleId: brief.artStyleId, brief: brief.prompt, hasReference: Boolean(brief.referenceName), referenceRole: brief.referenceRole });
+  const moreRefsMissingRole = state.moreRefs.some((r) => !r.role);
+  const issues = productionIssues({ templateId: brief.templateId, artStyleId: brief.artStyleId, brief: brief.prompt, hasReference: Boolean(brief.referenceName), referenceRole: brief.referenceRole, moreRefsMissingRole });
+  const moreFile = useRef<HTMLInputElement>(null);
+  const onMoreFile = (file: File | undefined) => {
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) return dispatch({ type: 'notify', message: 'Please choose a PNG, JPG or WebP image.' });
+    if (file.size > MAX_MORE_REF_BYTES) return dispatch({ type: 'notify', message: 'Each extra reference can be up to 4 MB. Please choose a smaller one.' });
+    const reader = new FileReader();
+    reader.onload = () => dispatch({ type: 'addMoreRef', name: file.name, preview: String(reader.result) });
+    reader.onerror = () => dispatch({ type: 'notify', message: 'That image could not be read. Please try another file.' });
+    reader.readAsDataURL(file);
+  };
   const online = bridge.health?.online === true;
   const canRun = online && bridge.health?.runner !== 'off';
   /** Claude plans first whenever an agent can run; without one, the job is only saved, so there is no plan step. */
@@ -179,6 +190,7 @@ export function BriefPage({ state, dispatch, onAddReference, bridge, skillMap }:
     text: brief.displayName,
     engine: brief.engine,
     reference: brief.referenceName && state.referencePreview && brief.referenceRole ? { dataUrl: state.referencePreview, role: brief.referenceRole } : null,
+    moreReferences: state.moreRefs.filter((r) => r.role).map((r) => ({ dataUrl: r.preview, role: r.role })),
   });
 
   /** Claude reads the brief (and, on a redo, the designer's note and the current plan) and writes the plan. */
@@ -323,6 +335,34 @@ export function BriefPage({ state, dispatch, onAddReference, bridge, skillMap }:
                 </div>
                 {tried && !referenceDone && <p role="alert" className="field-error">Say how the reference image should be used.</p>}
               </>
+            )}
+            <p className="sub-label" id="more-refs-label">More references <span className="optional">(optional, up to {MAX_MORE_REFS})</span></p>
+            <p className="help">Add the character, the background or the style the client showed you, one image each.</p>
+            <input ref={moreFile} type="file" accept="image/png,image/jpeg,image/webp" hidden aria-label="Choose an extra reference image" onChange={(e) => { onMoreFile(e.target.files?.[0]); e.target.value = ''; }} />
+            <ul className="space-y-3" aria-labelledby="more-refs-label">
+              {state.moreRefs.map((r, i) => (
+                <li key={`${r.name}-${i}`}>
+                  <div className="reference-box is-filled">
+                    <span className="reference-thumb"><img src={r.preview} alt={`Extra reference ${i + 1}`} /></span>
+                    <span className="min-w-0 flex-1 truncate text-[15px] font-semibold">{r.name}</span>
+                    <button type="button" className="btn btn-sm" onClick={() => dispatch({ type: 'removeMoreRef', index: i })}><IconClose width={14} height={14} /> Remove</button>
+                  </div>
+                  <div role="radiogroup" aria-label={`What is ${r.name} for?`} className="pill-row">
+                    {MORE_REF_ROLES.map((role) => {
+                      const on = r.role === role;
+                      return (
+                        <button key={role} type="button" role="radio" aria-checked={on} className={`choice-pill ${on ? 'is-on' : ''}`} onClick={() => dispatch({ type: 'setMoreRefRole', index: i, role })}>
+                          {on && <ChoiceCheck />} {role}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {tried && !r.role && <p role="alert" className="field-error">Say what this reference is for.</p>}
+                </li>
+              ))}
+            </ul>
+            {state.moreRefs.length < MAX_MORE_REFS && (
+              <button type="button" className="btn btn-sm" onClick={() => moreFile.current?.click()}><IconPlus width={14} height={14} /> Add another reference</button>
             )}
           </div>
 

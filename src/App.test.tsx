@@ -272,7 +272,7 @@ describe('step 2 — the brief', () => {
     await user.click(await screen.findByRole('button', { name: /approve plan and draw/i }));
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Jobs' })).toBeInTheDocument();
-    expect(posted).toEqual([{ styleId: 'pfp-cinematic', ratio: 'Square', brief: 'A wolf gamer with a neon headset', templateId: 'gaming-avatar', text: 'NightWolf', reference: null, engine: 'adobe', plan: PLAN }]);
+    expect(posted).toEqual([{ styleId: 'pfp-cinematic', ratio: 'Square', brief: 'A wolf gamer with a neon headset', templateId: 'gaming-avatar', text: 'NightWolf', reference: null, moreReferences: [], engine: 'adobe', plan: PLAN }]);
     const job = within(screen.getByRole('list', { name: 'Jobs' })).getByRole('listitem');
     expect(job).toHaveTextContent(/gaming avatar/i);
     expect(job).toHaveTextContent(/waiting/i);
@@ -280,6 +280,26 @@ describe('step 2 — the brief', () => {
 
     await user.click(within(screen.getByRole('navigation', { name: 'Primary' })).getByRole('button', { name: 'New artwork' }));
     expect(screen.queryByText(/unfinished brief/i)).not.toBeInTheDocument();
+  });
+
+  it('takes more references (character, background, style, other), each with its role, and sends them with the job', async () => {
+    const { user, posted } = setup();
+    await openBrief(user);
+    await user.click(screen.getByRole('radio', { name: /cinematic pfp/i }));
+    await user.type(screen.getByLabelText(/paste the client’s brief/i), 'A wolf gamer');
+    const img = (name: string) => new File([new Uint8Array([137, 80, 78, 71])], name, { type: 'image/png' });
+    await user.upload(screen.getByLabelText('Choose an extra reference image'), img('hero.png'));
+    await user.upload(screen.getByLabelText('Choose an extra reference image'), img('city.png'));
+    expect(await screen.findByAltText('Extra reference 2')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /plan with claude/i }));
+    expect(screen.getAllByRole('alert').map((a) => a.textContent)).toContain('Say what this reference is for.');
+    expect(posted).toHaveLength(0);
+    await user.click(within(screen.getByRole('radiogroup', { name: 'What is hero.png for?' })).getByRole('radio', { name: 'Character reference' }));
+    await user.click(within(screen.getByRole('radiogroup', { name: 'What is city.png for?' })).getByRole('radio', { name: 'Background reference' }));
+    await user.click(screen.getByRole('button', { name: /plan with claude/i }));
+    await user.click(await screen.findByRole('button', { name: /approve plan and draw/i }));
+    await screen.findByRole('heading', { level: 1, name: 'Jobs' });
+    expect((posted[0] as { moreReferences: Array<{ role: string }> }).moreReferences.map((r) => r.role)).toEqual(['Character reference', 'Background reference']);
   });
 });
 
@@ -297,7 +317,7 @@ describe('step 3 — Claude plans the design, the designer approves it', () => {
     expect(screen.queryByRole('button', { name: /approve plan and draw/i })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /plan with claude/i }));
     expect(await screen.findByLabelText(/what the client wants/i)).toHaveValue(PLAN.understood);
-    expect(planCalls).toEqual([{ styleId: 'pfp-cinematic', ratio: 'Auto', brief: 'A wolf gamer with a neon headset', templateId: 'gaming-avatar', text: '', reference: null, engine: 'adobe' }]);
+    expect(planCalls).toEqual([{ styleId: 'pfp-cinematic', ratio: 'Auto', brief: 'A wolf gamer with a neon headset', templateId: 'gaming-avatar', text: '', reference: null, moreReferences: [], engine: 'adobe' }]);
     expect(posted).toHaveLength(0);
     expect(within(planPanel()).getByLabelText(/^concept/i)).toHaveValue(PLAN.concept);
     expect(within(planPanel()).getByDisplayValue('#00E5FF')).toBeInTheDocument();

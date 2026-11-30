@@ -1,12 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import shipped from '../../production/skills.json';
 import { TEMPLATES } from './catalog';
+import { MAX_MORE_REFS } from './flow';
 import {
   validatePlanRequest,
   ART_STYLES, ART_STYLE_TABS, BUILT_IN_DEFAULT_SKILL, SKILL_NAME, applySkillChange, buildAgentPrompt, canvasFor, filterArtStyles, getArtStyle,
   judgeResult, normalizeSkillMap, parseSkillFile, productionIssues, referencedSkills, skillSlots, skillStatus, skillsFor, validateJobRequest,
   HAND_MADE_SKILL, handmadeJobSheet,
   HAND_IN, MAX_HAND_IN_BYTES, handInFileIssue, judgeHandIn,
+  MAX_MORE_REF_BYTES,
 } from './production';
 
 describe('hand-made: the client’s own design, drawn by a designer from a job sheet — never generated', () => {
@@ -505,5 +507,34 @@ describe('the approved design plan travels with the job', () => {
     expect(prompt).not.toContain('Neon wolf');
     const r2 = validateJobRequest(MAP, good);
     expect(r2.ok && buildAgentPrompt(r2.job, 'D:/jobs/abc123')).not.toMatch(/approved/);
+  });
+});
+
+describe('more references with roles (server-side)', () => {
+  const more = (roles: string[]) => roles.map((role) => ({ dataUrl: PNG, role }));
+
+  it('accepts extra references with their roles and keeps them in order', () => {
+    const r = validateJobRequest(MAP, { ...good, moreReferences: more(['Character reference', 'Background reference', 'Other reference']) });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.job.moreReferences?.map((x) => x.role)).toEqual(['Character reference', 'Background reference', 'Other reference']);
+    expect(r.job.moreReferences?.[0]).toMatchObject({ mime: 'image/png', ext: 'png' });
+  });
+
+  it('a job without extra references has none', () => {
+    const r = validateJobRequest(MAP, good);
+    expect(r.ok && r.job.moreReferences).toEqual([]);
+  });
+
+  it('refuses too many, a missing or unknown role, an unsafe image, one that is too big, or a list that is not a list', () => {
+    const tooMany = more(Array.from({ length: MAX_MORE_REFS + 1 }, () => 'Style reference'));
+    const big = [{ dataUrl: `data:image/png;base64,${'A'.repeat(Math.ceil((MAX_MORE_REF_BYTES + 10) / 0.75))}`, role: 'Style reference' }];
+    for (const bad of [tooMany, more(['Do anything']), [{ dataUrl: PNG }], [{ dataUrl: 'data:image/svg+xml;base64,PHN2Zz4=', role: 'Style reference' }], big, 'nope']) {
+      expect(validateJobRequest(MAP, { ...good, moreReferences: bad }).ok).toBe(false);
+    }
+  });
+
+  it('the original-to-redraw role is never allowed on an AI job', () => {
+    expect(validateJobRequest(MAP, { ...good, moreReferences: more(['Original to redraw']) }).ok).toBe(false);
   });
 });

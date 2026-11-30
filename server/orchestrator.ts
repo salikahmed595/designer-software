@@ -35,8 +35,10 @@ import { rulesBlock } from './rules';
 import type { ConceptImage } from './openai';
 import { judgeFinalReview, type FinalReviewReply } from '../src/state/quality';
 
-export type StoredJobData = Omit<ProductionJob, 'reference'> & {
+export type StoredJobData = Omit<ProductionJob, 'reference' | 'moreReferences'> & {
   reference: { file: string; ext: string; role: string } | null;
+  /** extra references saved as brief/reference-more-N.ext */
+  moreReferences?: Array<{ file: string; ext: string; role: string }>;
   /** the studio rules (rules.md) as they were when the job was made; copied to brief/rules.md */
   studioRules?: string | null;
 };
@@ -360,6 +362,12 @@ ${rulesBlock(rec.job.studioRules)}`, size: openAiSize(rec.job.ratio), attempt, j
       referenceFile = `client-reference.${rec.job.reference.ext}`;
       await fs.copyFile(path.join(p.brief, rec.job.reference.file), path.join(p.production, referenceFile));
     }
+    const moreReferenceFiles: Array<{ file: string; role: string }> = [];
+    for (const ref of rec.job.moreReferences ?? []) {
+      const file = `client-${ref.file}`;
+      await fs.copyFile(path.join(p.brief, ref.file), path.join(p.production, file));
+      moreReferenceFiles.push({ file, role: ref.role });
+    }
     const style = ART_STYLES.find((s) => s.id === rec.job.styleId);
     await writeJson(path.join(p.production, 'job.json'), {
       artwork: rec.job.templateTitle, artStyle: { name: rec.job.styleName, description: style?.description ?? '' }, madeIn: rec.job.madeIn,
@@ -367,6 +375,7 @@ ${rulesBlock(rec.job.studioRules)}`, size: openAiSize(rec.job.ratio), attempt, j
       size: rec.job.canvas, text: rec.job.text, clientBrief: rec.job.brief, plan: rec.job.plan, styleContract: rec.o.styleContract,
       conceptDescription: lockedVersion.description ?? null, registry: rec.o.registry, corrections: rec.o.corrections, run,
       clientReference: referenceFile ? { file: referenceFile, role: rec.job.reference?.role ?? null } : null,
+      clientReferences: moreReferenceFiles,
       studioRules: rec.job.studioRules ?? null,
     });
     const files = { mcp: path.join(p.control, `mcp-run-${run}.json`), settings: path.join(p.control, `settings-run-${run}.json`) };
@@ -374,7 +383,7 @@ ${rulesBlock(rec.job.studioRules)}`, size: openAiSize(rec.job.ratio), attempt, j
     await writeJson(files.mcp, productionMcpConfig(await deps.claudeJson(), p, engine.id));
     await writeJson(guardFile, guardConfig(p, jobsDir, engine.id));
     await writeJson(files.settings, productionSettings(p, { node: deps.nodeBin, configFile: guardFile }, engine.id));
-    const prompt = `${buildOrchestratedPrompt({ ...rec.job, reference: null }, p.production, { run, referenceFile })}
+    const prompt = `${buildOrchestratedPrompt({ ...rec.job, reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles })}
 
 ${rulesBlock(rec.job.studioRules)}`;
     await fs.writeFile(path.join(p.control, `prompt-run-${run}.txt`), prompt);
@@ -577,11 +586,17 @@ ${rulesBlock(rec.job.studioRules)}`;
     const id = randomBytes(6).toString('hex');
     const paths = jobPaths(path.join(jobsDir, id));
     for (const d of [paths.brief, paths.concepts, paths.approvals, paths.plans, paths.output, paths.control, paths.logs]) await fs.mkdir(d, { recursive: true });
-    const { reference, ...rest } = job;
+    const { reference, moreReferences = [], ...rest } = job;
     if (reference) await fs.writeFile(path.join(paths.brief, `reference.${reference.ext}`), Buffer.from(reference.base64, 'base64'));
+    const moreStored: NonNullable<StoredJobData['moreReferences']> = [];
+    for (const [i, ref] of moreReferences.entries()) {
+      const file = `reference-more-${i + 1}.${ref.ext}`;
+      await fs.writeFile(path.join(paths.brief, file), Buffer.from(ref.base64, 'base64'));
+      moreStored.push({ file, ext: ref.ext, role: ref.role });
+    }
     const studioRules = deps.studioRules ? await deps.studioRules().catch(() => null) : null;
     if (studioRules) await fs.writeFile(path.join(paths.brief, 'rules.md'), studioRules);
-    const data: StoredJobData = { ...rest, skills: withOrchestration(job.skills), reference: reference ? { file: `reference.${reference.ext}`, ext: reference.ext, role: reference.role } : null, studioRules };
+    const data: StoredJobData = { ...rest, skills: withOrchestration(job.skills), reference: reference ? { file: `reference.${reference.ext}`, ext: reference.ext, role: reference.role } : null, moreReferences: moreStored, studioRules };
     await writeJson(path.join(paths.brief, 'job.json'), data);
     const contract = styleContractFor(job, job.plan, ART_STYLES.find((s) => s.id === job.styleId)?.description ?? '');
     await writeJson(path.join(paths.plans, 'style_contract.json'), contract);
