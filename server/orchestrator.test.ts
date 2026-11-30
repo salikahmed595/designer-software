@@ -160,6 +160,18 @@ describe('brief → concept → designer review', () => {
     expect(s.orch.conceptAssetFile(id, 2, 'fox')).toBeNull();
   });
 
+  it('after approval, production gets the approved vector preview as a blueprint: SVGs only, never a PNG, with the scale to the real canvas', async () => {
+    const s = setup();
+    const id = await toConceptReview(s);
+    expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
+    await s.orch.idle();
+    const prod = path.join(tmp, 'jobs', id, 'production');
+    expect((await fs.readdir(path.join(prod, 'blueprint'))).sort()).toEqual(['background.svg', 'final.svg', 'fox.svg']);
+    const job = await readJson(path.join(prod, 'job.json'));
+    expect(job.blueprint).toEqual({ scale: 2000 / 1024, final: 'blueprint/final.svg', assets: [{ id: 'background', name: 'Background', file: 'blueprint/background.svg' }, { id: 'fox', name: 'Fox', file: 'blueprint/fox.svg' }] });
+    expect(s.creatorRuns[0].prompt).toContain('blueprint/fox.svg');
+  });
+
   it('a job made while there is no rules file says so instead of failing', async () => {
     const s = setup({ studioRules: async () => null });
     const id = await toConceptReview(s);
@@ -316,10 +328,10 @@ describe('stages → verification → final review → export', () => {
       expect(a.stages.sketch.checkpoint?.file).toBe(`checkpoints/${a.id}/sketch/1/${a.id}.${a.app === 'Photoshop' ? 'psd' : 'ai'}`);
       expect(a.stages.sketch.checkpoint?.sha256).toMatch(/^[0-9a-f]{64}$/);
       expect(a.stages.sketch.evidence).toEqual([`evidence/${a.id}/sketch/1/capture.png`]);
-      expect(a.stages.effects.status).toBe('not_applicable_verified');
+      expect(a.stages.color.status).toBe('passed');
     }
     expect(s.verifierRuns).toHaveLength(1);
-    expect(s.verifierRuns[0].items).toHaveLength(14);
+    expect(s.verifierRuns[0].items).toHaveLength(6); // 2 assets × 3 stages
     expect(o.finalCandidate?.version).toMatch(/^[0-9a-f]{64}$/);
     expect(s.orch.get(id)!.files).toEqual([]); // nothing downloadable before final approval
   });
@@ -431,7 +443,7 @@ describe('stages → verification → final review → export', () => {
     expect(fox.stages.sketch.status).toBe('passed'); // earlier approved work is protected
     expect(fox.stages.line_art.status).toBe('executing'); // reopened and redone in this run
     expect(fox.stages.line_art.defects.join(' ')).toContain('three stacked ellipses');
-    expect(fox.stages.color_fill.status).toBe('executing'); // invalidated, so redone too
+    expect(fox.stages.color.status).toBe('executing'); // invalidated, so redone too
     expect(second.registry.find((a: { id: string }) => a.id === 'background').stages.line_art.status).toBe('passed');
     const o = s.orch.get(id)!.orchestration!;
     expect(o.history.map((h) => h.to)).toContain('STAGE_CORRECTING');
@@ -487,16 +499,16 @@ describe('stages → verification → final review → export', () => {
   it('missing evidence blocks and asks a human; resuming runs again', async () => {
     let n = 0;
     const s = setup({
-      runCreator: async (run) => mockCreate(run, n++ === 0 ? { skip: { asset: 'fox', stage: 'texture' } } : {}),
+      runCreator: async (run) => mockCreate(run, n++ === 0 ? { skip: { asset: 'fox', stage: 'color' } } : {}),
     });
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
     const o = s.orch.get(id)!.orchestration!;
     expect(o.state).toBe('HUMAN_INTERVENTION_REQUIRED');
-    expect(o.registry.find((a) => a.id === 'fox')!.stages.texture).toMatchObject({ status: 'blocked', reason: expect.stringMatching(/No report/) });
+    expect(o.registry.find((a) => a.id === 'fox')!.stages.color).toMatchObject({ status: 'blocked', reason: expect.stringMatching(/No report/) });
     expect(o.resumeTo).toBe('STAGE_CORRECTING');
-    expect((await s.orch.resume(id, 'Please do the texture stage')).ok).toBe(true);
+    expect((await s.orch.resume(id, 'Please do the colour stage')).ok).toBe(true);
     await s.orch.idle();
     expect(state(s.orch, id)).toBe('FINAL_REVIEW');
   });
@@ -527,6 +539,33 @@ describe('stages → verification → final review → export', () => {
     expect(o.state).toBe('HUMAN_INTERVENTION_REQUIRED');
     expect(o.blocker).toMatch(/concept.*production/i);
     expect(o.finalCandidate).toBeNull();
+  });
+
+  it('the client breakdown (sketch → line art → colour) is part of the approved version and is exported with it', async () => {
+    const s = setup();
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    const root = path.join(tmp, 'jobs', id);
+    const cand = s.orch.get(id)!.orchestration!.finalCandidate!;
+    expect(cand.files.map((f) => f.name)).toEqual(expect.arrayContaining(['breakdown-1-sketch.png', 'breakdown-2-line-art.png', 'breakdown-3-color.png']));
+    expect(s.orch.breakdownFile(id, 1)).toBe(path.join(root, 'production', 'output', 'breakdown-1-sketch.png'));
+    expect(s.orch.breakdownFile(id, 4)).toBeNull();
+    expect((await s.orch.approveFinal(id, cand.version)).ok).toBe(true);
+    await s.orch.idle();
+    expect(s.orch.breakdownFile(id, 3)).toBe(path.join(root, 'exports', 'breakdown-3-color.png'));
+    expect(existsSync(path.join(root, 'exports', 'breakdown-2-line-art.png'))).toBe(true);
+  });
+
+  it('final QA sends the work back when the client breakdown is missing', async () => {
+    let n = 0;
+    const s = setup({ runCreator: async (run) => mockCreate(run, { noBreakdown: n++ === 0 }) });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect(n).toBe(2);
+    expect(s.orch.get(id)!.orchestration!.history.some((h) => /breakdown/i.test(h.reason))).toBe(true);
+    expect(state(s.orch, id)).toBe('FINAL_REVIEW');
   });
 
   it('final QA catches a missing preview and sends it back for correction', async () => {

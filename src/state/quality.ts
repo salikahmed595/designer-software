@@ -32,11 +32,7 @@ export const CRAFT_RULES: string[] = [
 export const STAGE_CHECK: Record<Stage, string> = {
   sketch: 'construction is visible and correct: gesture line, volumes, joints, proportions in one unit, perspective guides; anatomy (hands, faces, animal structure) and placement match the plan; the silhouette reads; nothing is missing',
   line_art: 'custom Bezier contours, not primitives; variable line weight with tapered ends (heavier silhouette, thinner interior); clean joins; closed shapes where fills need them; no wobble, gaps, double contours or stray marks',
-  color_fill: 'flat base colours fill every region exactly, only palette colours, clean region separation; no gaps, halos or spill; no premature shading',
-  texture: 'each material has its own texture that follows form and scale; not one pasted overlay, not noise; flat styles may be not applicable with a sound reason',
-  shadows_highlights: 'one consistent light direction shared with the rest of the artwork; shadows describe form; cast and contact shadows present; highlights controlled and material-specific; no plastic gloss',
-  effects: 'only effects the plan needs, restrained and readable; no blur hiding detail, no bloom or glow haze, no clutter; if not applicable, the reason is sound for this asset',
-  color_grading: 'cohesive grade across the asset in context, palette and value hierarchy as planned; no muddy, crushed or clipped areas; brand colours preserved',
+  color: 'flat colours fill every region exactly with palette colours (no gaps, halos or spill); one consistent light direction, shadows that describe form, controlled highlights (no plastic gloss); texture and effects only where the plan needs them; a cohesive finish with no muddy or clipped areas; brand colours preserved; it matches the approved preview',
 };
 
 /** Always a fail, at any stage where it shows. */
@@ -93,8 +89,8 @@ export const isBlocking = (line: string): boolean => defectSeverity(line) !== 'm
 
 /* ---------- retry limit ---------- */
 
-export const DEFAULT_STAGE_CORRECTIONS = 6;
-/** Corrections per stage before a human is asked: LUMORA_MAX_STAGE_CORRECTIONS (1-20), default 6. */
+export const DEFAULT_STAGE_CORRECTIONS = 2;
+/** Corrections per stage before a human is asked: LUMORA_MAX_STAGE_CORRECTIONS (1-20), default 2. */
 export function maxStageCorrections(env: Record<string, string | undefined>): number {
   const raw = (env.LUMORA_MAX_STAGE_CORRECTIONS ?? '').trim();
   if (!/^\d+$/.test(raw)) return DEFAULT_STAGE_CORRECTIONS;
@@ -197,7 +193,7 @@ export function jsonObjectIn(text: string): Record<string, unknown> | null {
   }
 }
 
-const STAGE_IDS: readonly string[] = ['sketch', 'line_art', 'color_fill', 'texture', 'shadows_highlights', 'effects', 'color_grading'];
+const STAGE_IDS: readonly string[] = ['sketch', 'line_art', 'color'];
 
 /** The final reviewer's reply. Anything unreadable fails closed. */
 export function readFinalReviewReply(cliOutput: string): { ok: true; review: FinalReviewReply } | { ok: false; error: string } {

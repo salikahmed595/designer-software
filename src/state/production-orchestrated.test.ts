@@ -31,12 +31,32 @@ describe('the orchestrated production prompt', () => {
     expect(prompt).toMatch(/blank/i);
   });
 
-  it('asks for the seven stages per asset with checkpoint, capture and a stage report the server checks', () => {
-    for (const s of ['Sketch', 'Line Art', 'Color Fill', 'Texture', 'Shadows & Highlights', 'Effects', 'Color Grading']) expect(prompt).toContain(s);
+  it('asks for the three stages per asset with checkpoint, capture and a stage report the server checks', () => {
+    expect(prompt).toContain('Sketch → Line Art → Color');
+    expect(prompt).toContain('ids: sketch, line_art, color');
+    expect(prompt).not.toMatch(/seven stages|Color Grading/);
     expect(prompt).toContain('D:/jobs/abc/production/stages/<asset id>/<stage>.json');
     expect(prompt).toContain('checkpoints/<asset id>/<stage>/2/');
     expect(prompt).toContain('evidence/<asset id>/<stage>/2/capture.png');
     expect(prompt).toMatch(/not_applicable.*reason/);
+  });
+
+  it('with an approved vector preview: rebuilds the blueprint SVGs natively, scaled, as editable groups — no clipping masks, no compound paths — and saves AI, EPS and PSD', () => {
+    const p = buildOrchestratedPrompt({ ...job, skills: withOrchestration(job.skills) }, 'D:\\jobs\\abc\\production', {
+      run: 1, referenceFile: null,
+      blueprint: { scale: 1.875, final: 'blueprint/final.svg', assets: [{ id: 'background', name: 'Background', file: 'blueprint/background.svg' }, { id: 'fox', name: 'Fox', file: 'blueprint/fox.svg' }] },
+    });
+    expect(p).toContain('D:/jobs/abc/production/blueprint/fox.svg');
+    expect(p).toMatch(/multiply every coordinate by 1\.875/);
+    expect(p).toMatch(/one named group per asset/i);
+    expect(p).toMatch(/no clipping masks/i);
+    expect(p).toMatch(/no compound paths/i);
+    expect(p).toContain('artwork.eps');
+    expect(p).toMatch(/never place, open, embed or import the SVG files themselves/i);
+  });
+
+  it('asks for the client breakdown: the sketch, the line art and the coloured artwork as three images', () => {
+    for (const f of ['breakdown-1-sketch.png', 'breakdown-2-line-art.png', 'breakdown-3-color.png']) expect(prompt).toContain(`D:/jobs/abc/production/output/${f}`);
   });
 
   it('gives every run the universal drawing rules (custom Bezier construction, no primitives for organic forms)', () => {

@@ -34,11 +34,11 @@ describe('structured defects (spec §9)', () => {
   });
 });
 
-describe('retry limit (spec §9: configurable, default 6)', () => {
-  it('defaults to 6 and reads LUMORA_MAX_STAGE_CORRECTIONS within 1-20', () => {
-    expect(maxStageCorrections({})).toBe(6);
+describe('retry limit (spec §9: configurable, default 2)', () => {
+  it('defaults to 2 and reads LUMORA_MAX_STAGE_CORRECTIONS within 1-20', () => {
+    expect(maxStageCorrections({})).toBe(2);
     expect(maxStageCorrections({ LUMORA_MAX_STAGE_CORRECTIONS: '3' })).toBe(3);
-    for (const bad of ['0', '21', 'abc', '-2', '2.5', '']) expect(maxStageCorrections({ LUMORA_MAX_STAGE_CORRECTIONS: bad })).toBe(6);
+    for (const bad of ['0', '21', 'abc', '-2', '2.5', '']) expect(maxStageCorrections({ LUMORA_MAX_STAGE_CORRECTIONS: bad })).toBe(2);
   });
 });
 

@@ -4,6 +4,7 @@
  * captures, layered output) and a verifier that passes what it is shown. No Adobe app, Claude or OpenAI is used —
  * the files say "mock" and the Jobs screen says it is the demo runner.
  */
+import { BREAKDOWN_FILES } from '../src/state/production';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { deflateSync, crc32 } from 'node:zlib';
@@ -57,6 +58,8 @@ export interface MockCreatorOptions {
   after?: (run: CreatorRun) => Promise<void>;
   /** no preview.png (final QA must catch it) */
   noPreview?: boolean;
+  /** no client breakdown images (final QA must catch it) */
+  noBreakdown?: boolean;
 }
 
 /** What a careful production agent writes, without drawing anything. */
@@ -76,10 +79,6 @@ export async function mockCreate(run: CreatorRun, opts: MockCreatorOptions = {})
         await write(report, JSON.stringify({ status: 'failed', reason: opts.fail.reason }));
         continue;
       }
-      if (stage === 'effects') {
-        await write(report, JSON.stringify({ status: 'not_applicable', reason: 'Demo runner: this asset needs no effects (flat demo shapes).' }));
-        continue;
-      }
       const ext = asset.app === 'Photoshop' ? 'psd' : 'ai';
       const checkpoint = `checkpoints/${asset.id}/${stage}/${run.run}/${asset.id}.${ext}`;
       const capture = `evidence/${asset.id}/${stage}/${run.run}/capture.png`;
@@ -91,6 +90,7 @@ export async function mockCreate(run: CreatorRun, opts: MockCreatorOptions = {})
   await write('output/artwork.psd', fakePsd(3));
   if ((data.madeIn ?? '').includes('Illustrator')) await write('output/artwork.ai', `%PDF-1.4 mock artwork run ${run.run}`);
   if (!opts.noPreview) await write('output/preview.png', mockPng(64, 64, run.run));
+  if (!opts.noBreakdown) for (const [i, f] of BREAKDOWN_FILES.entries()) await write(`output/${f}`, mockPng(64, 64, run.run + i + 1));
   await write('output/result.json', JSON.stringify({ ok: true, files: ['artwork.psd'], notes: 'Demo runner — placeholder files. No artwork was made.' }));
   await opts.after?.(run);
   return { exitCode: 0, account: null };

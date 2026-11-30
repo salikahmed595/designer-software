@@ -136,16 +136,28 @@ test('the whole job: choose artwork → brief → send → finished in Jobs', as
   await noOverflow(page);
   await conceptReview.getByRole('button', { name: 'Approve preview v1' }).click();
 
-  // Production: every asset through the seven stages, independently verified; then one exact version waits for the designer.
+  // Production: every asset through the three stages (sketch, line art, colour), independently verified; then one exact version waits for the designer.
   const finalReview = job.getByRole('region', { name: 'Final review' });
   await expect(finalReview).toBeVisible({ timeout: 20000 });
   await expect(job.locator('td.is-passed').first()).toBeVisible();
   await expect(job.locator('td.is-not_applicable_verified').first()).toBeVisible();
   await expect(job.getByRole('list', { name: 'Checkpoints and evidence' })).toContainText(/checkpoints\/.+\/sketch\/1\//);
   await expect(job).toContainText(/Approved concept: v1/);
+  // The client breakdown: the sketch, then the line art, then the coloured artwork.
+  const breakdown = job.getByRole('region', { name: 'Client breakdown' });
+  for (const name of ['1. Sketch', '2. Line art', '3. Colour']) {
+    const img = breakdown.getByRole('img', { name });
+    await expect(img).toBeVisible();
+    await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth)).toBeGreaterThan(0);
+  }
   await noOverflow(page);
   await finalReview.getByRole('button', { name: 'Approve this version' }).click();
   await expect(job).toHaveAttribute('data-status', 'done', { timeout: 15000 });
+  await expect(job.getByRole('region', { name: 'Client breakdown' }).getByRole('img', { name: '3. Colour' })).toBeVisible();
+  const colour = await page.request.get(`/api/production/jobs/${jobId}/breakdown/3`);
+  expect(colour.status()).toBe(200);
+  expect((await colour.body()).subarray(1, 4).toString('latin1')).toBe('PNG');
+  expect((await page.request.get(`/api/production/jobs/${jobId}/breakdown/4`)).status()).toBe(404);
   await expect(job).toContainText('universal-artwork-production-agent');
   await expect(job).toContainText('2d-artwork-photoshop-illustrator');
 

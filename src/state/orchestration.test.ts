@@ -117,8 +117,8 @@ describe('job state machine (spec §3)', () => {
 });
 
 describe('asset registry (spec §7, §11)', () => {
-  it('has the seven stages in order', () => {
-    expect(STAGES).toEqual(['sketch', 'line_art', 'color_fill', 'texture', 'shadows_highlights', 'effects', 'color_grading']);
+  it('has the three stages the client sees, in order: sketch, line art, colour', () => {
+    expect(STAGES).toEqual(['sketch', 'line_art', 'color']);
   });
 
   it('builds one asset per plan part, every stage pending', () => {

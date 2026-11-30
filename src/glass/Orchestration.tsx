@@ -102,6 +102,22 @@ export function OrchestratedJob({ job, act }: { job: JobView & { orchestration: 
         </section>
       )}
 
+      {(o.state === 'FINAL_REVIEW' || o.state === 'DELIVERED') && o.finalCandidate?.files.some((f) => f.name.startsWith('breakdown-')) && (
+        <section aria-label="Client breakdown">
+          <p className="orch-note">For the client, in order: the sketch, the line art, then the coloured artwork.</p>
+          <ol className="orch-assets">
+            {['Sketch', 'Line art', 'Colour'].map((label, i) => (
+              <li key={label}>
+                <a href={`/api/production/jobs/${job.id}/breakdown/${i + 1}?v=${o.finalCandidate?.version.slice(0, 12)}`} download={`${job.id}-${i + 1}-${label.toLowerCase().replace(' ', '-')}.png`}>
+                  <img src={`/api/production/jobs/${job.id}/breakdown/${i + 1}?v=${o.finalCandidate?.version.slice(0, 12)}`} alt={`${i + 1}. ${label}`} loading="lazy" />
+                </a>
+                <span>{i + 1}. {label}</span>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+
       {o.state === 'FINAL_REVIEW' && o.finalCandidate && (
         <section className="orch-review" aria-label="Final review">
           <img className="orch-concept" src={`/api/production/jobs/${job.id}/preview?v=${o.finalCandidate.version.slice(0, 12)}`} alt="Finished artwork preview" />

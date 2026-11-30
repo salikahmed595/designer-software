@@ -12,9 +12,10 @@
  *
  * Every AI-assisted job runs through the master orchestration (./orchestrator.ts, skill
  * universal-artwork-production-agent): OpenAI concept (reference only) -> designer approval -> native production in
- * seven verified stages per asset -> designer approval of one exact version -> export. Its actions:
+ * three verified stages per asset (sketch, line art, colour) -> designer approval of one exact version -> export. Its actions:
  *   GET  /api/production/jobs/:id/concepts/:n          a preview image (for the designer; never reachable from production)
  *   GET  /api/production/jobs/:id/concepts/:n/assets/:a one asset of a vector preview, as PNG
+ *   GET  /api/production/jobs/:id/breakdown/:n         the client breakdown: 1 sketch, 2 line art, 3 colour
  *   POST /api/production/jobs/:id/concept/approve      {version}      lock that concept and start production
  *   POST /api/production/jobs/:id/concept/reject       {feedback}     make a new concept that answers the feedback
  *   POST /api/production/jobs/:id/final/approve        {version}      export exactly that version
@@ -582,6 +583,12 @@ export function productionBridge(): Plugin {
     if (req.method === 'GET' && conceptAsset && JOB_ID.test(conceptAsset[1])) {
       const file = orch.conceptAssetFile(conceptAsset[1], Number(conceptAsset[2]), conceptAsset[3]);
       if (!file || !(await exists(file))) return send(res, 404, { error: 'No such preview asset.' });
+      return sendPng(res, file);
+    }
+    const breakdown = /^jobs\/([a-z0-9]+)\/breakdown\/([1-3])$/.exec(route);
+    if (req.method === 'GET' && breakdown && JOB_ID.test(breakdown[1])) {
+      const file = orch.breakdownFile(breakdown[1], Number(breakdown[2]));
+      if (!file || !(await exists(file))) return send(res, 404, { error: 'No such breakdown image.' });
       return sendPng(res, file);
     }
     const preview = /^jobs\/([a-z0-9]+)\/preview$/.exec(route);

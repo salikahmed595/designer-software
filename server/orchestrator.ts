@@ -24,7 +24,7 @@ import {
   type Actor, type CheckedReport, type ConceptQa, type ConceptVersion, type JobState, type Orchestration, type Stage, type StyleContract, type Verdict,
 } from '../src/state/orchestration';
 import {
-  SOURCE_FILES, buildOrchestratedPrompt, judgeResult, withOrchestration,
+  BREAKDOWN_FILES, SOURCE_FILES, buildOrchestratedPrompt, judgeResult, withOrchestration, type Blueprint,
   type DownloadFile, type JobView, type ProductionJob, type RunnerKind,
 } from '../src/state/production';
 import { ART_STYLES } from '../src/state/styles';
@@ -145,7 +145,7 @@ interface Rec {
 }
 
 const JOB_ID = /^[a-z0-9]{12}$/;
-const CANDIDATE_FILES = ['artwork.psd', 'artwork.ai', 'preview.png'] as const;
+const CANDIDATE_FILES = ['artwork.psd', 'artwork.ai', 'artwork.eps', 'preview.png', ...BREAKDOWN_FILES] as const;
 const CONCEPT_PHASE = new Set<JobState>(['CONCEPT_GENERATING', 'CONCEPT_QA']);
 const RUN_PHASE = new Set<JobState>(['PRODUCTION', 'STAGE_VERIFYING', 'ASSEMBLY', 'FINAL_QA']);
 
@@ -410,6 +410,20 @@ export function createOrchestrator(deps: OrchestratorDeps) {
       referenceFile = `client-reference.${rec.job.reference.ext}`;
       await fs.copyFile(path.join(p.brief, rec.job.reference.file), path.join(p.production, referenceFile));
     }
+    // The approved vector preview goes to production as SVG geometry only (never a PNG), to be rebuilt natively.
+    let blueprint: Blueprint | null = null;
+    if (lockedVersion.vector) {
+      const bpDir = path.join(p.production, 'blueprint');
+      await fs.mkdir(bpDir, { recursive: true });
+      await fs.copyFile(path.join(p.root, lockedVersion.vector.final), path.join(bpDir, 'final.svg'));
+      const assets: Blueprint['assets'] = [];
+      for (const a of lockedVersion.vector.assets) {
+        await fs.copyFile(path.join(p.root, a.svg), path.join(bpDir, `${a.id}.svg`));
+        assets.push({ id: a.id, name: a.name, file: `blueprint/${a.id}.svg` });
+      }
+      const real = rec.job.canvas?.width ?? lockedVersion.width ?? 1;
+      blueprint = { scale: real / (lockedVersion.width ?? real), final: 'blueprint/final.svg', assets };
+    }
     const moreReferenceFiles: Array<{ file: string; role: string }> = [];
     for (const ref of rec.job.moreReferences ?? []) {
       const file = `client-${ref.file}`;
@@ -424,6 +438,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
       conceptDescription: lockedVersion.description ?? null, registry: rec.o.registry, corrections: rec.o.corrections, run,
       clientReference: referenceFile ? { file: referenceFile, role: rec.job.reference?.role ?? null } : null,
       clientReferences: moreReferenceFiles,
+      blueprint,
       studioRules: rec.job.studioRules ?? null,
     });
     const files = { mcp: path.join(p.control, `mcp-run-${run}.json`), settings: path.join(p.control, `settings-run-${run}.json`) };
@@ -431,7 +446,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     await writeJson(files.mcp, productionMcpConfig(await deps.claudeJson(), p, engine.id));
     await writeJson(guardFile, guardConfig(p, jobsDir, engine.id));
     await writeJson(files.settings, productionSettings(p, { node: deps.nodeBin, configFile: guardFile }, engine.id));
-    const prompt = `${buildOrchestratedPrompt({ ...rec.job, reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles })}
+    const prompt = `${buildOrchestratedPrompt({ ...rec.job, reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint })}
 
 ${rulesBlock(rec.job.studioRules)}`;
     await fs.writeFile(path.join(p.control, `prompt-run-${run}.txt`), prompt);
@@ -494,6 +509,9 @@ ${rulesBlock(rec.job.studioRules)}`;
       return escalate(rec, `Critical: a copy of the AI concept was found in the production folder (${copies.join(', ')}). Generated pixels must never enter production, so this was not passed.`, 'STAGE_CORRECTING');
     }
     if (judged.status === 'failed') return correct(rec, [`Final QA: ${judged.message ?? 'the master files are incomplete'}`], run);
+    const noBreakdown: string[] = [];
+    for (const f of BREAKDOWN_FILES) if (!(await has(f))) noBreakdown.push(f);
+    if (noBreakdown.length) return correct(rec, [`Final QA: the client breakdown (sketch, line art, colour) is missing: ${noBreakdown.join(', ')}`], run, `Final QA: the client breakdown is missing (${noBreakdown.length} of ${BREAKDOWN_FILES.length} images)`);
 
     const candidate: Array<{ name: string; sha256: string }> = [];
     for (const f of CANDIDATE_FILES) if (await has(f)) candidate.push({ name: f, sha256: await sha256File(path.join(out, f)) });
@@ -581,13 +599,14 @@ ${rulesBlock(rec.job.studioRules)}`;
     for (const f of cand.files) await fs.copyFile(path.join(rec.paths.output, f.name), path.join(rec.paths.exports, f.name));
     const lock = rec.o.concept.locked;
     const apps = engineOf(rec.job.engine).apps;
+    const lockedVector = !!lock && !!rec.o.concept.versions.find((v) => v.version === lock.version)?.vector;
     await writeJson(path.join(rec.paths.root, 'final_report.json'), {
       jobId: rec.id, approvedVersion: cand.version, approvedBy: approval.by, approvedAt: new Date(approval.at).toISOString(), files: cand.files,
       concept: lock ? { version: lock.version, sha256: lock.sha256, approvedBy: lock.by, approvedAt: new Date(lock.at).toISOString(), storage: 'concepts/reference_only (never reachable from production)' } : null,
       productionRuns: rec.o.productionRuns, assets: rec.o.registry.map((a) => ({ id: a.id, stages: Object.fromEntries(STAGES.map((s) => [s, a.stages[s].status])) })),
       skills: rec.job.skills, history: rec.o.history,
       drawingApps: apps,
-      aiDisclosure: `AI-assisted native-tool production: the concept was generated by an OpenAI image model as reference only; the artwork was built in ${apps.Photoshop}/${apps.Illustrator} by a Claude agent with native operations, checked by an independent verifier and approved by the designer. Not exclusively human-made.`,
+      aiDisclosure: `AI-assisted native-tool production: ${lockedVector ? 'the static preview was drawn as SVG by Claude (read-only) and its locked vector geometry was the blueprint' : 'the concept was generated by an OpenAI image model as reference only'}; the artwork was built in ${apps.Photoshop}/${apps.Illustrator} by a Claude agent with native operations, checked by an independent verifier and approved by the designer. Not exclusively human-made.`,
     });
     rec.files = SOURCE_FILES.filter((f) => cand.files.some((c) => c.name === f));
     move(rec, 'DELIVERED', 'server', `Exported version ${cand.version.slice(0, 12)}`, cand.files.map((f) => `exports/${f.name}`));
@@ -774,6 +793,14 @@ ${rulesBlock(rec.job.studioRules)}`;
       const rec = find(id);
       const a = rec?.o.concept.versions.find((x) => x.version === version)?.vector?.assets.find((x) => x.id === assetId);
       return rec && a ? path.join(rec.paths.root, a.png) : null;
+    },
+    /** the client breakdown image n (1 sketch, 2 line art, 3 colour) of the version under review or delivered */
+    breakdownFile(id: string, n: number): string | null {
+      const rec = find(id);
+      const name = BREAKDOWN_FILES[n - 1];
+      if (!rec || !name || !rec.o.finalCandidate?.files.some((f) => f.name === name)) return null;
+      if (rec.o.state === 'DELIVERED') return path.join(rec.paths.exports, name);
+      return rec.o.state === 'FINAL_REVIEW' ? path.join(rec.paths.output, name) : null;
     },
     previewFile(id: string): string | null {
       const rec = find(id);

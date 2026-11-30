@@ -65,7 +65,7 @@ describe('style contract and concept prompt (spec §6)', () => {
     const p = conceptPrompt(styleContractFor(job, plan), job, []);
     expect(p).toMatch(/Concept is reference only, not a deliverable/);
     expect(p).toContain(JSON.stringify(job.brief));
-    expect(p).toMatch(/Sketch → Line Art → Color Fill → Texture → Shadows & Highlights → Effects → Color Grading/);
+    expect(p).toMatch(/Sketch → Line Art → Color/);
     expect(p.length).toBeLessThanOrEqual(32000);
   });
 
@@ -110,20 +110,20 @@ describe('stage evidence → registry (spec §8, §9)', () => {
   });
 
   it('no skipping: a later stage cannot pass while an earlier one is not done', () => {
-    const r = applyStageReports(reg(), { fox: { sketch: passed('sketch'), color_fill: passed('color_fill') } });
+    const r = applyStageReports(reg(), { fox: { sketch: passed('sketch'), color: passed('color') } });
     expect(r[0].stages.line_art.status).toBe('blocked');
     expect(r[0].stages.line_art.reason).toMatch(/no report/i);
-    expect(r[0].stages.color_fill.status).toBe('blocked');
-    expect(r[0].stages.color_fill.reason).toMatch(/earlier stage/i);
+    expect(r[0].stages.color.status).toBe('blocked');
+    expect(r[0].stages.color.reason).toMatch(/earlier stage/i);
   });
 
   it('not applicable needs a real reason (verified N/A only with reason)', () => {
-    const na = (reason: string | null): CheckedReport => ({ stage: 'texture', status: 'not_applicable', reason, checkpoint: null, captures: [] });
-    const base = { sketch: passed('sketch'), line_art: passed('line_art'), color_fill: passed('color_fill') };
-    expect(applyStageReports(reg(), { fox: { ...base, texture: na(null) } })[0].stages.texture.status).toBe('blocked');
-    expect(applyStageReports(reg(), { fox: { ...base, texture: na('n/a') } })[0].stages.texture.status).toBe('blocked');
-    const ok = applyStageReports(reg(), { fox: { ...base, texture: na('Flat vector mascot: the style contract has no texture.') } });
-    expect(ok[0].stages.texture.status).toBe('verifying');
+    const na = (reason: string | null): CheckedReport => ({ stage: 'line_art', status: 'not_applicable', reason, checkpoint: null, captures: [] });
+    const base = { sketch: passed('sketch') };
+    expect(applyStageReports(reg(), { fox: { ...base, line_art: na(null) } })[0].stages.line_art.status).toBe('blocked');
+    expect(applyStageReports(reg(), { fox: { ...base, line_art: na('n/a') } })[0].stages.line_art.status).toBe('blocked');
+    const ok = applyStageReports(reg(), { fox: { ...base, line_art: na('Lineless flat-shape style: the style contract has no outlines.') } });
+    expect(ok[0].stages.line_art.status).toBe('verifying');
   });
 
   it('a tool failure the agent reports is recorded as blocked, never success', () => {
@@ -193,7 +193,7 @@ describe('stage evidence → registry (spec §8, §9)', () => {
   it('minor defects do not count as no-improvement, and an improving stage keeps correcting', () => {
     let r = applyStageReports(reg(), { fox: { sketch: passed('sketch') } });
     for (const defects of [['[major] a', '[major] b', '[major] c'], ['[major] d', '[major] e'], ['[major] f']]) {
-      r = applyVerdicts(r, [{ asset: 'fox', stage: 'sketch', pass: false, defects }]);
+      r = applyVerdicts(r, [{ asset: 'fox', stage: 'sketch', pass: false, defects }], { maxCorrections: 6 });
       expect(r[0].stages.sketch.status).toBe('correcting');
       r = applyStageReports(r, { fox: { sketch: passed('sketch') } });
     }
