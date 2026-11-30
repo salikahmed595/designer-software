@@ -43,7 +43,7 @@ const ADOBE: Engine = {
   deniedCommands: [],
   notes: [
     'Tools: Photoshop (mcp__photoshop__*, pixels, origin top-left) for painted parts and the final composition; Illustrator (mcp__illustrator__*, points, origin top-left of the artboard, y down) for vector parts. Name every item you create.',
-    'In Illustrator, draw organic shapes (flames, feathers, hair, fur, leaves, petals, swooshes, lettering) as real Bezier curves, not as straight-sided polygons: write them as SVG path data with C, Q or A curves and draw them with path_svg (several M parts make one compound path with holes), or give path_draw a few points with smooth=true and mark sharp tips with "corner": true. Check the exported PNG: jagged, angular edges mean straight segments slipped in.',
+    'In Illustrator, draw organic shapes (flames, feathers, hair, fur, leaves, petals, swooshes, lettering) as real Bezier curves, not as straight-sided polygons: write them as SVG path data with C, Q or A curves and draw them with path_svg (one closed shape per path: draw a hole as its own shape on top, never a compound path), or give path_draw a few points with smooth=true and mark sharp tips with "corner": true. Check the exported PNG: jagged, angular edges mean straight segments slipped in.',
     'Save Illustrator work with doc_save (artwork.ai, checkpoints .ai) and Photoshop work with doc_save (artwork.psd, checkpoints .psd); look at your work with doc_export to a PNG and Read it.',
   ],
 };

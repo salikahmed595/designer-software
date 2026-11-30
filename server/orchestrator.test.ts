@@ -45,6 +45,8 @@ function setup(over: Partial<OrchestratorDeps> & { creator?: MockCreatorOptions 
       creatorRuns.push(run);
       return mockCreate(run, over.creator);
     },
+    // most tests look at one concept; the thumbnail tests below ask for the real three
+    thumbnails: 1,
     runVerifier: async (run) => {
       verifierRuns.push(run);
       return mockVerify(run);
@@ -239,6 +241,56 @@ describe('brief → concept → designer review', () => {
   });
 });
 
+describe('three thumbnails, the designer picks one (flow diagram)', () => {
+  it('one round makes options A, B and C with their own directions; the designer picks B and production uses B', async () => {
+    const s = setup({ thumbnails: 3 });
+    const id = await toConceptReview(s);
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.state).toBe('CONCEPT_REVIEW');
+    expect(o.concept.versions.map((v) => [v.version, v.round, v.option])).toEqual([[1, 1, 'A'], [2, 1, 'B'], [3, 1, 'C']]);
+    expect(s.conceptCalls[0].prompt).toMatch(/Option A of 3/);
+    expect(s.conceptCalls[1].prompt).toMatch(/Option B of 3/);
+    expect(s.conceptCalls[2].prompt).toMatch(/Option C of 3/);
+    expect(s.orch.get(id)!.message).toMatch(/Pick one/);
+    const r = await s.orch.approveConcept(id, 2);
+    expect(r.ok).toBe(true);
+    await s.orch.idle();
+    const after = s.orch.get(id)!.orchestration!;
+    expect(after.concept.locked).toMatchObject({ version: 2, sha256: o.concept.versions[1].sha256 });
+    expect(s.creatorRuns).toHaveLength(1);
+  });
+
+  it('an option that keeps failing its checks is left out; the others are still offered', async () => {
+    let call = 0;
+    const s = setup({
+      thumbnails: 3,
+      generateConcept: async (r) => {
+        const c = await mockConcept(r);
+        // option B (calls 2..5) is always the wrong size
+        call++;
+        return call >= 2 && call <= 1 + 4 ? { ...c, png: mockPng(100, 100, call) } : c;
+      },
+    });
+    const id = await toConceptReview(s);
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.state).toBe('CONCEPT_REVIEW');
+    expect(o.concept.versions.filter((v) => v.qa.passed).map((v) => v.option)).toEqual(['A', 'C']);
+    expect((await s.orch.approveConcept(id, 2)).ok).toBe(false);
+  });
+
+  it('changes at the pick make a new round of three that answers the note; older rounds can no longer be picked', async () => {
+    const s = setup({ thumbnails: 3 });
+    const id = await toConceptReview(s);
+    expect((await s.orch.rejectConcept(id, 'Warmer light, closer camera')).ok).toBe(true);
+    await s.orch.idle();
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.concept.versions.map((v) => [v.round, v.option])).toEqual([[1, 'A'], [1, 'B'], [1, 'C'], [2, 'A'], [2, 'B'], [2, 'C']]);
+    expect(s.conceptCalls.slice(3).every((c) => c.prompt.includes('Warmer light, closer camera'))).toBe(true);
+    expect((await s.orch.approveConcept(id, 1)).ok).toBe(false);
+    expect((await s.orch.approveConcept(id, 6)).ok).toBe(true);
+  });
+});
+
 describe('production gate', () => {
   it('no drawing run before the designer approves; then one run with the locked concept, both skills, and the per-job gate', async () => {
     const s = setup();
@@ -373,9 +425,12 @@ describe('stages → verification → final review → export', () => {
     await s.orch.idle();
     const view = s.orch.get(id)!;
     expect(view.orchestration!.state).toBe('DELIVERED');
-    expect(view.files.sort()).toEqual(['artwork.ai', 'artwork.psd']);
+    // flow diagram step 12: the layered sources plus a flat PNG of the approved artwork
+    expect(view.files.sort()).toEqual(['artwork.ai', 'artwork.png', 'artwork.psd']);
     const root = path.join(tmp, 'jobs', id);
     expect(existsSync(path.join(root, 'exports', 'artwork.psd'))).toBe(true);
+    expect(await fs.readFile(path.join(root, 'exports', 'artwork.png'))).toEqual(await fs.readFile(path.join(root, 'production', 'output', 'preview.png')));
+    expect(s.orch.exportFile(id, 'artwork.png')).toBe(path.join(root, 'exports', 'artwork.png'));
     const report = await readJson(path.join(root, 'final_report.json'));
     expect(report).toMatchObject({ approvedVersion: version, concept: { version: 1 }, aiDisclosure: expect.stringMatching(/AI-assisted/) });
     expect(s.orch.exportFile(id, 'artwork.psd')).toBe(path.join(root, 'exports', 'artwork.psd'));

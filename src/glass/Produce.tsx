@@ -544,6 +544,12 @@ export function JobsPage({ dispatch, bridge }: PageProps & { bridge: Bridge }) {
                     {j.files.includes('artwork.ai') && (
                       <a className="btn btn-sm" href={`/api/production/jobs/${j.id}/files/artwork.ai`} download>Download Illustrator file</a>
                     )}
+                    {j.files.includes('artwork.eps') && (
+                      <a className="btn btn-sm" href={`/api/production/jobs/${j.id}/files/artwork.eps`} download>Download EPS</a>
+                    )}
+                    {j.files.includes('artwork.png') && (
+                      <a className="btn btn-sm" href={`/api/production/jobs/${j.id}/files/artwork.png`} download>Download PNG</a>
+                    )}
                     {j.files.includes(JOB_SHEET) && (
                       <a className="btn btn-sm btn-primary" href={`/api/production/jobs/${j.id}/files/${JOB_SHEET}`} download>Download job sheet</a>
                     )}

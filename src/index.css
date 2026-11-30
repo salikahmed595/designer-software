@@ -398,3 +398,15 @@ textarea.field.skill-text { min-height: 150px; font-family: ui-monospace, SFMono
 
 /* Real example images keep the same shape as the drawn sketches, so cards never jump. */
 .thumb-photo { aspect-ratio: 160 / 110; object-fit: cover; background: #12141b; }
+
+/* flow diagram: three thumbnails to pick from, the pass strip and the designer gates */
+.orch-thumbs { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.75rem; list-style: none; padding: 0; margin: 0 0 0.75rem; }
+.orch-thumbs > li { display: flex; flex-direction: column; gap: 0.5rem; align-items: flex-start; }
+.orch-thumbs .orch-concept { width: 100%; height: auto; margin: 0; }
+.orch-single { list-style: none; padding: 0; margin: 0; }
+.orch-single > li { display: flex; flex-direction: column; gap: 0.5rem; align-items: flex-start; }
+.orch-passes { display: flex; flex-wrap: wrap; gap: 0.375rem; list-style: none; padding: 0; margin: 0.25rem 0 0.75rem; font-size: 0.75rem; }
+.orch-passes > li { padding: 0.25rem 0.5rem; border-radius: 999px; border: 1px solid var(--border, rgba(127,127,127,.35)); opacity: 0.75; }
+.orch-passes > li.is-now { opacity: 1; font-weight: 600; border-color: currentColor; }
+.orch-passes > li.is-done { opacity: 1; }
+.orch-gate { margin: 0 0 0.5rem; font-size: 0.875rem; font-weight: 600; }

@@ -272,8 +272,10 @@ export const SOURCE_FILES = ['artwork.psd', 'artwork.ai', 'artwork.eps'] as cons
 /** What the client is shown, in order: the sketch, the line art, then the finished colour. */
 export const BREAKDOWN_FILES = ['breakdown-1-sketch.png', 'breakdown-2-line-art.png', 'breakdown-3-color.png'] as const;
 export type SourceFile = (typeof SOURCE_FILES)[number];
+/** The flat PNG of the approved artwork, delivered with the sources (flow diagram: export PSD, AI, EPS, PNG). */
+export const DELIVERY_PNG = 'artwork.png' as const;
 /** Everything a job can offer for download — nothing else in a job folder is ever served. */
-export const DOWNLOAD_FILES = [...SOURCE_FILES, JOB_SHEET] as const;
+export const DOWNLOAD_FILES = [...SOURCE_FILES, DELIVERY_PNG, JOB_SHEET] as const;
 export type DownloadFile = (typeof DOWNLOAD_FILES)[number];
 
 /* ---------- hand-in: the designer uploads the artwork they drew for a hand-made job ---------- */
@@ -562,7 +564,7 @@ export function buildOrchestratedPrompt(job: ProductionJob, productionDir: strin
   const source = bp
     ? [
       `3. The designer approved a vector preview of the final artwork. You get it as geometry only, in ${dir}/blueprint/: ${bp.assets.map((a) => `"${a.id}" (${a.name}) = ${dir}/${a.file}`).join(' ; ')}; the whole image is ${dir}/${bp.final}. Read these SVG files as text and rebuild the artwork from them — a faithful, completely editable clone.`,
-      `   The SVGs use the preview canvas; multiply every coordinate by ${fmt(bp.scale)} to reach the real canvas. Each SVG path becomes a native path with the same Bezier data (in ${e.apps.Illustrator} use path_svg with the scaled d attribute and the same fill/stroke; in ${e.apps.Photoshop} build shape layers from the same geometry). Keep the colours, the stacking order and the group/id names from the SVG.`,
+      `   The SVGs use the preview canvas; multiply every coordinate by ${fmt(bp.scale)} to reach the real canvas. Each SVG path becomes a native path with the same Bezier data (in ${e.apps.Illustrator} use ${e.id === 'adobe' ? 'path_svg' : 'draw_path'} with the scaled d attribute and the same fill/stroke; in ${e.apps.Photoshop} build shape layers from the same geometry). Keep the colours, the stacking order and the group/id names from the SVG.`,
       '   Never place, open, embed or import the SVG files themselves, and never trace or paste a rendered image: every shape is drawn natively. No generated pixels enter production; no Generative Fill or Expand; no Image Trace.',
     ]
     : ['3. The approved concept image is not available to you and is not a source: never open, place, import, embed, paste, trace, sample or paint over the concept or any generated image. No generated pixels enter production; no Generative Fill or Expand; no Image Trace. Build every asset yourself from the plan and the style contract.'];

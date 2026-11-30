@@ -32,17 +32,28 @@ const thumbsHaveSize = async (page: Page, selector: string, min: number) => {
   for (const t of thumbs) expect((await t.boundingBox())?.height ?? 0).toBeGreaterThan(min);
 };
 
-type ApiJob = { id: string; status: string; handmade?: string | null; files: string[]; orchestration?: { state: string; blocker: string | null; finalCandidate: { version: string } | null; concept: { versions: Array<{ version: number; feedback: string | null }>; locked: { version: number } | null } } };
+type ApiJob = { id: string; status: string; handmade?: string | null; files: string[]; orchestration?: { state: string; blocker: string | null; finalCandidate: { version: string } | null; passCandidate: { sha256: string } | null; concept: { versions: Array<{ version: number; feedback: string | null }>; locked: { version: number } | null } } };
 const jobOf = async (request: APIRequestContext, id: string) =>
   ((await (await request.get('/api/production/jobs')).json()) as { jobs: ApiJob[] }).jobs.find((j) => j.id === id);
 const waitState = (request: APIRequestContext, id: string, state: string) =>
   expect.poll(async () => (await jobOf(request, id))?.orchestration?.state, { timeout: 20000 }).toBe(state);
 const act = (request: APIRequestContext, id: string, action: string, data: unknown = {}) => request.post(`/api/production/jobs/${id}/${action}`, { data });
-/** Concept approval → production → final approval, through the API. */
+/** Gates 1–3 of the flow diagram (colour comp, colour, sketch + line art), approved through the API until final review. */
+async function throughGates(request: APIRequestContext, id: string) {
+  for (let gate = 0; gate < 3; gate++) {
+    await expect.poll(async () => (await jobOf(request, id))?.orchestration?.state, { timeout: 20000 }).toMatch(/^(PASS_REVIEW|FINAL_REVIEW)$/);
+    const o = (await jobOf(request, id))!.orchestration!;
+    if (o.state === 'FINAL_REVIEW') break;
+    expect((await act(request, id, 'pass/approve', { sha256: 'f'.repeat(64) })).status(), 'a gate is bound to the exact preview').toBe(409);
+    expect((await act(request, id, 'pass/approve', { sha256: o.passCandidate!.sha256 })).status()).toBe(200);
+  }
+  await waitState(request, id, 'FINAL_REVIEW');
+}
+/** Thumbnail pick → three passes with their gates → final approval, through the API. */
 async function deliver(request: APIRequestContext, id: string) {
   await waitState(request, id, 'CONCEPT_REVIEW');
   expect((await act(request, id, 'concept/approve', { version: 1 })).status()).toBe(200);
-  await waitState(request, id, 'FINAL_REVIEW');
+  await throughGates(request, id);
   const version = (await jobOf(request, id))!.orchestration!.finalCandidate!.version;
   expect((await act(request, id, 'final/approve', { version })).status()).toBe(200);
   await waitState(request, id, 'DELIVERED');
@@ -55,6 +66,8 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('the whole job: choose artwork → brief → send → finished in Jobs', async ({ page, isMobile }) => {
+  // the full flow diagram: three thumbnails, three passes with designer gates (one redo), final approval
+  test.setTimeout(90_000);
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
@@ -124,24 +137,46 @@ test('the whole job: choose artwork → brief → send → finished in Jobs', as
   await expect(job).toBeVisible();
   await expect(job).toContainText('Mascot Character');
   await expect(job).toHaveAttribute('data-status', 'review', { timeout: 15000 });
+  // Flow diagram: three thumbnails (Claude SVG), the designer picks one.
   const conceptReview = job.getByRole('region', { name: 'Preview review' });
-  await expect(conceptReview.getByRole('img', { name: 'Preview version 1' })).toBeVisible();
-  const assets = conceptReview.getByRole('list', { name: 'Preview assets' });
-  await expect(assets.getByRole('listitem').first()).toBeVisible();
-  await expect(assets.getByRole('img').first()).toHaveJSProperty('complete', true);
-  expect(await assets.getByRole('img').first().evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+  const thumbs = conceptReview.getByRole('list', { name: 'Thumbnails' });
+  await expect(thumbs.getByRole('img')).toHaveCount(3);
+  for (const [i, option] of ['A', 'B', 'C'].entries()) {
+    const img = thumbs.getByRole('img', { name: `Thumbnail ${option} (version ${i + 1})` });
+    await expect(img).toBeVisible();
+    await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth)).toBeGreaterThan(0);
+    await expect(thumbs.getByRole('button', { name: `Pick option ${option}` })).toBeEnabled();
+  }
   const jobId = /job (\S+)\s*$/.exec((await job.locator('.job-meta').textContent()) ?? '')?.[1];
   expect(jobId).toBeTruthy();
   expect((await page.request.get(`/api/production/jobs/${jobId}/files/artwork.psd`)).status()).toBe(404);
   await noOverflow(page);
-  await conceptReview.getByRole('button', { name: 'Approve preview v1' }).click();
+  await thumbs.getByRole('button', { name: 'Pick option A' }).click();
 
-  // Production: every asset through the three stages (sketch, line art, colour), independently verified; then one exact version waits for the designer.
+  // Production in three passes on one native file, each ending at a designer gate; changes redo only that pass.
+  const passes = job.getByRole('list', { name: 'Passes' });
+  await expect(passes.getByRole('listitem')).toHaveCount(4);
+  for (const gate of ['Gate 1: approve the look', 'Gate 2: feedback on colour', 'Gate 3: feedback on line art']) {
+    const region = job.getByRole('region', { name: gate });
+    await expect(region).toBeVisible({ timeout: 20000 });
+    const img = region.getByRole('img');
+    await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth)).toBeGreaterThan(0);
+    await noOverflow(page);
+    if (gate.startsWith('Gate 2')) {
+      await region.getByLabel('What should change in this pass?').fill('Warmer shadows on the fur');
+      await region.getByRole('button', { name: 'Request changes' }).click();
+      // the note reopens only this pass; it comes back to the same gate
+      await expect.poll(async () => JSON.stringify((await jobOf(page.request, jobId!))?.orchestration ?? {}), { timeout: 20000 }).toContain('Warmer shadows on the fur');
+      await expect(job.getByRole('region', { name: gate })).toBeVisible({ timeout: 20000 });
+      await expect(job.getByRole('region', { name: gate }).getByRole('button', { name: 'Approve and continue' })).toBeEnabled();
+    }
+    await job.getByRole('region', { name: gate }).getByRole('button', { name: 'Approve and continue' }).click();
+    await expect(passes.getByRole('listitem').filter({ hasText: gate })).toContainText('✓', { timeout: 20000 });
+  }
   const finalReview = job.getByRole('region', { name: 'Final review' });
   await expect(finalReview).toBeVisible({ timeout: 20000 });
   await expect(job.locator('td.is-passed').first()).toBeVisible();
-  await expect(job.locator('td.is-not_applicable_verified').first()).toBeVisible();
-  await expect(job.getByRole('list', { name: 'Checkpoints and evidence' })).toContainText(/checkpoints\/.+\/sketch\/1\//);
+  await expect(job.getByRole('list', { name: 'Checkpoints and evidence' })).toContainText(/checkpoints\/.+\/sketch\/\d+\//);
   await expect(job).toContainText(/Approved concept: v1/);
   // The client breakdown: the sketch, then the line art, then the coloured artwork.
   const breakdown = job.getByRole('region', { name: 'Client breakdown' });
@@ -158,6 +193,13 @@ test('the whole job: choose artwork → brief → send → finished in Jobs', as
   expect(colour.status()).toBe(200);
   expect((await colour.body()).subarray(1, 4).toString('latin1')).toBe('PNG');
   expect((await page.request.get(`/api/production/jobs/${jobId}/breakdown/4`)).status()).toBe(404);
+  // Flow diagram step 12: PSD, AI and a flat PNG of the approved artwork (EPS when the Illustrator run saved one).
+  await expect(job.getByRole('link', { name: 'Download PNG' })).toBeVisible();
+  const png = await page.request.get(`/api/production/jobs/${jobId}/files/artwork.png`);
+  expect(png.status()).toBe(200);
+  expect(png.headers()['content-type']).toBe('image/png');
+  const gatesRecord = JSON.parse(await readFile(path.join('test-results', 'production-jobs', jobId!, 'final_report.json'), 'utf8')) as { gates: Array<{ pass: string }> };
+  expect(gatesRecord.gates.map((g) => g.pass)).toEqual(['comp', 'color', 'lineart']);
   await expect(job).toContainText('universal-artwork-production-agent');
   await expect(job).toContainText('2d-artwork-photoshop-illustrator');
 
@@ -441,7 +483,10 @@ test('master orchestration gates: reject with feedback, no step out of order, no
   expect((await act(request, job.id, 'concept/reject', { feedback: '' })).status()).toBe(400);
   expect((await request.get(`/api/production/jobs/${job.id}/files/artwork.psd`)).status()).toBe(404);
   expect((await act(request, job.id, 'concept/approve', { version: 1 })).status()).toBe(200);
-  await waitState(request, job.id, 'FINAL_REVIEW');
+  await expect.poll(async () => (await jobOf(request, job.id))?.orchestration?.state, { timeout: 20000 }).toBe('PASS_REVIEW');
+  expect((await act(request, job.id, 'final/approve', { version: '0'.repeat(64) })).status(), 'no final approval before the gates').toBe(409);
+  expect((await act(request, job.id, 'pass/reject', { feedback: '' })).status()).toBe(400);
+  await throughGates(request, job.id);
   expect((await act(request, job.id, 'final/approve', { version: '0'.repeat(64) })).status()).toBe(409);
   expect((await request.get(`/api/production/jobs/${job.id}/files/artwork.psd`)).status()).toBe(404);
   const foreign = await request.post(`/api/production/jobs/${job.id}/cancel`, { data: {}, headers: { Origin: 'https://evil.example' } });
@@ -468,11 +513,11 @@ test('master orchestration gates: reject with feedback, no step out of order, no
   await page.getByRole('button', { name: 'Refresh' }).click();
   const card = page.getByRole('list', { name: 'Jobs' }).getByRole('listitem').filter({ hasText: brief });
   const review = card.getByRole('region', { name: 'Preview review' });
-  await review.getByLabel('What should change in the preview?').fill('Make the owl purple');
-  await review.getByRole('button', { name: 'Make a new preview' }).click();
-  await expect(card.getByRole('button', { name: 'Approve preview v2' })).toBeVisible({ timeout: 15000 });
-  await expect(card.getByRole('img', { name: 'Preview version 2' })).toBeVisible();
-  expect((await jobOf(request, r.id))?.orchestration?.concept.versions[1].feedback).toBe('Make the owl purple');
-  expect((await act(request, r.id, 'concept/approve', { version: 1 })).status(), 'only the newest concept can be approved').toBe(409);
+  await review.getByLabel('None of them? Say what should change').fill('Make the owl purple');
+  await review.getByRole('button', { name: 'Make new thumbnails' }).click();
+  await expect(card.getByRole('img', { name: 'Thumbnail A (version 4)' })).toBeVisible({ timeout: 15000 });
+  await expect(card.getByRole('img', { name: 'Thumbnail C (version 6)' })).toBeVisible();
+  expect((await jobOf(request, r.id))?.orchestration?.concept.versions.slice(3).map((v) => v.feedback)).toEqual(['Make the owl purple', 'Make the owl purple', 'Make the owl purple']);
+  expect((await act(request, r.id, 'concept/approve', { version: 1 })).status(), 'only a thumbnail of the newest round can be picked').toBe(409);
   await noOverflow(page);
 });

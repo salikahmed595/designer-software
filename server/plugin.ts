@@ -4,7 +4,7 @@
  *   POST /api/production/jobs          create a job → saved to <jobs>/<id>/, queued for the agent
  *   GET  /api/production/jobs          list jobs with status
  *   GET  /api/production/jobs/:id/preview   the exported preview.png
- *   GET  /api/production/jobs/:id/files/artwork.psd|artwork.ai|handmade-job-sheet.md   a download
+ *   GET  /api/production/jobs/:id/files/artwork.psd|artwork.ai|artwork.eps|artwork.png|handmade-job-sheet.md   a download
  *   POST /api/production/jobs/:id/hand-in/psd|ai   hand-made jobs: the designer uploads the artwork they drew
  *   POST /api/production/plan          Claude reads the brief and returns a design plan for the designer to check (draws nothing)
  *   GET  /api/production/health        which runner is active
@@ -612,7 +612,7 @@ export function productionBridge(): Plugin {
       if (!file || !name || !(await exists(file))) return send(res, 404, { error: 'That file is not there.' });
       const base = (job?.templateTitle ?? 'artwork').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'artwork';
       res.statusCode = 200;
-      res.setHeader('Content-Type', name.endsWith('.psd') ? 'image/vnd.adobe.photoshop' : name.endsWith('.md') ? 'text/markdown; charset=utf-8' : 'application/postscript');
+      res.setHeader('Content-Type', name.endsWith('.psd') ? 'image/vnd.adobe.photoshop' : name.endsWith('.md') ? 'text/markdown; charset=utf-8' : name.endsWith('.png') ? 'image/png' : 'application/postscript');
       res.setHeader('Content-Disposition', `attachment; filename="${base}-${download[1]}${path.extname(name)}"`);
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');

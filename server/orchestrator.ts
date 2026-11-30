@@ -18,14 +18,14 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
-  MAX_CONCEPT_ATTEMPTS, STAGES, activeStages, applyStageReports, applyVerdicts, approveConcept as approveConceptRule, approveFinal as approveFinalRule,
+  MAX_CONCEPT_ATTEMPTS, STAGES, THUMBNAILS, THUMBNAIL_HINT, THUMBNAIL_OPTIONS, activeStages, applyStageReports, applyVerdicts, approveConcept as approveConceptRule, approveFinal as approveFinalRule,
   approvePass as approvePassRule, passInfo, passStages, type Pass,
   buildRegistry, conceptPrompt, conceptQa, markExecuting, newOrchestration, openAiSize, openDefects, pngSize, registrySummary,
   reopenStages, styleContractFor, transition, unblock, viewStatus,
   type Actor, type CheckedReport, type ConceptQa, type ConceptVersion, type JobState, type Orchestration, type Stage, type StyleContract, type Verdict,
 } from '../src/state/orchestration';
 import {
-  BREAKDOWN_FILES, SOURCE_FILES, buildOrchestratedPrompt, judgeResult, withOrchestration, type Blueprint,
+  BREAKDOWN_FILES, DELIVERY_PNG, SOURCE_FILES, buildOrchestratedPrompt, judgeResult, withOrchestration, type Blueprint,
   type DownloadFile, type JobView, type ProductionJob, type RunnerKind,
 } from '../src/state/production';
 import { ART_STYLES } from '../src/state/styles';
@@ -106,6 +106,8 @@ export interface OrchestratorDeps {
   claudeJson: () => Promise<string>;
   nodeBin: string;
   generateConcept: (r: ConceptRequest) => Promise<ConceptResult>;
+  /** thumbnails per concept round (flow diagram: 3); the designer picks one */
+  thumbnails?: number;
   /** optional read-only visual critic of the concept (its own process; never production) */
   critiqueConcept?: (r: { file: string; contract: StyleContract | null; jobId: string }) => Promise<ConceptQa & { description?: string | null }>;
   runCreator: (run: CreatorRun) => Promise<{ exitCode: number | null; account: string | null }>;
@@ -228,9 +230,13 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const o = rec.o;
     switch (o.state) {
       case 'BRIEF_PENDING': case 'ART_DIRECTION_READY': return 'Preparing the art direction…';
-      case 'CONCEPT_GENERATING': return `Making the concept (attempt ${o.concept.attempts} of ${MAX_CONCEPT_ATTEMPTS})…`;
+      case 'CONCEPT_GENERATING': return o.concept.option && thumbnailCount() > 1
+        ? `Making thumbnail ${o.concept.option} of ${thumbnailCount()} (attempt ${o.concept.attempts} of ${MAX_CONCEPT_ATTEMPTS})…`
+        : `Making the concept (attempt ${o.concept.attempts} of ${MAX_CONCEPT_ATTEMPTS})…`;
       case 'CONCEPT_QA': return 'Checking the concept…';
-      case 'CONCEPT_REVIEW': return 'The concept is ready. Approve it, or say what to change. Nothing is drawn until you approve.';
+      case 'CONCEPT_REVIEW': return thumbnailCount() > 1
+        ? 'The thumbnails are ready. Pick one, or say what to change for a new round. Nothing is drawn until you pick.'
+        : 'The concept is ready. Approve it, or say what to change. Nothing is drawn until you approve.';
       case 'CONCEPT_APPROVED': case 'ASSET_PLANNING': return deps.canRun() ? 'Concept approved. Planning the assets…' : 'Concept approved. Waiting for the drawing agent to be available on this computer.';
       case 'PRODUCTION': {
         const e = engineOf(rec.job.engine);
@@ -263,79 +269,96 @@ export function createOrchestrator(deps: OrchestratorDeps) {
 
   /* ---------- concept ---------- */
 
-  async function conceptRound(rec: Rec, feedback: string | null): Promise<void> {
-    for (;;) {
-      if (cancelled(rec)) return;
-      if (rec.o.state !== 'CONCEPT_GENERATING') move(rec, 'CONCEPT_GENERATING', 'server', `Concept attempt ${rec.o.concept.attempts + 1} of ${MAX_CONCEPT_ATTEMPTS}`);
-      const attempt = rec.o.concept.attempts + 1;
-      rec.o = { ...rec.o, concept: { ...rec.o.concept, attempts: attempt } };
-      await save(rec);
-      const last = rec.o.concept.versions[rec.o.concept.versions.length - 1];
-      const notes = [...(feedback ? [feedback] : []), ...(attempt > 1 && last && !last.qa.passed ? [`The previous attempt failed these checks; fix them: ${last.qa.problems.join(' ')}`] : [])];
-      const size = openAiSize(rec.job.ratio);
-      const [cw, ch] = size.split('x').map(Number);
-      const img = await deps.generateConcept({
-        prompt: `${conceptPrompt(rec.o.styleContract!, rec.job, notes)}\n\n${rulesBlock(rec.job.studioRules)}`, size, attempt, jobId: rec.id,
-        canvas: { width: cw, height: ch },
-        parts: buildRegistry(rec.job.plan, rec.job).map((a) => ({ id: a.id, name: a.name, detail: a.detail })),
-        references: [
-          ...(rec.job.reference ? [{ file: path.join(rec.paths.brief, rec.job.reference.file), role: rec.job.reference.role }] : []),
-          ...(rec.job.moreReferences ?? []).map((r) => ({ file: path.join(rec.paths.brief, r.file), role: r.role })),
-        ],
-        workDir: path.join(rec.paths.control, `concept-v${rec.o.concept.versions.length + 1}-attempt-${attempt}`),
-      });
-      if (cancelled(rec)) return;
-      if (!img.ok) return escalate(rec, img.error, 'CONCEPT_GENERATING');
+  const thumbnailCount = (): number => Math.max(1, Math.min(deps.thumbnails ?? THUMBNAILS, THUMBNAIL_OPTIONS.length));
 
-      const version = rec.o.concept.versions.length + 1;
-      const rel = `concepts/reference_only/concept-v${version}.png`;
-      const file = path.join(rec.paths.root, rel);
-      await fs.mkdir(path.dirname(file), { recursive: true });
-      await fs.writeFile(file, img.png, { flag: 'wx' });
-      const sha256 = await sha256File(file);
-      let vector: ConceptVersion['vector'] = null;
-      if (img.vector) {
-        const dir = `concepts/reference_only/concept-v${version}`;
-        await fs.mkdir(path.join(rec.paths.root, dir, 'assets'), { recursive: true });
-        await fs.writeFile(path.join(rec.paths.root, dir, 'final.svg'), img.vector.finalSvg);
-        const assets: NonNullable<ConceptVersion['vector']>['assets'] = [];
-        for (const a of img.vector.assets) {
-          if (!ASSET_ID.test(a.id)) continue;
-          const svg = `${dir}/assets/${a.id}.svg`;
-          const png = `${dir}/assets/${a.id}.png`;
-          await fs.writeFile(path.join(rec.paths.root, svg), a.svg);
-          await fs.writeFile(path.join(rec.paths.root, png), a.png);
-          assets.push({ id: a.id, name: a.name, svg, png });
+  /** Flow diagram steps 2–3: one round = up to three thumbnails (A, B, C), each retried until it passes its checks. */
+  async function conceptRound(rec: Rec, feedback: string | null): Promise<void> {
+    const options = THUMBNAIL_OPTIONS.slice(0, thumbnailCount());
+    const round = (rec.o.concept.round ?? 0) + 1;
+    rec.o = { ...rec.o, concept: { ...rec.o.concept, round } };
+    let passed = 0;
+    let lastProblems: string[] = [];
+    for (const option of options) {
+      const hint = options.length > 1 ? THUMBNAIL_HINT[option] : null;
+      rec.o = { ...rec.o, concept: { ...rec.o.concept, attempts: 0, option } };
+      for (;;) {
+        if (cancelled(rec)) return;
+        if (rec.o.state !== 'CONCEPT_GENERATING') move(rec, 'CONCEPT_GENERATING', 'server', options.length > 1 ? `Thumbnail ${option}, attempt ${rec.o.concept.attempts + 1} of ${MAX_CONCEPT_ATTEMPTS}` : `Concept attempt ${rec.o.concept.attempts + 1} of ${MAX_CONCEPT_ATTEMPTS}`);
+        const attempt = rec.o.concept.attempts + 1;
+        rec.o = { ...rec.o, concept: { ...rec.o.concept, attempts: attempt } };
+        await save(rec);
+          const last = rec.o.concept.versions[rec.o.concept.versions.length - 1];
+          const notes = [...(hint ? [hint] : []), ...(feedback ? [feedback] : []), ...(attempt > 1 && last && !last.qa.passed ? [`The previous attempt failed these checks; fix them: ${last.qa.problems.join(' ')}`] : [])];
+          const size = openAiSize(rec.job.ratio);
+          const [cw, ch] = size.split('x').map(Number);
+          const img = await deps.generateConcept({
+            prompt: `${conceptPrompt(rec.o.styleContract!, rec.job, notes)}\n\n${rulesBlock(rec.job.studioRules)}`, size, attempt, jobId: rec.id,
+            canvas: { width: cw, height: ch },
+            parts: buildRegistry(rec.job.plan, rec.job).map((a) => ({ id: a.id, name: a.name, detail: a.detail })),
+            references: [
+              ...(rec.job.reference ? [{ file: path.join(rec.paths.brief, rec.job.reference.file), role: rec.job.reference.role }] : []),
+              ...(rec.job.moreReferences ?? []).map((r) => ({ file: path.join(rec.paths.brief, r.file), role: r.role })),
+            ],
+            workDir: path.join(rec.paths.control, `concept-v${rec.o.concept.versions.length + 1}-attempt-${attempt}`),
+          });
+          if (cancelled(rec)) return;
+          if (!img.ok) return escalate(rec, img.error, 'CONCEPT_GENERATING');
+
+          const version = rec.o.concept.versions.length + 1;
+          const rel = `concepts/reference_only/concept-v${version}.png`;
+          const file = path.join(rec.paths.root, rel);
+          await fs.mkdir(path.dirname(file), { recursive: true });
+          await fs.writeFile(file, img.png, { flag: 'wx' });
+          const sha256 = await sha256File(file);
+          let vector: ConceptVersion['vector'] = null;
+          if (img.vector) {
+            const dir = `concepts/reference_only/concept-v${version}`;
+            await fs.mkdir(path.join(rec.paths.root, dir, 'assets'), { recursive: true });
+            await fs.writeFile(path.join(rec.paths.root, dir, 'final.svg'), img.vector.finalSvg);
+            const assets: NonNullable<ConceptVersion['vector']>['assets'] = [];
+            for (const a of img.vector.assets) {
+              if (!ASSET_ID.test(a.id)) continue;
+              const svg = `${dir}/assets/${a.id}.svg`;
+              const png = `${dir}/assets/${a.id}.png`;
+              await fs.writeFile(path.join(rec.paths.root, svg), a.svg);
+              await fs.writeFile(path.join(rec.paths.root, png), a.png);
+              assets.push({ id: a.id, name: a.name, svg, png });
+            }
+            vector = { final: `${dir}/final.svg`, assets };
+          }
+          let qa = conceptQa({ head: img.png.subarray(0, 33), bytes: img.png.length, ratio: rec.job.ratio });
+          let description: string | null = img.description ?? null;
+          if (qa.passed && deps.critiqueConcept) {
+            const critic = await deps.critiqueConcept({ file, contract: rec.o.styleContract, jobId: rec.id });
+            qa = { passed: critic.passed, problems: critic.problems };
+            description = critic.description ?? description;
+          }
+          if (cancelled(rec)) return;
+          const dims = pngSize(img.png.subarray(0, 33));
+          rec.o = {
+            ...rec.o,
+            concept: {
+              ...rec.o.concept,
+              versions: [...rec.o.concept.versions, { version, file: rel, sha256, createdAt: now(), attempt, round, option, width: dims?.width ?? null, height: dims?.height ?? null, qa, feedback, model: img.model, description, vector }],
+            },
+          };
+          await writeJson(file.replace(/\.png$/, '.json'), { version, round, option, sha256, model: img.model, attempt, qa, feedback, referenceOnly: true });
+        move(rec, 'CONCEPT_QA', 'server', `${options.length > 1 ? `Thumbnail ${option}: concept` : 'Concept'} v${version} made by ${img.model}`, [rel]);
+        await save(rec);
+        if (qa.passed) {
+          passed++;
+          break;
         }
-        vector = { final: `${dir}/final.svg`, assets };
+        lastProblems = qa.problems;
+        if (attempt >= MAX_CONCEPT_ATTEMPTS) break;
       }
-      let qa = conceptQa({ head: img.png.subarray(0, 33), bytes: img.png.length, ratio: rec.job.ratio });
-      let description: string | null = img.description ?? null;
-      if (qa.passed && deps.critiqueConcept) {
-        const critic = await deps.critiqueConcept({ file, contract: rec.o.styleContract, jobId: rec.id });
-        qa = { passed: critic.passed, problems: critic.problems };
-        description = critic.description ?? description;
-      }
-      if (cancelled(rec)) return;
-      const dims = pngSize(img.png.subarray(0, 33));
-      rec.o = {
-        ...rec.o,
-        concept: {
-          ...rec.o.concept,
-          versions: [...rec.o.concept.versions, { version, file: rel, sha256, createdAt: now(), attempt, width: dims?.width ?? null, height: dims?.height ?? null, qa, feedback, model: img.model, description, vector }],
-        },
-      };
-      await writeJson(file.replace(/\.png$/, '.json'), { version, sha256, model: img.model, attempt, qa, feedback, referenceOnly: true });
-      move(rec, 'CONCEPT_QA', 'server', `Concept v${version} made by ${img.model}`, [rel]);
-      if (qa.passed) {
-        move(rec, 'CONCEPT_REVIEW', 'server', `Concept v${version} passed the automatic checks`, [rel]);
-        return save(rec);
-      }
-      if (attempt >= MAX_CONCEPT_ATTEMPTS) {
-        return escalate(rec, `${MAX_CONCEPT_ATTEMPTS} automatic concept attempts failed the checks. Last problems: ${qa.problems.join(' ')} Look at the attempts and resume with a note.`, 'CONCEPT_GENERATING');
-      }
-      await save(rec);
     }
+    if (passed > 0) {
+      move(rec, 'CONCEPT_REVIEW', 'server', options.length > 1 ? `${passed} of ${options.length} thumbnails passed the automatic checks — the designer picks one` : `Concept v${rec.o.concept.versions.length} passed the automatic checks`);
+      rec.o = { ...rec.o, concept: { ...rec.o.concept, option: null } };
+      return save(rec);
+    }
+    return escalate(rec, `${MAX_CONCEPT_ATTEMPTS} automatic concept attempts${options.length > 1 ? ' per thumbnail' : ''} failed the checks. Last problems: ${lastProblems.join(' ')} Look at the attempts and resume with a note.`, 'CONCEPT_GENERATING');
   }
 
   /* ---------- production ---------- */
@@ -641,6 +664,9 @@ ${rulesBlock(rec.job.studioRules)}`;
     }
     await fs.mkdir(rec.paths.exports, { recursive: true });
     for (const f of cand.files) await fs.copyFile(path.join(rec.paths.output, f.name), path.join(rec.paths.exports, f.name));
+    // the approved, hash-checked preview is the flat PNG the client gets
+    const png = cand.files.some((f) => f.name === 'preview.png');
+    if (png) await fs.copyFile(path.join(rec.paths.output, 'preview.png'), path.join(rec.paths.exports, DELIVERY_PNG));
     const lock = rec.o.concept.locked;
     const apps = engineOf(rec.job.engine).apps;
     const lockedVector = !!lock && !!rec.o.concept.versions.find((v) => v.version === lock.version)?.vector;
@@ -652,7 +678,7 @@ ${rulesBlock(rec.job.studioRules)}`;
       drawingApps: apps,
       aiDisclosure: `AI-assisted native-tool production: ${lockedVector ? 'the static preview was drawn as SVG by Claude (read-only) and its locked vector geometry was the blueprint' : 'the concept was generated by an OpenAI image model as reference only'}; the artwork was built in ${apps.Photoshop}/${apps.Illustrator} by a Claude agent with native operations, checked by an independent verifier and approved by the designer. Not exclusively human-made.`,
     });
-    rec.files = SOURCE_FILES.filter((f) => cand.files.some((c) => c.name === f));
+    rec.files = [...SOURCE_FILES.filter((f) => cand.files.some((c) => c.name === f)), ...(png ? [DELIVERY_PNG] : [])];
     move(rec, 'DELIVERED', 'server', `Exported version ${cand.version.slice(0, 12)}`, cand.files.map((f) => `exports/${f.name}`));
     await save(rec);
   }

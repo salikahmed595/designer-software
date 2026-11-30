@@ -75,6 +75,9 @@ export interface ConceptVersion {
   createdAt: number;
   /** 1-based attempt within its round of automatic generation */
   attempt: number;
+  /** the thumbnail round (one round = THUMBNAILS options) and which option (A, B, C) this is; absent on old jobs */
+  round?: number;
+  option?: string;
   width: number | null;
   height: number | null;
   qa: ConceptQa;
@@ -199,8 +202,11 @@ export interface Orchestration {
   concept: {
     versions: ConceptVersion[];
     locked: ConceptLock | null;
-    /** automatic attempts in the current round (reset when the designer gives feedback) */
+    /** automatic attempts for the current thumbnail (reset for each option and when the designer gives feedback) */
     attempts: number;
+    /** thumbnail rounds made so far, and the option being made now */
+    round?: number;
+    option?: string | null;
   };
   registry: AssetRecord[];
   /** creator runs so far, and the defects / designer notes the next run must fix */
@@ -352,16 +358,38 @@ const NO_AI = [
 /** A brief that forbids AI involvement goes to the human-only route (spec §1). Fails closed: when in doubt, no AI. */
 export const forbidsAi = (brief: string): boolean => NO_AI.some((re) => re.test(brief));
 
-/** The designer approves the newest concept that passed QA; it is locked by version and hash. */
+/** Flow diagram step 2: each concept round makes this many thumbnails (Claude SVG), each with its own direction. */
+export const THUMBNAILS = 3;
+export const THUMBNAIL_HINT: Record<string, string> = {
+  A: 'Option A of 3: the most direct, readable answer to the brief.',
+  B: 'Option B of 3: a clearly different composition (camera angle, framing or pose) from the obvious one.',
+  C: 'Option C of 3: a bolder take on colour and lighting mood, same content.',
+};
+export const THUMBNAIL_OPTIONS = Object.keys(THUMBNAIL_HINT).slice(0, THUMBNAILS);
+
+/** The newest round of concept versions (old jobs without rounds: only the newest version). */
+function newestRound(o: Orchestration): ConceptVersion[] {
+  const vs = o.concept.versions;
+  const latest = vs[vs.length - 1];
+  if (!latest) return [];
+  if (latest.round === undefined) return [latest];
+  return vs.filter((x) => x.round === latest.round);
+}
+/** Flow diagram step 3: what the designer can pick from — the QA-passed thumbnails of the newest round. */
+export const thumbnailChoices = (o: Orchestration): ConceptVersion[] => newestRound(o).filter((x) => x.qa.passed);
+
+/** The designer picks one thumbnail of the newest round that passed QA; it is locked by version and hash. */
 export function approveConcept(o: Orchestration, version: number, sha256OnDisk: string, by: string, at: number): TransitionResult {
-  const latest = o.concept.versions[o.concept.versions.length - 1];
-  if (o.state !== 'CONCEPT_REVIEW' || !latest) return { ok: false, error: 'There is no concept waiting for approval.' };
-  if (latest.version !== version) return { ok: false, error: `Only the newest concept (v${latest.version}) can be approved.` };
-  if (!latest.qa.passed) return { ok: false, error: 'This concept did not pass the automatic checks.' };
-  if (latest.sha256 !== sha256OnDisk) return { ok: false, error: 'The concept file changed after it was made, so it cannot be approved.' };
-  const moved = transition(o, 'CONCEPT_APPROVED', { actor: 'designer', reason: `Concept v${version} approved by ${by}`, at, evidence: [latest.file] });
+  const round = newestRound(o);
+  if (o.state !== 'CONCEPT_REVIEW' || !round.length) return { ok: false, error: 'There is no concept waiting for approval.' };
+  const picked = round.find((x) => x.version === version);
+  if (!picked) return { ok: false, error: 'Only a thumbnail from the newest round can be picked.' };
+  if (!picked.qa.passed) return { ok: false, error: 'This concept did not pass the automatic checks.' };
+  if (picked.sha256 !== sha256OnDisk) return { ok: false, error: 'The concept file changed after it was made, so it cannot be approved.' };
+  const label = picked.option ? `Thumbnail ${picked.option} (v${version})` : `Concept v${version}`;
+  const moved = transition(o, 'CONCEPT_APPROVED', { actor: 'designer', reason: `${label} picked by ${by}`, at, evidence: [picked.file] });
   if (!moved.ok) return moved;
-  return { ok: true, orchestration: { ...moved.orchestration, concept: { ...moved.orchestration.concept, locked: { version, sha256: latest.sha256, by, at } } } };
+  return { ok: true, orchestration: { ...moved.orchestration, concept: { ...moved.orchestration.concept, locked: { version, sha256: picked.sha256, by, at } } } };
 }
 
 /** A gate: the designer approves the exact preview of this pass; production moves on to the next pass. */
