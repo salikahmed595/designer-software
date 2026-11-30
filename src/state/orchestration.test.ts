@@ -16,7 +16,7 @@ describe('job state machine (spec §3)', () => {
     expect(JOB_STATES).toEqual([
       'BRIEF_PENDING', 'ART_DIRECTION_READY', 'CONCEPT_GENERATING', 'CONCEPT_QA', 'CONCEPT_REVIEW', 'CONCEPT_APPROVED',
       'ASSET_PLANNING', 'PRODUCTION', 'STAGE_VERIFYING', 'STAGE_CORRECTING', 'HUMAN_INTERVENTION_REQUIRED', 'ASSEMBLY',
-      'FINAL_QA', 'FINAL_REVIEW', 'EXPORTING', 'DELIVERED', 'CANCELLED',
+      'FINAL_QA', 'FINAL_REVIEW', 'EXPORTING', 'DELIVERED', 'CANCELLED', 'PASS_REVIEW', 'PASS_APPROVED',
     ]);
   });
 
@@ -117,8 +117,8 @@ describe('job state machine (spec §3)', () => {
 });
 
 describe('asset registry (spec §7, §11)', () => {
-  it('has the three stages the client sees, in order: sketch, line art, colour', () => {
-    expect(STAGES).toEqual(['sketch', 'line_art', 'color']);
+  it('has the stages of the flow diagram, in order: colour comp, colour, sketch, line art', () => {
+    expect(STAGES).toEqual(['comp', 'color', 'sketch', 'line_art']);
   });
 
   it('builds one asset per plan part, every stage pending', () => {

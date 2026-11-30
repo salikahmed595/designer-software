@@ -2,9 +2,13 @@
  * The master orchestration of every AI-assisted job (skill: universal-artwork-production-agent).
  * Shared by the browser and the local bridge. Pure: no I/O, no clock — callers pass `at`.
  *
- *   brief → art direction → OpenAI concept (reference only) → concept QA → designer approval → lock
- *   → asset registry → 3 stages per asset (sketch, line art, colour) with independent verification → assembly → final QA
- *   → designer final approval of one exact version → export → delivered
+ *   brief + references → 3 thumbnails (Claude SVG) → the designer picks one → lock
+ *   → pass 1: colour comp (native, one batch)           → Gate 1: approve the look
+ *   → pass 2: colour, shading, effects, grade           → Gate 2: feedback on colour
+ *   → pass 3: sketch and line art                        → Gate 3: feedback on line art
+ *   → structure check (groups, no clipping, no compound paths) + final QA → Gate 4: final approval
+ *   → export PSD, AI, EPS, PNG → delivered
+ * Every pass is independently verified per asset; "changes" at a gate re-runs that pass.
  *
  * The server owns every transition; the drawing agent can only hand in evidence, which the server checks.
  * Only the designer can approve (concept, final) and only the designer can cancel or resume a blocked job.
@@ -14,7 +18,7 @@ import { isBlocking, jsonObjectIn, normaliseDefect, readCliResult } from './qual
 export const JOB_STATES = [
   'BRIEF_PENDING', 'ART_DIRECTION_READY', 'CONCEPT_GENERATING', 'CONCEPT_QA', 'CONCEPT_REVIEW', 'CONCEPT_APPROVED',
   'ASSET_PLANNING', 'PRODUCTION', 'STAGE_VERIFYING', 'STAGE_CORRECTING', 'HUMAN_INTERVENTION_REQUIRED', 'ASSEMBLY',
-  'FINAL_QA', 'FINAL_REVIEW', 'EXPORTING', 'DELIVERED', 'CANCELLED',
+  'FINAL_QA', 'FINAL_REVIEW', 'EXPORTING', 'DELIVERED', 'CANCELLED', 'PASS_REVIEW', 'PASS_APPROVED',
 ] as const;
 export type JobState = (typeof JOB_STATES)[number];
 export type Actor = 'server' | 'designer';
@@ -38,7 +42,9 @@ const EDGES: Record<JobState, Partial<Record<JobState, Actor>>> = {
   CONCEPT_APPROVED: { ASSET_PLANNING: S },
   ASSET_PLANNING: { PRODUCTION: S, [HUMAN]: S },
   PRODUCTION: { STAGE_VERIFYING: S, [HUMAN]: S },
-  STAGE_VERIFYING: { ASSEMBLY: S, STAGE_CORRECTING: S, [HUMAN]: S },
+  STAGE_VERIFYING: { ASSEMBLY: S, STAGE_CORRECTING: S, PASS_REVIEW: S, [HUMAN]: S },
+  PASS_REVIEW: { PASS_APPROVED: D, STAGE_CORRECTING: D },
+  PASS_APPROVED: { PRODUCTION: S, ASSEMBLY: S, [HUMAN]: S },
   STAGE_CORRECTING: { PRODUCTION: S, [HUMAN]: S },
   HUMAN_INTERVENTION_REQUIRED: { CONCEPT_GENERATING: D, STAGE_CORRECTING: D },
   ASSEMBLY: { FINAL_QA: S, STAGE_CORRECTING: S, [HUMAN]: S },
@@ -86,12 +92,29 @@ export interface ConceptLock extends Approval { version: number; sha256: string 
 
 /* ---------- assets and stages ---------- */
 
-/** The three stages the client sees: sketch, then line art, then the finished colour (fills, shading and finish). */
-export const STAGES = ['sketch', 'line_art', 'color'] as const;
+/** Every stage, in the order of the flow diagram: the colour comp, the colour pass, then sketch and line art on top. */
+export const STAGES = ['comp', 'color', 'sketch', 'line_art'] as const;
 export type Stage = (typeof STAGES)[number];
 export const STAGE_LABEL: Record<Stage, string> = {
-  sketch: 'Sketch', line_art: 'Line Art', color: 'Color',
+  comp: 'Colour comp', color: 'Color', sketch: 'Sketch', line_art: 'Line Art',
 };
+
+/** The production passes; each one ends at a designer gate. */
+export const PASSES = [
+  { id: 'comp', label: 'Colour comp in one batch', gate: 'Gate 1: approve the look', stages: ['comp'] },
+  { id: 'color', label: 'Colour, shading, effects, grade', gate: 'Gate 2: feedback on colour', stages: ['color'] },
+  { id: 'lineart', label: 'Sketch and line art', gate: 'Gate 3: feedback on line art', stages: ['sketch', 'line_art'] },
+] as const satisfies ReadonlyArray<{ id: string; label: string; gate: string; stages: readonly Stage[] }>;
+export type PassId = (typeof PASSES)[number]['id'];
+/** the pass production is in; "done" = every gate approved (only corrections after final QA or final review) */
+export type Pass = PassId | 'done';
+const passIndex = (p: Pass) => (p === 'done' ? PASSES.length : PASSES.findIndex((x) => x.id === p));
+/** the stages a run of this pass does (in "done", any stage that was reopened) */
+export const passStages = (p: Pass): Stage[] => (p === 'done' ? [...STAGES] : [...PASSES[passIndex(p)].stages]);
+/** the stages that must be finished at the end of this pass: its own and every earlier pass's */
+export const activeStages = (p: Pass): Stage[] => (p === 'done' ? [...STAGES] : PASSES.slice(0, passIndex(p) + 1).flatMap((x) => [...x.stages]));
+export const nextPass = (p: PassId): Pass => PASSES[passIndex(p) + 1]?.id ?? 'done';
+export const passInfo = (p: PassId) => PASSES[passIndex(p)];
 export const STAGE_STATUSES = ['pending', 'executing', 'verifying', 'correcting', 'passed', 'not_applicable_verified', 'blocked', 'invalidated'] as const;
 export type StageStatus = (typeof STAGE_STATUSES)[number];
 export const stageDone = (s: StageStatus): boolean => s === 'passed' || s === 'not_applicable_verified';
@@ -185,6 +208,11 @@ export interface Orchestration {
   corrections: string[];
   finalCandidate: FinalCandidate | null;
   finalApproval: (Approval & { version: string }) | null;
+  /** the production pass (flow diagram); a gate waits for the designer after each one */
+  pass: Pass;
+  /** PASS_REVIEW: the preview the designer is looking at (sha256 of production/output/preview.png) */
+  passCandidate: { pass: PassId; sha256: string; createdAt: number } | null;
+  passApprovals: Array<{ pass: PassId; sha256: string; by: string; at: number }>;
   /** HUMAN_INTERVENTION_REQUIRED: why, and where resuming goes */
   blocker: string | null;
   resumeTo: 'CONCEPT_GENERATING' | 'STAGE_CORRECTING' | null;
@@ -195,6 +223,7 @@ export function newOrchestration(at: number): Orchestration {
     state: 'BRIEF_PENDING', history: [], createdAt: at, styleContract: null,
     concept: { versions: [], locked: null, attempts: 0 },
     registry: [], productionRuns: 0, corrections: [], finalCandidate: null, finalApproval: null, blocker: null, resumeTo: null,
+    pass: 'comp', passCandidate: null, passApprovals: [],
   };
 }
 
@@ -220,7 +249,7 @@ export type ViewStatus = 'queued' | 'running' | 'review' | 'done' | 'failed';
 export function viewStatus(state: JobState): ViewStatus {
   if (state === 'DELIVERED') return 'done';
   if (state === 'CANCELLED' || state === HUMAN) return 'failed';
-  if (state === 'CONCEPT_REVIEW' || state === 'FINAL_REVIEW') return 'review';
+  if (state === 'CONCEPT_REVIEW' || state === 'FINAL_REVIEW' || state === 'PASS_REVIEW') return 'review';
   if (state === 'BRIEF_PENDING') return 'queued';
   return 'running';
 }
@@ -335,6 +364,16 @@ export function approveConcept(o: Orchestration, version: number, sha256OnDisk: 
   return { ok: true, orchestration: { ...moved.orchestration, concept: { ...moved.orchestration.concept, locked: { version, sha256: latest.sha256, by, at } } } };
 }
 
+/** A gate: the designer approves the exact preview of this pass; production moves on to the next pass. */
+export function approvePass(o: Orchestration, sha256: string, by: string, at: number): TransitionResult {
+  const c = o.passCandidate;
+  if (o.state !== 'PASS_REVIEW' || !c) return { ok: false, error: 'There is no pass waiting for your approval.' };
+  if (c.sha256 !== sha256) return { ok: false, error: 'The artwork changed since you looked at it. Look at the current version and approve that.' };
+  const moved = transition(o, 'PASS_APPROVED', { actor: 'designer', reason: `${passInfo(c.pass).gate} — approved by ${by}`, at, evidence: ['production/output/preview.png'] });
+  if (!moved.ok) return moved;
+  return { ok: true, orchestration: { ...moved.orchestration, pass: nextPass(c.pass), passCandidate: null, passApprovals: [...(moved.orchestration.passApprovals ?? []), { pass: c.pass, sha256, by, at }] } };
+}
+
 /** The designer approves one exact final version; export is allowed for that version only. */
 export function approveFinal(o: Orchestration, version: string, by: string, at: number): TransitionResult {
   if (o.state !== 'FINAL_REVIEW' || !o.finalCandidate) return { ok: false, error: 'There is no final artwork waiting for approval.' };
@@ -362,11 +401,11 @@ const withStage = (a: AssetRecord, s: Stage, r: Partial<StageRecord>): AssetReco
  * Apply the agent's stage reports. A claim never passes a stage by itself: with real evidence it becomes
  * "verifying" (the independent verifier decides); without evidence, out of order or failed, it is "blocked".
  */
-export function applyStageReports(registry: AssetRecord[], reports: Record<string, Partial<Record<Stage, CheckedReport>>>): AssetRecord[] {
+export function applyStageReports(registry: AssetRecord[], reports: Record<string, Partial<Record<Stage, CheckedReport>>>, active: readonly Stage[] = STAGES): AssetRecord[] {
   return registry.map((asset) => {
     let a = asset;
     let earlierOk = true;
-    for (const stage of STAGES) {
+    for (const stage of STAGES.filter((s) => active.includes(s))) {
       const rec = a.stages[stage];
       if (stageDone(rec.status)) continue;
       if (rec.status === 'blocked') {
@@ -486,26 +525,26 @@ export function reopenStages(registry: AssetRecord[], targets: Array<{ asset: st
 }
 
 export type RegistrySummary = 'all_done' | 'needs_correction' | 'blocked';
-export function registrySummary(registry: AssetRecord[]): RegistrySummary {
-  const all = registry.flatMap((a) => STAGES.map((s) => a.stages[s].status));
+export function registrySummary(registry: AssetRecord[], active: readonly Stage[] = STAGES): RegistrySummary {
+  const all = registry.flatMap((a) => STAGES.filter((s) => active.includes(s)).map((s) => a.stages[s].status));
   if (all.includes('blocked')) return 'blocked';
   return all.every(stageDone) ? 'all_done' : 'needs_correction';
 }
 
-const mapStages = (registry: AssetRecord[], f: (r: StageRecord) => StageRecord): AssetRecord[] =>
-  registry.map((a) => ({ ...a, stages: Object.fromEntries(STAGES.map((s) => [s, f(a.stages[s])])) as Record<Stage, StageRecord> }));
+const mapStages = (registry: AssetRecord[], f: (r: StageRecord, s: Stage) => StageRecord): AssetRecord[] =>
+  registry.map((a) => ({ ...a, stages: Object.fromEntries(STAGES.map((s) => [s, f(a.stages[s], s)])) as Record<Stage, StageRecord> }));
 
-/** A run starts: every stage that is not done (and not waiting for a human) is being executed. */
-export const markExecuting = (registry: AssetRecord[]): AssetRecord[] =>
-  mapStages(registry, (r) => (stageDone(r.status) || r.status === 'blocked' ? r : { ...r, status: 'executing' }));
+/** A run starts: every stage of the active passes that is not done (and not waiting for a human) is being executed. */
+export const markExecuting = (registry: AssetRecord[], active: readonly Stage[] = STAGES): AssetRecord[] =>
+  mapStages(registry, (r, s) => (!active.includes(s) || stageDone(r.status) || r.status === 'blocked' ? r : { ...r, status: 'executing' }));
 
 /** A designer resumed: blocked stages may be corrected again (their attempt count and defects stay). */
 export const unblock = (registry: AssetRecord[]): AssetRecord[] =>
   mapStages(registry, (r) => (r.status === 'blocked' ? { ...r, status: 'correcting' } : r));
 
 /** The open defects and blockers, as plain lines for the next correction run. */
-export const openDefects = (registry: AssetRecord[]): string[] =>
-  registry.flatMap((a) => STAGES.flatMap((s) => {
+export const openDefects = (registry: AssetRecord[], active: readonly Stage[] = STAGES): string[] =>
+  registry.flatMap((a) => STAGES.filter((s) => active.includes(s)).flatMap((s) => {
     const r = a.stages[s];
     if (r.status !== 'correcting' && r.status !== 'blocked' && r.status !== 'invalidated') return [];
     const what = r.status === 'invalidated' ? ['redo: an earlier stage changed'] : [...r.defects, ...(r.reason ? [r.reason] : [])];

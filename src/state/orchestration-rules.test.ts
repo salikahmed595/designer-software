@@ -96,131 +96,131 @@ const allPassed = () => ({ fox: Object.fromEntries(STAGES.map((s) => [s, passed(
 describe('stage evidence → registry (spec §8, §9)', () => {
   it('a claimed pass with real evidence waits for the independent verifier', () => {
     const r = applyStageReports(reg(), allPassed());
-    expect(r[0].stages.sketch.status).toBe('verifying');
-    expect(r[0].stages.sketch.checkpoint).toEqual({ file: 'checkpoints/fox/sketch/0/fox.ai', sha256: 'h-sketch' });
-    expect(r[0].stages.sketch.evidence).toEqual(['evidence/fox/sketch/0/capture.png']);
+    expect(r[0].stages.comp.status).toBe('verifying');
+    expect(r[0].stages.comp.checkpoint).toEqual({ file: 'checkpoints/fox/comp/0/fox.ai', sha256: 'h-comp' });
+    expect(r[0].stages.comp.evidence).toEqual(['evidence/fox/comp/0/capture.png']);
   });
 
   it('a pass without a checkpoint or capture is blocked, never passed', () => {
-    const r = applyStageReports(reg(), { fox: { sketch: { ...passed('sketch'), checkpoint: { file: 'x.ai', ok: false, sha256: null } } } });
-    expect(r[0].stages.sketch.status).toBe('blocked');
-    expect(r[0].stages.sketch.reason).toMatch(/checkpoint/);
-    const r2 = applyStageReports(reg(), { fox: { sketch: { ...passed('sketch'), captures: [] } } });
-    expect(r2[0].stages.sketch.status).toBe('blocked');
+    const r = applyStageReports(reg(), { fox: { comp: { ...passed('comp'), checkpoint: { file: 'x.ai', ok: false, sha256: null } } } });
+    expect(r[0].stages.comp.status).toBe('blocked');
+    expect(r[0].stages.comp.reason).toMatch(/checkpoint/);
+    const r2 = applyStageReports(reg(), { fox: { comp: { ...passed('comp'), captures: [] } } });
+    expect(r2[0].stages.comp.status).toBe('blocked');
   });
 
   it('no skipping: a later stage cannot pass while an earlier one is not done', () => {
-    const r = applyStageReports(reg(), { fox: { sketch: passed('sketch'), color: passed('color') } });
-    expect(r[0].stages.line_art.status).toBe('blocked');
-    expect(r[0].stages.line_art.reason).toMatch(/no report/i);
+    const r = applyStageReports(reg(), { fox: { comp: passed('comp'), sketch: passed('sketch') } });
     expect(r[0].stages.color.status).toBe('blocked');
-    expect(r[0].stages.color.reason).toMatch(/earlier stage/i);
+    expect(r[0].stages.color.reason).toMatch(/no report/i);
+    expect(r[0].stages.sketch.status).toBe('blocked');
+    expect(r[0].stages.sketch.reason).toMatch(/earlier stage/i);
   });
 
   it('not applicable needs a real reason (verified N/A only with reason)', () => {
-    const na = (reason: string | null): CheckedReport => ({ stage: 'line_art', status: 'not_applicable', reason, checkpoint: null, captures: [] });
-    const base = { sketch: passed('sketch') };
-    expect(applyStageReports(reg(), { fox: { ...base, line_art: na(null) } })[0].stages.line_art.status).toBe('blocked');
-    expect(applyStageReports(reg(), { fox: { ...base, line_art: na('n/a') } })[0].stages.line_art.status).toBe('blocked');
-    const ok = applyStageReports(reg(), { fox: { ...base, line_art: na('Lineless flat-shape style: the style contract has no outlines.') } });
-    expect(ok[0].stages.line_art.status).toBe('verifying');
+    const na = (reason: string | null): CheckedReport => ({ stage: 'color', status: 'not_applicable', reason, checkpoint: null, captures: [] });
+    const base = { comp: passed('comp') };
+    expect(applyStageReports(reg(), { fox: { ...base, color: na(null) } })[0].stages.color.status).toBe('blocked');
+    expect(applyStageReports(reg(), { fox: { ...base, color: na('n/a') } })[0].stages.color.status).toBe('blocked');
+    const ok = applyStageReports(reg(), { fox: { ...base, color: na('Lineless flat-shape style: the style contract has no outlines.') } });
+    expect(ok[0].stages.color.status).toBe('verifying');
   });
 
   it('a tool failure the agent reports is recorded as blocked, never success', () => {
-    const r = applyStageReports(reg(), { fox: { sketch: { stage: 'sketch', status: 'failed', reason: 'Photoshop has no brush tool in this connector', checkpoint: null, captures: [] } } });
-    expect(r[0].stages.sketch.status).toBe('blocked');
-    expect(r[0].stages.sketch.reason).toMatch(/no brush tool/);
+    const r = applyStageReports(reg(), { fox: { comp: { stage: 'comp', status: 'failed', reason: 'Photoshop has no brush tool in this connector', checkpoint: null, captures: [] } } });
+    expect(r[0].stages.comp.status).toBe('blocked');
+    expect(r[0].stages.comp.reason).toMatch(/no brush tool/);
   });
 
   it('the verifier decides: pass → passed / N/A verified; no verdict → blocked', () => {
     const verifying = applyStageReports(reg(), allPassed());
-    const v = applyVerdicts(verifying, [{ asset: 'fox', stage: 'sketch', pass: true, defects: [] }]);
-    expect(v[0].stages.sketch.status).toBe('passed');
-    expect(v[0].stages.line_art.status).toBe('blocked');
-    expect(v[0].stages.line_art.reason).toMatch(/verifier/i);
+    const v = applyVerdicts(verifying, [{ asset: 'fox', stage: 'comp', pass: true, defects: [] }]);
+    expect(v[0].stages.comp.status).toBe('passed');
+    expect(v[0].stages.color.status).toBe('blocked');
+    expect(v[0].stages.color.reason).toMatch(/verifier/i);
   });
 
   it('a failed verdict asks for a correction and invalidates later stages that had passed', () => {
     let r = applyVerdicts(applyStageReports(reg(), allPassed()), STAGES.map((s) => ({ asset: 'fox', stage: s, pass: true, defects: [] })));
     expect(registrySummary(r)).toBe('all_done');
     // Re-verification finds the line art wrong: line art goes back, everything after it is invalidated.
-    r = r.map((a) => ({ ...a, stages: { ...a.stages, line_art: { ...a.stages.line_art, status: 'verifying' } } }));
-    r = applyVerdicts(r, [{ asset: 'fox', stage: 'line_art', pass: false, defects: ['Gap in the ear contour'] }]);
-    expect(r[0].stages.sketch.status).toBe('passed');
-    expect(r[0].stages.line_art.status).toBe('correcting');
-    expect(r[0].stages.line_art.attempt).toBe(1);
-    expect(r[0].stages.line_art.defects).toEqual(['Gap in the ear contour']);
+    r = r.map((a) => ({ ...a, stages: { ...a.stages, color: { ...a.stages.color, status: 'verifying' } } }));
+    r = applyVerdicts(r, [{ asset: 'fox', stage: 'color', pass: false, defects: ['Gap in the ear contour'] }]);
+    expect(r[0].stages.comp.status).toBe('passed');
+    expect(r[0].stages.color.status).toBe('correcting');
+    expect(r[0].stages.color.attempt).toBe(1);
+    expect(r[0].stages.color.defects).toEqual(['Gap in the ear contour']);
     for (const s of STAGES.slice(2)) expect(r[0].stages[s].status).toBe('invalidated');
     expect(registrySummary(r)).toBe('needs_correction');
   });
 
   it('the same defect twice escalates (blocked), and so do too many corrections', () => {
-    let r = applyStageReports(reg(), { fox: { sketch: passed('sketch') } });
-    r = applyVerdicts(r, [{ asset: 'fox', stage: 'sketch', pass: false, defects: ['Thumb on the wrong side'] }]);
-    expect(r[0].stages.sketch.status).toBe('correcting');
-    r = applyStageReports(r, { fox: { sketch: passed('sketch') } });
-    r = applyVerdicts(r, [{ asset: 'fox', stage: 'sketch', pass: false, defects: ['Thumb on the wrong side'] }]);
-    expect(r[0].stages.sketch.status).toBe('blocked');
-    expect(r[0].stages.sketch.reason).toMatch(/same defect/i);
+    let r = applyStageReports(reg(), { fox: { comp: passed('comp') } });
+    r = applyVerdicts(r, [{ asset: 'fox', stage: 'comp', pass: false, defects: ['Thumb on the wrong side'] }]);
+    expect(r[0].stages.comp.status).toBe('correcting');
+    r = applyStageReports(r, { fox: { comp: passed('comp') } });
+    r = applyVerdicts(r, [{ asset: 'fox', stage: 'comp', pass: false, defects: ['Thumb on the wrong side'] }]);
+    expect(r[0].stages.comp.status).toBe('blocked');
+    expect(r[0].stages.comp.reason).toMatch(/same defect/i);
     expect(registrySummary(r)).toBe('blocked');
 
     // Improving every time (fewer defects each attempt), so only the correction limit stops it.
-    let many = applyStageReports(reg(), { fox: { sketch: passed('sketch') } });
+    let many = applyStageReports(reg(), { fox: { comp: passed('comp') } });
     for (let i = 0; i <= MAX_STAGE_CORRECTIONS; i++) {
-      many = applyVerdicts(many, [{ asset: 'fox', stage: 'sketch', pass: false, defects: Array.from({ length: MAX_STAGE_CORRECTIONS + 2 - i }, (_, k) => `defect ${i}.${k}`) }]);
-      if (many[0].stages.sketch.status === 'blocked') break;
-      many = applyStageReports(many, { fox: { sketch: passed('sketch') } });
+      many = applyVerdicts(many, [{ asset: 'fox', stage: 'comp', pass: false, defects: Array.from({ length: MAX_STAGE_CORRECTIONS + 2 - i }, (_, k) => `defect ${i}.${k}`) }]);
+      if (many[0].stages.comp.status === 'blocked') break;
+      many = applyStageReports(many, { fox: { comp: passed('comp') } });
     }
-    expect(many[0].stages.sketch.status).toBe('blocked');
-    expect(many[0].stages.sketch.reason).toMatch(/corrections/);
+    expect(many[0].stages.comp.status).toBe('blocked');
+    expect(many[0].stages.comp.reason).toMatch(/corrections/);
   });
 
   it('two corrections in a row that do not reduce the critical/major defects escalate early (spec §9)', () => {
-    let r = applyStageReports(reg(), { fox: { sketch: passed('sketch') } });
+    let r = applyStageReports(reg(), { fox: { comp: passed('comp') } });
     const fail = (defects: string[]) => {
-      r = applyVerdicts(r, [{ asset: 'fox', stage: 'sketch', pass: false, defects }]);
-      if (r[0].stages.sketch.status !== 'blocked') r = applyStageReports(r, { fox: { sketch: passed('sketch') } });
+      r = applyVerdicts(r, [{ asset: 'fox', stage: 'comp', pass: false, defects }]);
+      if (r[0].stages.comp.status !== 'blocked') r = applyStageReports(r, { fox: { comp: passed('comp') } });
     };
     fail(['[major] hand: thumb on the wrong side', '[major] face: eyes uneven']);
-    expect(r[0].stages.sketch.status).toBe('verifying');
+    expect(r[0].stages.comp.status).toBe('verifying');
     fail(['[major] hand: fingers too short', '[major] face: jaw too wide']); // not better
-    expect(r[0].stages.sketch.status).toBe('verifying');
+    expect(r[0].stages.comp.status).toBe('verifying');
     fail(['[major] hand: palm too small', '[major] hair: one flat shape', '[minor] ear slightly high']); // still not better
-    expect(r[0].stages.sketch.status).toBe('blocked');
-    expect(r[0].stages.sketch.reason).toMatch(/not improv/i);
+    expect(r[0].stages.comp.status).toBe('blocked');
+    expect(r[0].stages.comp.reason).toMatch(/not improv/i);
   });
 
   it('minor defects do not count as no-improvement, and an improving stage keeps correcting', () => {
-    let r = applyStageReports(reg(), { fox: { sketch: passed('sketch') } });
+    let r = applyStageReports(reg(), { fox: { comp: passed('comp') } });
     for (const defects of [['[major] a', '[major] b', '[major] c'], ['[major] d', '[major] e'], ['[major] f']]) {
-      r = applyVerdicts(r, [{ asset: 'fox', stage: 'sketch', pass: false, defects }], { maxCorrections: 6 });
-      expect(r[0].stages.sketch.status).toBe('correcting');
-      r = applyStageReports(r, { fox: { sketch: passed('sketch') } });
+      r = applyVerdicts(r, [{ asset: 'fox', stage: 'comp', pass: false, defects }], { maxCorrections: 6 });
+      expect(r[0].stages.comp.status).toBe('correcting');
+      r = applyStageReports(r, { fox: { comp: passed('comp') } });
     }
   });
 
   it('a "pass" that still lists a critical or major defect is not a pass', () => {
-    const v = applyVerdicts(applyStageReports(reg(), { fox: { sketch: passed('sketch') } }), [{ asset: 'fox', stage: 'sketch', pass: true, defects: ['[major] cat built from three ellipses'] }]);
-    expect(v[0].stages.sketch.status).toBe('correcting');
-    const minor = applyVerdicts(applyStageReports(reg(), { fox: { sketch: passed('sketch') } }), [{ asset: 'fox', stage: 'sketch', pass: true, defects: ['[minor] one star a bit large'] }]);
-    expect(minor[0].stages.sketch.status).toBe('passed');
+    const v = applyVerdicts(applyStageReports(reg(), { fox: { comp: passed('comp') } }), [{ asset: 'fox', stage: 'comp', pass: true, defects: ['[major] cat built from three ellipses'] }]);
+    expect(v[0].stages.comp.status).toBe('correcting');
+    const minor = applyVerdicts(applyStageReports(reg(), { fox: { comp: passed('comp') } }), [{ asset: 'fox', stage: 'comp', pass: true, defects: ['[minor] one star a bit large'] }]);
+    expect(minor[0].stages.comp.status).toBe('passed');
   });
 
   it('the correction limit is configurable', () => {
-    let r = applyStageReports(reg(), { fox: { sketch: passed('sketch') } });
-    r = applyVerdicts(r, [{ asset: 'fox', stage: 'sketch', pass: false, defects: ['[major] a', '[major] b'] }], { maxCorrections: 1 });
-    expect(r[0].stages.sketch.status).toBe('correcting');
-    r = applyStageReports(r, { fox: { sketch: passed('sketch') } });
-    r = applyVerdicts(r, [{ asset: 'fox', stage: 'sketch', pass: false, defects: ['[major] c'] }], { maxCorrections: 1 });
-    expect(r[0].stages.sketch.status).toBe('blocked');
-    expect(r[0].stages.sketch.reason).toMatch(/1 correction/);
+    let r = applyStageReports(reg(), { fox: { comp: passed('comp') } });
+    r = applyVerdicts(r, [{ asset: 'fox', stage: 'comp', pass: false, defects: ['[major] a', '[major] b'] }], { maxCorrections: 1 });
+    expect(r[0].stages.comp.status).toBe('correcting');
+    r = applyStageReports(r, { fox: { comp: passed('comp') } });
+    r = applyVerdicts(r, [{ asset: 'fox', stage: 'comp', pass: false, defects: ['[major] c'] }], { maxCorrections: 1 });
+    expect(r[0].stages.comp.status).toBe('blocked');
+    expect(r[0].stages.comp.reason).toMatch(/1 correction/);
   });
 
   it('a stage that already passed ignores a new claim (approved work is protected)', () => {
-    const r = applyVerdicts(applyStageReports(reg(), { fox: { sketch: passed('sketch') } }), [{ asset: 'fox', stage: 'sketch', pass: true, defects: [] }]);
-    const again = applyStageReports(r, { fox: { sketch: { ...passed('sketch'), checkpoint: { file: 'other.ai', ok: true, sha256: 'new' } } } });
-    expect(again[0].stages.sketch.status).toBe('passed');
-    expect(again[0].stages.sketch.checkpoint?.sha256).toBe('h-sketch');
+    const r = applyVerdicts(applyStageReports(reg(), { fox: { comp: passed('comp') } }), [{ asset: 'fox', stage: 'comp', pass: true, defects: [] }]);
+    const again = applyStageReports(r, { fox: { comp: { ...passed('comp'), checkpoint: { file: 'other.ai', ok: true, sha256: 'new' } } } });
+    expect(again[0].stages.comp.status).toBe('passed');
+    expect(again[0].stages.comp.checkpoint?.sha256).toBe('h-comp');
   });
 });
 

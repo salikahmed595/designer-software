@@ -20,6 +20,8 @@
  *   POST /api/production/jobs/:id/concept/reject       {feedback}     make a new concept that answers the feedback
  *   POST /api/production/jobs/:id/final/approve        {version}      export exactly that version
  *   POST /api/production/jobs/:id/final/reject         {feedback}     correct, then review again
+ *   POST /api/production/jobs/:id/pass/approve         {sha256}       Gates 1–3: approve this pass, go on to the next
+ *   POST /api/production/jobs/:id/pass/reject          {feedback}     Gates 1–3: redo this pass with the notes
  *   POST /api/production/jobs/:id/resume               {feedback?}    continue a job that needs a human
  *   POST /api/production/jobs/:id/cancel               {}             stop the job (and its agent)
  * A brief that forbids AI (or aiPermission "forbidden") goes to the hand-made route: no concept, no agent.
@@ -416,7 +418,7 @@ export function productionBridge(): Plugin {
       return send(res, 200, { jobs: list });
     }
 
-    const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|final\/approve|final\/reject|resume|cancel)$/.exec(route);
+    const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|pass\/approve|pass\/reject|final\/approve|final\/reject|resume|cancel)$/.exec(route);
     if (req.method !== 'POST' || (!action && !['jobs', 'plan', 'skills/assign', 'skills/add'].includes(route))) return handleFiles(req, res, route);
     // Every POST is JSON. Browsers can't send JSON to another site without asking first, which blocks other websites.
     if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: 'Send JSON.' });
@@ -430,10 +432,12 @@ export function productionBridge(): Plugin {
 
     if (action) {
       if (!orch.has(action[1])) return send(res, 404, { error: 'That job is not there.' });
-      const b = (body ?? {}) as { version?: unknown; feedback?: unknown };
+      const b = (body ?? {}) as { version?: unknown; feedback?: unknown; sha256?: unknown };
       const [id, what] = [action[1], action[2]];
       const r = what === 'concept/approve' ? await orch.approveConcept(id, b.version)
         : what === 'concept/reject' ? await orch.rejectConcept(id, b.feedback)
+        : what === 'pass/approve' ? await orch.approvePass(id, b.sha256)
+        : what === 'pass/reject' ? await orch.rejectPass(id, b.feedback)
         : what === 'final/approve' ? await orch.approveFinal(id, b.version)
         : what === 'final/reject' ? await orch.rejectFinal(id, b.feedback)
         : what === 'resume' ? await orch.resume(id, b.feedback)

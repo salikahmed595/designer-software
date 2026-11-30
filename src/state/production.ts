@@ -10,7 +10,7 @@ import { TEMPLATES, getTemplate, isHandmade, type MadeIn } from './catalog';
 import { MAX_MORE_REFS, MORE_REF_ROLES, RATIOS, REF_ROLES, cleanChanges, type Ratio, type RefRole } from './flow';
 import { ART_STYLES, type ArtStyle } from './styles';
 import { PLAN_LIMITS, parsePlan, type DesignPlan } from './plan';
-import type { Orchestration } from './orchestration';
+import { passStages, type Orchestration, type Pass } from './orchestration';
 import { engineOf, parseEngine, type Engine, type EngineId } from './engines';
 import { CRAFT_RULES } from './quality';
 
@@ -533,8 +533,13 @@ export function buildAgentPrompt(job: ProductionJob, jobDir: string): string {
   ].join('\n');
 }
 
-const STAGE_NAMES = 'Sketch → Line Art → Color';
-const STAGE_IDS = 'sketch, line_art, color';
+/** What one run of each pass does (flow diagram: comp → Gate 1 → colour → Gate 2 → sketch + line art → Gate 3). */
+const PASS_TODO: Record<Pass, string> = {
+  comp: 'This run is pass 1 of 3 — the COLOUR COMP (stage id: comp). Rebuild every asset from the approved preview in one batch where the tools allow (one call per asset that sends the whole drawing, not one call per shape): flat palette colours, one light direction with only the main shadows, the title placed as live text. This is the preview of the final result; the designer approves it at Gate 1 ("approve the look"). Put it in each asset\'s 03 Color group.',
+  color: 'This run is pass 2 of 3 — COLOUR, SHADING, EFFECTS AND GRADE (stage id: color), on the approved comp in each asset\'s 03 Color group: refined fills and materials/texture, form and cast shadows and highlights from the one light direction, only the effects the plan needs, then the final colour grade. The designer gives feedback at Gate 2.',
+  lineart: 'This run is pass 3 of 3 — SKETCH AND LINE ART (stage ids: sketch, then line_art), all assets in one pass, on top of the approved colour: 01 Sketch = construction (gesture, volumes, proportions) on its own group, then 02 Line Art = tapered custom-Bezier contours above the colour. The designer gives feedback at Gate 3.',
+  done: 'All three passes were approved by the designer. This run only fixes the corrections in job.json on the saved master: redo and report only the stages the registry marks correcting, invalidated or blocked.',
+};
 
 /** The approved vector preview, handed to production as geometry to rebuild (paths relative to the production folder). */
 export interface Blueprint { scale: number; final: string; assets: Array<{ id: string; name: string; file: string }> }
@@ -545,7 +550,9 @@ export interface Blueprint { scale: number; final: string; assets: Array<{ id: s
  * brief, approved plan, style contract, asset registry with stage status, and the corrections to make — is data in
  * production/job.json. The server checks every stage report and its files; a claim alone passes nothing.
  */
-export function buildOrchestratedPrompt(job: ProductionJob, productionDir: string, opts: { run: number; referenceFile: string | null; moreReferenceFiles?: Array<{ file: string; role: string }>; blueprint?: Blueprint | null }): string {
+export function buildOrchestratedPrompt(job: ProductionJob, productionDir: string, opts: { run: number; referenceFile: string | null; moreReferenceFiles?: Array<{ file: string; role: string }>; blueprint?: Blueprint | null; pass?: Pass }): string {
+  const pass: Pass = opts.pass ?? 'done';
+  const ids = passStages(pass);
   const dir = productionDir.replace(/\\/g, '/');
   const size = job.canvas ? `${job.canvas.width} × ${job.canvas.height} px` : 'the standard size for this artwork type (say which you chose)';
   const n = opts.run;
@@ -572,15 +579,19 @@ export function buildOrchestratedPrompt(job: ProductionJob, productionDir: strin
     ...(opts.moreReferenceFiles?.length
       ? [`   More client references, art direction only (look at each for what its role says): ${opts.moreReferenceFiles.map((r) => `${dir}/${r.file} (role "${r.role}")`).join(' ; ')}.`]
       : []),
-    `4. Start a new, blank native document at ${size} (or open your own saved master from ${dir}/output/ when correcting). Use one named group per asset (e.g. "Background", "Character"), its main parts grouped inside it, with subgroups 01 Sketch, 02 Line Art, 03 Color. Editable for a human: no clipping masks, no compound paths (draw a hole as its own shape on top), no flattened or rasterised vector art, plain layer names (never "Layer 1" or "Path 37").`,
-    `5. For every asset in the registry, in order, run the three stages ${STAGE_NAMES} (ids: ${STAGE_IDS}). The client is shown the sketch, then the line art, then the coloured version, so each stage must stand on its own. Skip stages job.json marks passed. For each stage:`,
+    pass === 'comp'
+      ? `4. Start a new, blank native document at ${size} (or open your own saved master from ${dir}/output/ when correcting this pass). Use one named group per asset (e.g. "Background", "Character"), its main parts grouped inside it, with subgroups 03 Color (bottom), 02 Line Art and 01 Sketch (top). Editable for a human: no clipping masks, no compound paths (draw a hole as its own shape on top), no flattened or rasterised vector art, plain layer names (never "Layer 1" or "Path 37").`
+      : `4. Open your saved master from ${dir}/output/ (artwork.ai, and artwork.psd if there is one) and continue on that same file — never start a blank document now; the designer approved what is in it. Keep one named group per asset with subgroups 03 Color (bottom), 02 Line Art, 01 Sketch (top). Editable for a human: no clipping masks, no compound paths, no flattened or rasterised vector art, plain layer names.`,
+    `5. ${PASS_TODO[pass]} Do only these stages: ${ids.join(', ')}; never touch the stages job.json marks passed. For every asset in the registry, in order, for each of these stages:`,
     `   a. do the stage with native tools on named layers; b. save an editable checkpoint copy to ${dir}/checkpoints/<asset id>/<stage>/${n}/ (.psd or .ai);`,
     `   c. export a canvas capture to ${dir}/evidence/<asset id>/<stage>/${n}/capture.png and a zoomed crop of the detailed area to capture-detail.png beside it; Read both and fix what is wrong before reporting (a stage that only rendered is not done);`,
     `   d. write ${dir}/stages/<asset id>/<stage>.json: {"status": "passed", "checkpoint": "checkpoints/<asset id>/<stage>/${n}/<file>", "captures": ["evidence/<asset id>/<stage>/${n}/capture.png", "evidence/<asset id>/<stage>/${n}/capture-detail.png"], "references": ["what you studied for this asset"], "self_check": "what you checked in the captures and fixed", "notes": "what you did"}`,
     '      — or {"status": "not_applicable", "reason": "why this stage is genuinely not needed for this asset (e.g. flat vector: no texture)"} — or {"status": "failed", "reason": "the exact unsupported operation or problem"}.',
     '   Never mark a stage done that you did not do. A stage marked not_applicable needs a real reason. The server checks the files and an independent verifier inspects the captures.',
     `6. Assemble the complete artwork, then save the layered source files to ${dir}/output/: ${sourceNote(job.madeIn, e)} Also save the vector document as ${dir}/output/artwork.eps (doc_save with .eps) when you used ${e.apps.Illustrator}. Export a flattened preview to ${dir}/output/preview.png.`,
-    `   Then export the client breakdown from the same document, whole canvas, same size: ${BREAKDOWN_FILES.map((f) => `${dir}/output/${f}`).join(', ')} — only the 01 Sketch layers visible, then only 02 Line Art, then the finished colour (= the preview).`,
+    ...(pass === 'lineart' || pass === 'done'
+      ? [`   Then export the client breakdown from the same document, whole canvas, same size: ${BREAKDOWN_FILES.map((f) => `${dir}/output/${f}`).join(', ')} — only the 01 Sketch groups visible, then only 02 Line Art, then everything (= the preview).`]
+      : ['   preview.png is exactly what the designer sees at the gate after this pass, so export the whole canvas with everything visible.']),
     `7. Finish by writing ${dir}/output/result.json: {"ok": true, "files": [...], "layers": [...], "notes": "..."} — or {"ok": false, "reason": "..."}.`,
     '',
     'Drawing rules for every asset, whatever the subject (the verifier rejects work that breaks them):',

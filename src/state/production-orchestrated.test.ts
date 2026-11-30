@@ -31,9 +31,8 @@ describe('the orchestrated production prompt', () => {
     expect(prompt).toMatch(/blank/i);
   });
 
-  it('asks for the three stages per asset with checkpoint, capture and a stage report the server checks', () => {
-    expect(prompt).toContain('Sketch → Line Art → Color');
-    expect(prompt).toContain('ids: sketch, line_art, color');
+  it('asks for checkpoint, capture and a stage report the server checks, for the stages of this run only', () => {
+    expect(prompt).toContain('Do only these stages: comp, color, sketch, line_art');
     expect(prompt).not.toMatch(/seven stages|Color Grading/);
     expect(prompt).toContain('D:/jobs/abc/production/stages/<asset id>/<stage>.json');
     expect(prompt).toContain('checkpoints/<asset id>/<stage>/2/');
@@ -58,6 +57,25 @@ describe('the orchestrated production prompt', () => {
   it('never suggests clipping masks anywhere (the masters must stay editable without them)', () => {
     expect(prompt).toMatch(/no clipping masks/);
     expect(prompt.replace(/no clipping masks|never clipping masks/g, '')).not.toMatch(/clipping mask/i);
+  });
+
+  it('each pass of the flow diagram gets its own job: comp in a blank document, then colour, then sketch and line art on the same file', () => {
+    const at = (pass: 'comp' | 'color' | 'lineart') => buildOrchestratedPrompt({ ...job, skills: withOrchestration(job.skills) }, 'D:/jobs/abc/production', { run: 1, referenceFile: null, pass });
+    const comp = at('comp');
+    expect(comp).toMatch(/pass 1 of 3 — the COLOUR COMP/);
+    expect(comp).toMatch(/Gate 1/);
+    expect(comp).toContain('Do only these stages: comp;');
+    expect(comp).toMatch(/Start a new, blank native document/);
+    expect(comp).not.toMatch(/breakdown-1-sketch/);
+    const color = at('color');
+    expect(color).toMatch(/pass 2 of 3 — COLOUR, SHADING, EFFECTS AND GRADE/);
+    expect(color).toContain('Do only these stages: color;');
+    expect(color).toMatch(/never start a blank document/);
+    const line = at('lineart');
+    expect(line).toMatch(/pass 3 of 3 — SKETCH AND LINE ART/);
+    expect(line).toContain('Do only these stages: sketch, line_art;');
+    expect(line).toMatch(/on top of the approved colour/);
+    expect(line).toContain('D:/jobs/abc/production/output/breakdown-1-sketch.png');
   });
 
   it('asks for the client breakdown: the sketch, the line art and the coloured artwork as three images', () => {

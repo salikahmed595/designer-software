@@ -5,25 +5,26 @@
  */
 import { useState } from 'react';
 import {
-  STAGES, STAGE_LABEL, type JobState, type Orchestration, type StageStatus,
+  PASSES, STAGES, STAGE_LABEL, passInfo, type JobState, type Orchestration, type StageStatus,
 } from '../state/orchestration';
 import type { JobView } from '../state/production';
 import { appFor, engineOf } from '../state/engines';
 
-export type JobAction = 'concept/approve' | 'concept/reject' | 'final/approve' | 'final/reject' | 'resume' | 'cancel';
+export type JobAction = 'concept/approve' | 'concept/reject' | 'pass/approve' | 'pass/reject' | 'final/approve' | 'final/reject' | 'resume' | 'cancel';
 export type Act = (id: string, action: JobAction, body?: Record<string, unknown>) => Promise<void>;
 
 const PHASES = ['Brief', 'Concept', 'Production', 'Review', 'Delivery'] as const;
 const PHASE_OF: Record<JobState, number> = {
   BRIEF_PENDING: 0, ART_DIRECTION_READY: 0, CONCEPT_GENERATING: 1, CONCEPT_QA: 1, CONCEPT_REVIEW: 1, CONCEPT_APPROVED: 2, ASSET_PLANNING: 2,
   PRODUCTION: 2, STAGE_VERIFYING: 2, STAGE_CORRECTING: 2, HUMAN_INTERVENTION_REQUIRED: -1, ASSEMBLY: 3, FINAL_QA: 3, FINAL_REVIEW: 3,
-  EXPORTING: 4, DELIVERED: 4, CANCELLED: -1,
+  EXPORTING: 4, DELIVERED: 4, CANCELLED: -1, PASS_REVIEW: 2, PASS_APPROVED: 2,
 };
 export const STATE_LABEL: Record<JobState, string> = {
   BRIEF_PENDING: 'Brief received', ART_DIRECTION_READY: 'Art direction ready', CONCEPT_GENERATING: 'Making the concept', CONCEPT_QA: 'Checking the concept',
   CONCEPT_REVIEW: 'Concept ready for your review', CONCEPT_APPROVED: 'Concept approved', ASSET_PLANNING: 'Planning assets', PRODUCTION: 'Drawing',
   STAGE_VERIFYING: 'Verifying stages', STAGE_CORRECTING: 'Correcting', HUMAN_INTERVENTION_REQUIRED: 'Needs you', ASSEMBLY: 'Assembling',
   FINAL_QA: 'Final checks', FINAL_REVIEW: 'Final artwork ready for your review', EXPORTING: 'Exporting', DELIVERED: 'Delivered', CANCELLED: 'Cancelled',
+  PASS_REVIEW: 'Waiting for your feedback', PASS_APPROVED: 'Pass approved',
 };
 const STAGE_STATUS_LABEL: Record<StageStatus, string> = {
   pending: 'Pending', executing: 'Drawing', verifying: 'Verifying', correcting: 'Correcting', passed: 'Passed',
@@ -71,6 +72,16 @@ export function OrchestratedJob({ job, act }: { job: JobView & { orchestration: 
         ))}
       </ol>
       <p className="orch-state"><strong>{STATE_LABEL[o.state]}</strong>{o.productionRuns > 0 && <> · production run {o.productionRuns}</>}</p>
+      {o.concept.locked && (
+        <ol className="orch-passes" aria-label="Passes">
+          {PASSES.map((p) => {
+            const approved = (o.passApprovals ?? []).some((a) => a.pass === p.id);
+            const now = !approved && (o.pass ?? 'comp') === p.id;
+            return <li key={p.id} className={approved ? 'is-done' : now ? 'is-now' : ''} aria-current={now ? 'step' : undefined}>{p.label} → {p.gate}{approved ? ' ✓' : ''}</li>;
+          })}
+          <li className={o.state === 'FINAL_REVIEW' || o.state === 'EXPORTING' ? 'is-now' : o.state === 'DELIVERED' ? 'is-done' : ''}>Structure check → Gate 4: final approval</li>
+        </ol>
+      )}
 
       {o.state === 'CONCEPT_REVIEW' && latest && (
         <section className="orch-review" aria-label="Preview review">
@@ -91,6 +102,16 @@ export function OrchestratedJob({ job, act }: { job: JobView & { orchestration: 
             <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void run('concept/approve', { version: latest.version })}>Approve preview v{latest.version}</button>
           </div>
           <Feedback label="What should change in the preview?" button="Make a new preview" onSend={(feedback) => run('concept/reject', { feedback })} />
+        </section>
+      )}
+
+      {o.state === 'PASS_REVIEW' && o.passCandidate && (
+        <section className="orch-review" aria-label={passInfo(o.passCandidate.pass).gate}>
+          <h4 className="orch-gate">{passInfo(o.passCandidate.pass).gate}</h4>
+          <img className="orch-concept" src={`/api/production/jobs/${job.id}/preview?v=${o.passCandidate.sha256.slice(0, 12)}`} alt={`${passInfo(o.passCandidate.pass).label} preview`} />
+          <p className="orch-note">{passInfo(o.passCandidate.pass).label} — native, editable {engine.apps.Illustrator} / {engine.apps.Photoshop} file, every asset checked by the verifier. Approve it to go on, or say what to change and this pass is redone.</p>
+          <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void run('pass/approve', { sha256: o.passCandidate?.sha256 })}>Approve and continue</button>
+          <Feedback label="What should change in this pass?" button="Request changes" onSend={(feedback) => run('pass/reject', { feedback })} />
         </section>
       )}
 
@@ -145,6 +166,7 @@ export function OrchestratedJob({ job, act }: { job: JobView & { orchestration: 
                     <th scope="row">{a.name}<span className="orch-app">{appFor(engine.id, a.app)}</span></th>
                     {STAGES.map((s) => {
                       const st = a.stages[s];
+                      if (!st) return <td key={s} className="stage">—</td>;
                       const where = [st.checkpoint ? `checkpoint ${st.checkpoint.file}` : null, ...st.evidence.map((e) => `evidence ${e}`), st.reason, ...st.defects].filter(Boolean).join('\n');
                       return (
                         <td key={s} className={`stage is-${st.status}`} title={where || undefined}>
@@ -158,7 +180,7 @@ export function OrchestratedJob({ job, act }: { job: JobView & { orchestration: 
             </table>
           </div>
           <ul className="orch-evidence" aria-label="Checkpoints and evidence">
-            {o.registry.flatMap((a) => STAGES.filter((s) => a.stages[s].checkpoint || a.stages[s].evidence.length || a.stages[s].defects.length).map((s) => {
+            {o.registry.flatMap((a) => STAGES.filter((s) => a.stages[s] && (a.stages[s].checkpoint || a.stages[s].evidence.length || a.stages[s].defects.length)).map((s) => {
               const st = a.stages[s];
               return (
                 <li key={`${a.id}-${s}`}>

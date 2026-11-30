@@ -65,13 +65,14 @@ export interface MockCreatorOptions {
 /** What a careful production agent writes, without drawing anything. */
 export async function mockCreate(run: CreatorRun, opts: MockCreatorOptions = {}): Promise<{ exitCode: number; account: string | null }> {
   const prod = run.paths.production;
-  const data = JSON.parse(await fs.readFile(path.join(prod, 'job.json'), 'utf8')) as { registry: AssetRecord[]; madeIn: string | null };
+  const data = JSON.parse(await fs.readFile(path.join(prod, 'job.json'), 'utf8')) as { registry: AssetRecord[]; madeIn: string | null; passStages?: Stage[] };
+  const todo = data.passStages ?? [...STAGES];
   const write = async (rel: string, body: Buffer | string) => {
     await fs.mkdir(path.dirname(path.join(prod, rel)), { recursive: true });
     await fs.writeFile(path.join(prod, rel), body);
   };
   for (const asset of data.registry) {
-    for (const stage of STAGES) {
+    for (const stage of todo) {
       if (stageDone(asset.stages[stage].status)) continue;
       if (opts.skip?.asset === asset.id && opts.skip.stage === stage) continue;
       const report = `stages/${asset.id}/${stage}.json`;
@@ -90,7 +91,7 @@ export async function mockCreate(run: CreatorRun, opts: MockCreatorOptions = {})
   await write('output/artwork.psd', fakePsd(3));
   if ((data.madeIn ?? '').includes('Illustrator')) await write('output/artwork.ai', `%PDF-1.4 mock artwork run ${run.run}`);
   if (!opts.noPreview) await write('output/preview.png', mockPng(64, 64, run.run));
-  if (!opts.noBreakdown) for (const [i, f] of BREAKDOWN_FILES.entries()) await write(`output/${f}`, mockPng(64, 64, run.run + i + 1));
+  if (!opts.noBreakdown && todo.includes('line_art')) for (const [i, f] of BREAKDOWN_FILES.entries()) await write(`output/${f}`, mockPng(64, 64, run.run + i + 1));
   await write('output/result.json', JSON.stringify({ ok: true, files: ['artwork.psd'], notes: 'Demo runner — placeholder files. No artwork was made.' }));
   await opts.after?.(run);
   return { exitCode: 0, account: null };

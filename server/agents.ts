@@ -116,7 +116,7 @@ export function finalReviewPrompt(run: FinalReviewRun): string {
     'Answer each hard gate true or false:',
     ...HARD_GATES.map((g) => `- ${g.id}: ${g.label}`),
     '',
-    'Reply with JSON only, no prose: {"scores": {"<criterion>": <number>, ...}, "notApplicable": {"<criterion>": "<reason>"}, "gates": {"<gate>": true|false, ...}, "comparedWith": ["brief", "concept", "references" — only what you actually Read and compared], "defects": [{"severity": "critical|major|minor", "region": "<part and canvas coordinates>", "problem": "...", "expected": "...", "fix": "<exact native correction>", "asset": "<asset id from the list>", "stage": "<the earliest stage responsible: sketch|line_art|color>"}, ...]}',
+    'Reply with JSON only, no prose: {"scores": {"<criterion>": <number>, ...}, "notApplicable": {"<criterion>": "<reason>"}, "gates": {"<gate>": true|false, ...}, "comparedWith": ["brief", "concept", "references" — only what you actually Read and compared], "defects": [{"severity": "critical|major|minor", "region": "<part and canvas coordinates>", "problem": "...", "expected": "...", "fix": "<exact native correction>", "asset": "<asset id from the list>", "stage": "<the earliest stage responsible: comp|color|sketch|line_art>"}, ...]}',
   ].join('\n');
 }
 

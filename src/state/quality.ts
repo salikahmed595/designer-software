@@ -30,6 +30,7 @@ export const CRAFT_RULES: string[] = [
 /* ---------- what the independent verifier checks ---------- */
 
 export const STAGE_CHECK: Record<Stage, string> = {
+  comp: 'a faithful native rebuild of the chosen thumbnail: every asset present as its own named group, the composition, silhouettes, flat palette colours, one light direction with the main shadows and the title placement match the approved preview; native vector paths only (no placed or traced image); no clipping masks or compound paths',
   sketch: 'construction is visible and correct: gesture line, volumes, joints, proportions in one unit, perspective guides; anatomy (hands, faces, animal structure) and placement match the plan; the silhouette reads; nothing is missing',
   line_art: 'custom Bezier contours, not primitives; variable line weight with tapered ends (heavier silhouette, thinner interior); clean joins; closed shapes where fills need them; no wobble, gaps, double contours or stray marks',
   color: 'flat colours fill every region exactly with palette colours (no gaps, halos or spill); one consistent light direction, shadows that describe form, controlled highlights (no plastic gloss); texture and effects only where the plan needs them; a cohesive finish with no muddy or clipped areas; brand colours preserved; it matches the approved preview',
@@ -193,7 +194,7 @@ export function jsonObjectIn(text: string): Record<string, unknown> | null {
   }
 }
 
-const STAGE_IDS: readonly string[] = ['sketch', 'line_art', 'color'];
+const STAGE_IDS: readonly string[] = ['comp', 'color', 'sketch', 'line_art'];
 
 /** The final reviewer's reply. Anything unreadable fails closed. */
 export function readFinalReviewReply(cliOutput: string): { ok: true; review: FinalReviewReply } | { ok: false; error: string } {

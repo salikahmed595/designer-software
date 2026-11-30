@@ -18,7 +18,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
-  MAX_CONCEPT_ATTEMPTS, STAGES, applyStageReports, applyVerdicts, approveConcept as approveConceptRule, approveFinal as approveFinalRule,
+  MAX_CONCEPT_ATTEMPTS, STAGES, activeStages, applyStageReports, applyVerdicts, approveConcept as approveConceptRule, approveFinal as approveFinalRule,
+  approvePass as approvePassRule, passInfo, passStages, type Pass,
   buildRegistry, conceptPrompt, conceptQa, markExecuting, newOrchestration, openAiSize, openDefects, pngSize, registrySummary,
   reopenStages, styleContractFor, transition, unblock, viewStatus,
   type Actor, type CheckedReport, type ConceptQa, type ConceptVersion, type JobState, type Orchestration, type Stage, type StyleContract, type Verdict,
@@ -233,8 +234,14 @@ export function createOrchestrator(deps: OrchestratorDeps) {
       case 'CONCEPT_APPROVED': case 'ASSET_PLANNING': return deps.canRun() ? 'Concept approved. Planning the assets…' : 'Concept approved. Waiting for the drawing agent to be available on this computer.';
       case 'PRODUCTION': {
         const e = engineOf(rec.job.engine);
-        return `Drawing in ${e.apps.Photoshop} / ${e.apps.Illustrator} (run ${o.productionRuns})…`;
+        const what = o.pass && o.pass !== 'done' ? `${passInfo(o.pass).label} — ` : 'Corrections — ';
+        return `${what}drawing in ${e.apps.Photoshop} / ${e.apps.Illustrator} (run ${o.productionRuns})…`;
       }
+      case 'PASS_REVIEW': {
+        const c = o.passCandidate;
+        return c ? `${passInfo(c.pass).gate}. Look at the ${passInfo(c.pass).label.toLowerCase()} and approve it, or say what to change.` : 'Waiting for you.';
+      }
+      case 'PASS_APPROVED': return o.pass === 'done' ? 'Line art approved. Running the structure check and final checks…' : `Approved. Next: ${passInfo(o.pass).label}…`;
       case 'STAGE_VERIFYING': return 'The independent verifier is checking every stage…';
       case 'STAGE_CORRECTING': return `Correcting ${o.corrections.length} finding${o.corrections.length === 1 ? '' : 's'}…`;
       case 'HUMAN_INTERVENTION_REQUIRED': return o.blocker;
@@ -383,7 +390,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
   }
 
   async function runProduction(rec: Rec): Promise<void> {
-    if (rec.o.state !== 'ASSET_PLANNING' && rec.o.state !== 'STAGE_CORRECTING') return;
+    if (rec.o.state !== 'ASSET_PLANNING' && rec.o.state !== 'STAGE_CORRECTING' && rec.o.state !== 'PASS_APPROVED') return;
     const lock = rec.o.concept.locked;
     const lockedVersion = rec.o.concept.versions.find((v) => v.version === lock?.version);
     if (!lock || !lockedVersion) return escalate(rec, 'There is no approved concept, so production is refused.', 'CONCEPT_GENERATING');
@@ -397,13 +404,26 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const engine = engineOf(rec.job.engine);
     const notReady = deps.engineReady?.(engine.id) ?? null;
     if (notReady) return escalate(rec, `This job is drawn in ${engine.label}, which is not ready: ${notReady} Fix that, then resume.`, 'STAGE_CORRECTING');
+    // Gate 3 approved: no more drawing; the structure check and final QA decide.
+    if (rec.o.state === 'PASS_APPROVED' && rec.o.pass === 'done') return finalQa(rec, rec.o.productionRuns, 0, lockedVersion.file);
 
+    const pass: Pass = rec.o.pass ?? 'comp';
+    const active = activeStages(pass);
     const run = rec.o.productionRuns + 1;
     const p = rec.paths;
     // Only this run's stage reports count: earlier ones are kept aside for the audit.
     if (existsSync(path.join(p.production, 'stages'))) await fs.rename(path.join(p.production, 'stages'), path.join(p.control, `stages-run-${run - 1}`)).catch(() => undefined);
-    move(rec, 'PRODUCTION', 'server', `Production run ${run}`);
-    rec.o = { ...rec.o, productionRuns: run, registry: markExecuting(rec.o.registry) };
+    // The client breakdown must come from this run's line art, never from an earlier pass: older copies are set aside.
+    if (pass === 'lineart' || pass === 'done') {
+      for (const f of BREAKDOWN_FILES) {
+        if (existsSync(path.join(p.output, f))) {
+          await fs.mkdir(path.join(p.control, `stale-before-run-${run}`), { recursive: true });
+          await fs.rename(path.join(p.output, f), path.join(p.control, `stale-before-run-${run}`, f));
+        }
+      }
+    }
+    move(rec, 'PRODUCTION', 'server', `Production run ${run}: ${pass === 'done' ? 'corrections' : passInfo(pass).label}`);
+    rec.o = { ...rec.o, productionRuns: run, registry: markExecuting(rec.o.registry, active) };
 
     let referenceFile: string | null = null;
     if (rec.job.reference) {
@@ -436,6 +456,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
       drawingApps: engine.apps,
       size: rec.job.canvas, text: rec.job.text, clientBrief: rec.job.brief, plan: rec.job.plan, styleContract: rec.o.styleContract,
       conceptDescription: lockedVersion.description ?? null, registry: rec.o.registry, corrections: rec.o.corrections, run,
+      pass, passStages: passStages(pass),
       clientReference: referenceFile ? { file: referenceFile, role: rec.job.reference?.role ?? null } : null,
       clientReferences: moreReferenceFiles,
       blueprint,
@@ -446,7 +467,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     await writeJson(files.mcp, productionMcpConfig(await deps.claudeJson(), p, engine.id));
     await writeJson(guardFile, guardConfig(p, jobsDir, engine.id));
     await writeJson(files.settings, productionSettings(p, { node: deps.nodeBin, configFile: guardFile }, engine.id));
-    const prompt = `${buildOrchestratedPrompt({ ...rec.job, reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint })}
+    const prompt = `${buildOrchestratedPrompt({ ...rec.job, reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint, pass })}
 
 ${rulesBlock(rec.job.studioRules)}`;
     await fs.writeFile(path.join(p.control, `prompt-run-${run}.txt`), prompt);
@@ -459,7 +480,7 @@ ${rulesBlock(rec.job.studioRules)}`;
     rec.account = result.account;
 
     // Evidence in: the server checks the files, then the independent verifier judges.
-    let registry = applyStageReports(rec.o.registry, await readReports(rec));
+    let registry = applyStageReports(rec.o.registry, await readReports(rec), active);
     move(rec, 'STAGE_VERIFYING', 'server', `Run ${run} finished (exit ${result.exitCode ?? 'none'}); checking stage evidence`, [`production/stages (run ${run})`]);
     rec.o = { ...rec.o, registry };
     await save(rec);
@@ -478,14 +499,37 @@ ${rulesBlock(rec.job.studioRules)}`;
     await fs.appendFile(path.join(p.logs, 'verification.jsonl'), `${JSON.stringify({ run, at: now(), items: items.length, ok: verdict.ok, error: verdict.ok ? null : verdict.error, verdicts: verdict.ok ? verdict.verdicts : [] })}\n`);
     await writeJson(path.join(p.plans, 'asset_registry.json'), registry);
 
-    const summary = registrySummary(registry);
-    const defects = openDefects(registry);
+    const summary = registrySummary(registry, active);
+    const defects = openDefects(registry, active);
     if (summary === 'blocked') {
       const why = verdict.ok ? '' : ` The verifier could not run: ${verdict.error}`;
       return escalate(rec, `Production is blocked and needs you: ${defects.slice(0, 4).join(' · ')}${defects.length > 4 ? ` (+${defects.length - 4} more)` : ''}.${why}`, 'STAGE_CORRECTING');
     }
     if (summary === 'needs_correction') return correct(rec, defects, run);
+    if (pass !== 'done') return passReview(rec, pass, run);
+    return finalQa(rec, run, result.exitCode, lockedVersion.file);
+  }
 
+  /** The end of a pass: every asset passed its stages; the designer looks at the exact preview (Gates 1–3). */
+  async function passReview(rec: Rec, pass: Exclude<Pass, 'done'>, run: number): Promise<void> {
+    const p = rec.paths;
+    const preview = path.join(p.output, 'preview.png');
+    if (!(await exists(preview))) return correct(rec, [`Pass check: ${passInfo(pass).label} is verified but production/output/preview.png is missing. Export the preview of the whole canvas.`], run);
+    const copies = await findConceptCopies(p.production, new Set(rec.o.concept.versions.map((v) => v.sha256)));
+    if (copies.length > 0) {
+      return escalate(rec, `Critical: a copy of the AI concept was found in the production folder (${copies.join(', ')}). Generated pixels must never enter production, so this was not passed.`, 'STAGE_CORRECTING');
+    }
+    const sha256 = await sha256File(preview);
+    rec.hasPreview = true;
+    rec.o = { ...rec.o, passCandidate: { pass, sha256, createdAt: now() }, corrections: [] };
+    move(rec, 'PASS_REVIEW', 'server', `${passInfo(pass).label}: every asset verified — ${passInfo(pass).gate}`, ['production/output/preview.png']);
+    await save(rec);
+  }
+
+  /** After Gate 3 (or a correction run after it): the structure check, master files, breakdown and final art review → Gate 4. */
+  async function finalQa(rec: Rec, run: number, exitCode: number | null, conceptFile: string): Promise<void> {
+    const p = rec.paths;
+    const result = { exitCode };
     move(rec, 'ASSEMBLY', 'server', 'Every asset passed every stage (or was verified not applicable)');
     move(rec, 'FINAL_QA', 'server', 'Checking the master files, preview and provenance');
     const out = p.output;
@@ -519,7 +563,7 @@ ${rulesBlock(rec.job.studioRules)}`;
 
     // The final art review: a separate read-only reviewer judges the finished artwork; the server scores it.
     // A file that exists or rendered is never enough to reach the designer.
-    const review = await reviewFinalArt(rec, run, lockedVersion.file);
+    const review = await reviewFinalArt(rec, run, conceptFile);
     if (cancelled(rec)) return;
     if (!review.ok) return escalate(rec, `The final art review could not run, so the artwork was not passed: ${review.error}`, 'STAGE_CORRECTING');
     const verdictFinal = judgeFinalReview(review.review);
@@ -604,7 +648,7 @@ ${rulesBlock(rec.job.studioRules)}`;
       jobId: rec.id, approvedVersion: cand.version, approvedBy: approval.by, approvedAt: new Date(approval.at).toISOString(), files: cand.files,
       concept: lock ? { version: lock.version, sha256: lock.sha256, approvedBy: lock.by, approvedAt: new Date(lock.at).toISOString(), storage: 'concepts/reference_only (never reachable from production)' } : null,
       productionRuns: rec.o.productionRuns, assets: rec.o.registry.map((a) => ({ id: a.id, stages: Object.fromEntries(STAGES.map((s) => [s, a.stages[s].status])) })),
-      skills: rec.job.skills, history: rec.o.history,
+      skills: rec.job.skills, history: rec.o.history, gates: rec.o.passApprovals,
       drawingApps: apps,
       aiDisclosure: `AI-assisted native-tool production: ${lockedVector ? 'the static preview was drawn as SVG by Claude (read-only) and its locked vector geometry was the blueprint' : 'the concept was generated by an OpenAI image model as reference only'}; the artwork was built in ${apps.Photoshop}/${apps.Illustrator} by a Claude agent with native operations, checked by an independent verifier and approved by the designer. Not exclusively human-made.`,
     });
@@ -625,7 +669,7 @@ ${rulesBlock(rec.job.studioRules)}`;
         if (!saved.orchestration) continue;
         const job = JSON.parse(await fs.readFile(path.join(paths.brief, 'job.json'), 'utf8')) as StoredJobData;
         const rec: Rec = {
-          id, paths, job, o: saved.orchestration, createdAt: saved.createdAt, briefExcerpt: saved.briefExcerpt, runner: saved.runner, account: saved.account ?? null,
+          id, paths, job, o: { ...saved.orchestration, pass: saved.orchestration.pass ?? 'comp', passCandidate: saved.orchestration.passCandidate ?? null, passApprovals: saved.orchestration.passApprovals ?? [] }, createdAt: saved.createdAt, briefExcerpt: saved.briefExcerpt, runner: saved.runner, account: saved.account ?? null,
           layers: saved.layers ?? null, hasPreview: saved.hasPreview, files: saved.files ?? [], logged: saved.orchestration.history.length, abort: null,
         };
         recs.set(id, rec);
@@ -633,7 +677,7 @@ ${rulesBlock(rec.job.studioRules)}`;
         if (CONCEPT_PHASE.has(s)) await escalate(rec, `Interrupted: the app was restarted while the concept was being made (${s}). Resume to continue.`, 'CONCEPT_GENERATING');
         else if (RUN_PHASE.has(s)) await escalate(rec, `Interrupted: the app was restarted during production (${s}). Resume to continue from the last checked stage.`, 'STAGE_CORRECTING');
         else if (s === 'BRIEF_PENDING' || s === 'ART_DIRECTION_READY') track(() => conceptRound(rec, null), rec);
-        else if (s === 'ASSET_PLANNING' || s === 'STAGE_CORRECTING') enqueue(rec);
+        else if (s === 'ASSET_PLANNING' || s === 'STAGE_CORRECTING' || s === 'PASS_APPROVED') enqueue(rec);
         else if (s === 'EXPORTING') track(() => exportApproved(rec), rec);
       } catch {
         /* not an orchestrated job (older jobs are handled by the bridge) */
@@ -691,7 +735,7 @@ ${rulesBlock(rec.job.studioRules)}`;
     rec.o = r.orchestration;
     await writeJson(path.join(rec.paths.approvals, 'concept.json'), rec.o.concept.locked);
     move(rec, 'ASSET_PLANNING', 'server', 'Concept locked; asset registry built from the approved plan', ['approvals/concept.json', 'plans/asset_registry.json']);
-    rec.o = { ...rec.o, registry: buildRegistry(rec.job.plan, rec.job) };
+    rec.o = { ...rec.o, registry: buildRegistry(rec.job.plan, rec.job), pass: 'comp', passCandidate: null, passApprovals: [] };
     await writeJson(path.join(rec.paths.plans, 'asset_registry.json'), rec.o.registry);
     await save(rec);
     enqueue(rec);
@@ -708,6 +752,41 @@ ${rulesBlock(rec.job.studioRules)}`;
     rec.o = { ...rec.o, concept: { ...rec.o.concept, attempts: 0 } };
     await save(rec);
     track(() => conceptRound(rec, note), rec);
+    return okView(rec);
+  }
+
+  /** Gates 1–3: approve the exact preview of this pass; production goes on with the next pass. */
+  async function approvePass(id: string, sha256: unknown): Promise<ActionResult> {
+    const rec = find(id);
+    if (!rec) return fail(404, 'That job is not there.');
+    const c = rec.o.passCandidate;
+    const r = approvePassRule(rec.o, typeof sha256 === 'string' ? sha256 : '', 'designer', now());
+    if (!r.ok || !c) return fail(409, r.ok ? 'There is no pass waiting for your approval.' : r.error);
+    if ((await sha256File(path.join(rec.paths.output, 'preview.png')).catch(() => '')) !== c.sha256) {
+      return fail(409, 'The preview file changed after it was checked, so it cannot be approved. Send it back for a new pass.');
+    }
+    rec.o = r.orchestration;
+    await writeJson(path.join(rec.paths.approvals, `pass-${c.pass}.json`), { pass: c.pass, gate: passInfo(c.pass).gate, sha256: c.sha256, by: 'designer', at: now() });
+    await save(rec);
+    enqueue(rec);
+    return okView(rec);
+  }
+
+  /** Gates 1–3: "changes" — the same pass runs again with the designer's notes, then comes back to the gate. */
+  async function rejectPass(id: string, feedback: unknown): Promise<ActionResult> {
+    const rec = find(id);
+    if (!rec) return fail(404, 'That job is not there.');
+    const note = cleanNote(feedback);
+    if (note.length < 3) return fail(400, 'Say what should change.');
+    const c = rec.o.passCandidate;
+    if (rec.o.state !== 'PASS_REVIEW' || !c) return fail(409, 'There is no pass waiting for your review.');
+    const defect = `Designer (${passInfo(c.pass).gate}): ${note}`;
+    const registry = reopenStages(rec.o.registry, rec.o.registry.flatMap((a) => passStages(c.pass).map((stage) => ({ asset: a.id, stage, defect }))));
+    move(rec, 'STAGE_CORRECTING', 'designer', `${passInfo(c.pass).gate} — changes requested: ${note}`);
+    rec.o = { ...rec.o, registry, passCandidate: null, corrections: [`Designer: ${note}`] };
+    rec.hasPreview = false;
+    await save(rec);
+    enqueue(rec);
     return okView(rec);
   }
 
@@ -746,7 +825,7 @@ ${rulesBlock(rec.job.studioRules)}`;
     move(rec, to, 'designer', note ? `Resumed: ${note}` : 'Resumed');
     if (to === 'CONCEPT_GENERATING') {
       // A new concept invalidates everything that depended on the old one.
-      rec.o = { ...rec.o, blocker: null, resumeTo: null, concept: { ...rec.o.concept, attempts: 0, locked: null }, registry: [], finalCandidate: null, finalApproval: null, corrections: [] };
+      rec.o = { ...rec.o, blocker: null, resumeTo: null, concept: { ...rec.o.concept, attempts: 0, locked: null }, registry: [], finalCandidate: null, finalApproval: null, corrections: [], pass: 'comp', passCandidate: null, passApprovals: [] };
       rec.hasPreview = false;
       await save(rec);
       track(() => conceptRound(rec, note || null), rec);
@@ -774,7 +853,7 @@ ${rulesBlock(rec.job.studioRules)}`;
   return {
     ready,
     create,
-    approveConcept, rejectConcept, approveFinal, rejectFinal, resume, cancel,
+    approveConcept, rejectConcept, approvePass, rejectPass, approveFinal, rejectFinal, resume, cancel,
     get: (id: string): JobView | undefined => {
       const rec = find(id);
       return rec ? view(rec) : undefined;

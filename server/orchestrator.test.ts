@@ -69,6 +69,14 @@ beforeEach(async () => {
 });
 afterEach(() => fs.rm(tmp, { recursive: true, force: true }));
 
+async function gates(s: ReturnType<typeof setup>, id: string) {
+  for (let i = 0; i < 12 && state(s.orch, id) === 'PASS_REVIEW'; i++) {
+    const c = s.orch.get(id)!.orchestration!.passCandidate!;
+    expect((await s.orch.approvePass(id, c.sha256)).ok).toBe(true);
+    await s.orch.idle();
+  }
+}
+
 async function toConceptReview(s: ReturnType<typeof setup>, job = JOB) {
   await s.orch.ready;
   const created = await s.orch.create(job);
@@ -106,6 +114,7 @@ describe('brief → concept → designer review', () => {
     expect(s.conceptCalls[0].prompt).toContain('- Never add lens flare');
     expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
     await s.orch.idle();
+    await gates(s, id);
     expect((await readJson(path.join(root, 'production', 'job.json'))).studioRules).toBe(RULES);
     expect(s.verifierRuns[0].rules).toBe(RULES);
     expect(reviewRuns[0].rules).toBe(RULES);
@@ -122,6 +131,7 @@ describe('brief → concept → designer review', () => {
     expect(stored.moreReferences).toEqual([{ file: 'reference-more-1.png', ext: 'png', role: 'Character reference' }, { file: 'reference-more-2.png', ext: 'png', role: 'Background reference' }]);
     expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
     await s.orch.idle();
+    await gates(s, id);
     const job = await readJson(path.join(root, 'production', 'job.json'));
     expect(job.clientReferences).toEqual([{ file: 'client-reference-more-1.png', role: 'Character reference' }, { file: 'client-reference-more-2.png', role: 'Background reference' }]);
     expect(existsSync(path.join(root, 'production', 'client-reference-more-2.png'))).toBe(true);
@@ -165,6 +175,7 @@ describe('brief → concept → designer review', () => {
     const id = await toConceptReview(s);
     expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
     await s.orch.idle();
+    await gates(s, id);
     const prod = path.join(tmp, 'jobs', id, 'production');
     expect((await fs.readdir(path.join(prod, 'blueprint'))).sort()).toEqual(['background.svg', 'final.svg', 'fox.svg']);
     const job = await readJson(path.join(prod, 'job.json'));
@@ -269,6 +280,7 @@ describe('production gate', () => {
     const id = await toConceptReview(s, { ...JOB, engine: 'craft' });
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
+    await gates(s, id);
     const run = s.creatorRuns[0];
     expect(run.job.engine).toBe('craft');
     const mcp = await readJson(run.files.mcp);
@@ -289,6 +301,7 @@ describe('production gate', () => {
     const id = await toConceptReview(s, { ...JOB, engine: 'craft' });
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
+    await gates(s, id);
     expect(s.creatorRuns).toHaveLength(0);
     expect(state(s.orch, id)).toBe('HUMAN_INTERVENTION_REQUIRED');
     expect(s.orch.get(id)!.message).toMatch(/PhotoCraft could not be started/);
@@ -299,6 +312,7 @@ describe('production gate', () => {
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
+    await gates(s, id);
     expect(s.creatorRuns).toHaveLength(0);
     expect(state(s.orch, id)).toBe('HUMAN_INTERVENTION_REQUIRED');
     expect(s.orch.get(id)!.orchestration!.blocker).toMatch(/2d-pfp/);
@@ -309,6 +323,7 @@ describe('production gate', () => {
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
+    await gates(s, id);
     expect(state(s.orch, id)).toBe('ASSET_PLANNING');
     expect(s.creatorRuns).toHaveLength(0);
   });
@@ -320,18 +335,27 @@ describe('stages → verification → final review → export', () => {
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
+    await gates(s, id);
     const o = s.orch.get(id)!.orchestration!;
     expect(o.state).toBe('FINAL_REVIEW');
-    expect(o.history.map((h) => h.to).slice(4)).toEqual(['CONCEPT_APPROVED', 'ASSET_PLANNING', 'PRODUCTION', 'STAGE_VERIFYING', 'ASSEMBLY', 'FINAL_QA', 'FINAL_REVIEW']);
+    const pass = ['PRODUCTION', 'STAGE_VERIFYING', 'PASS_REVIEW', 'PASS_APPROVED'];
+    expect(o.history.map((h) => h.to).slice(4)).toEqual(['CONCEPT_APPROVED', 'ASSET_PLANNING', ...pass, ...pass, ...pass, 'ASSEMBLY', 'FINAL_QA', 'FINAL_REVIEW']);
+    expect(o.history.filter((h) => h.to === 'PASS_REVIEW').map((h) => h.reason)).toEqual([
+      expect.stringMatching(/Gate 1: approve the look/), expect.stringMatching(/Gate 2: feedback on colour/), expect.stringMatching(/Gate 3: feedback on line art/),
+    ]);
+    expect(o.history.filter((h) => h.to === 'PASS_APPROVED').every((h) => h.actor === 'designer')).toBe(true);
     for (const a of o.registry) {
+      expect(a.stages.comp.checkpoint?.file).toBe(`checkpoints/${a.id}/comp/1/${a.id}.${a.app === 'Photoshop' ? 'psd' : 'ai'}`);
+      expect(a.stages.color.checkpoint?.file).toMatch(/\/color\/2\//);
       expect(a.stages.sketch.status).toBe('passed');
-      expect(a.stages.sketch.checkpoint?.file).toBe(`checkpoints/${a.id}/sketch/1/${a.id}.${a.app === 'Photoshop' ? 'psd' : 'ai'}`);
+      expect(a.stages.sketch.checkpoint?.file).toBe(`checkpoints/${a.id}/sketch/3/${a.id}.${a.app === 'Photoshop' ? 'psd' : 'ai'}`);
       expect(a.stages.sketch.checkpoint?.sha256).toMatch(/^[0-9a-f]{64}$/);
-      expect(a.stages.sketch.evidence).toEqual([`evidence/${a.id}/sketch/1/capture.png`]);
-      expect(a.stages.color.status).toBe('passed');
+      expect(a.stages.sketch.evidence).toEqual([`evidence/${a.id}/sketch/3/capture.png`]);
+      expect(a.stages.line_art.status).toBe('passed');
     }
-    expect(s.verifierRuns).toHaveLength(1);
-    expect(s.verifierRuns[0].items).toHaveLength(6); // 2 assets × 3 stages
+    expect(s.creatorRuns.map((r) => r.prompt.match(/pass \d of 3/)?.[0])).toEqual(['pass 1 of 3', 'pass 2 of 3', 'pass 3 of 3']);
+    expect(s.verifierRuns.map((r) => r.items.map((i) => i.stage))).toEqual([['comp', 'comp'], ['color', 'color'], ['sketch', 'line_art', 'sketch', 'line_art']]);
+    expect(o.passApprovals.map((a) => a.pass)).toEqual(['comp', 'color', 'lineart']);
     expect(o.finalCandidate?.version).toMatch(/^[0-9a-f]{64}$/);
     expect(s.orch.get(id)!.files).toEqual([]); // nothing downloadable before final approval
   });
@@ -341,6 +365,7 @@ describe('stages → verification → final review → export', () => {
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
+    await gates(s, id);
     const version = s.orch.get(id)!.orchestration!.finalCandidate!.version;
     expect((await s.orch.approveFinal(id, 'deadbeef')).ok).toBe(false);
     const r = await s.orch.approveFinal(id, version);
@@ -361,6 +386,7 @@ describe('stages → verification → final review → export', () => {
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
+    await gates(s, id);
     const version = s.orch.get(id)!.orchestration!.finalCandidate!.version;
     await fs.appendFile(path.join(tmp, 'jobs', id, 'production', 'output', 'artwork.psd'), 'changed later');
     await s.orch.approveFinal(id, version);
@@ -375,7 +401,7 @@ describe('stages → verification → final review → export', () => {
     const s = setup({
       runVerifier: async (run) => {
         const verdicts: Verdict[] = run.items.map((i) => ({ asset: i.asset, stage: i.stage, pass: true, defects: [] }));
-        if (first) {
+        if (first && verdicts.some((x) => x.stage === 'line_art')) {
           first = false;
           const v = verdicts.find((x) => x.asset === 'fox' && x.stage === 'line_art')!;
           v.pass = false;
@@ -387,9 +413,11 @@ describe('stages → verification → final review → export', () => {
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
-    expect(s.creatorRuns).toHaveLength(2);
-    const second = await readJson(path.join(s.creatorRuns[1].paths.production, 'job.json'));
+    await gates(s, id);
+    expect(s.creatorRuns).toHaveLength(4);
+    const second = await readJson(path.join(s.creatorRuns[3].paths.production, 'job.json'));
     expect(second.corrections.join(' ')).toContain('Gap in the ear contour');
+    expect(second.pass).toBe('lineart'); // the same pass is corrected before its gate
     const fox = second.registry.find((a: { id: string }) => a.id === 'fox');
     expect(fox.stages.sketch.status).toBe('passed'); // approved work is protected
     expect(state(s.orch, id)).toBe('FINAL_REVIEW');
@@ -402,6 +430,7 @@ describe('stages → verification → final review → export', () => {
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
+    await gates(s, id);
     expect(s.reviewRuns).toHaveLength(1);
     const r = s.reviewRuns[0];
     expect(r.preview).toBe(path.join(r.paths.production, 'output', 'preview.png'));
@@ -413,7 +442,7 @@ describe('stages → verification → final review → export', () => {
     expect(o.state).toBe('FINAL_REVIEW');
     expect(o.history.at(-1)!.reason).toMatch(/score 100/i);
     const log = (await fs.readFile(path.join(r.paths.logs, 'final_review.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
-    expect(log[0]).toMatchObject({ run: 1, pass: true, score: 100 });
+    expect(log[0]).toMatchObject({ run: 3, pass: true, score: 100 });
   });
 
   it('a final review below the bar is never shown for approval: the responsible stage is corrected, then reviewed again', async () => {
@@ -436,14 +465,16 @@ describe('stages → verification → final review → export', () => {
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
-    expect(s.creatorRuns).toHaveLength(2);
-    const second = await readJson(path.join(s.creatorRuns[1].paths.production, 'job.json'));
+    await gates(s, id);
+    expect(s.creatorRuns).toHaveLength(4);
+    const second = await readJson(path.join(s.creatorRuns[3].paths.production, 'job.json'));
     expect(second.corrections.join(' ')).toContain('three stacked ellipses');
+    expect(second.pass).toBe('done');
     const fox = second.registry.find((a: { id: string }) => a.id === 'fox');
     expect(fox.stages.sketch.status).toBe('passed'); // earlier approved work is protected
     expect(fox.stages.line_art.status).toBe('executing'); // reopened and redone in this run
     expect(fox.stages.line_art.defects.join(' ')).toContain('three stacked ellipses');
-    expect(fox.stages.color.status).toBe('executing'); // invalidated, so redone too
+    expect(fox.stages.color.status).toBe('passed'); // colour comes before line art in the flow, so it stays
     expect(second.registry.find((a: { id: string }) => a.id === 'background').stages.line_art.status).toBe('passed');
     const o = s.orch.get(id)!.orchestration!;
     expect(o.history.map((h) => h.to)).toContain('STAGE_CORRECTING');
@@ -466,7 +497,8 @@ describe('stages → verification → final review → export', () => {
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
-    const second = await readJson(path.join(s.creatorRuns[1].paths.production, 'job.json'));
+    await gates(s, id);
+    const second = await readJson(path.join(s.creatorRuns[3].paths.production, 'job.json'));
     expect(second.corrections.join(' ')).toMatch(/exact_text/);
     expect(state(s.orch, id)).toBe('FINAL_REVIEW');
   });
@@ -476,6 +508,7 @@ describe('stages → verification → final review → export', () => {
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
+    await gates(s, id);
     const o = s.orch.get(id)!.orchestration!;
     expect(o.state).toBe('HUMAN_INTERVENTION_REQUIRED');
     expect(o.blocker).toMatch(/final reviewer did not answer/i);
@@ -493,23 +526,27 @@ describe('stages → verification → final review → export', () => {
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
+    await gates(s, id);
     expect(s.reviewRuns.at(-1)!.references.sort()).toEqual([path.join(refs, 'anime-cel', 'pro-1.png'), path.join(refs, 'pfp', 'pro-2.jpg')].sort());
   });
 
   it('missing evidence blocks and asks a human; resuming runs again', async () => {
     let n = 0;
     const s = setup({
-      runCreator: async (run) => mockCreate(run, n++ === 0 ? { skip: { asset: 'fox', stage: 'color' } } : {}),
+      runCreator: async (run) => mockCreate(run, n++ === 1 ? { skip: { asset: 'fox', stage: 'color' } } : {}),
     });
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
+    await gates(s, id);
     const o = s.orch.get(id)!.orchestration!;
     expect(o.state).toBe('HUMAN_INTERVENTION_REQUIRED');
     expect(o.registry.find((a) => a.id === 'fox')!.stages.color).toMatchObject({ status: 'blocked', reason: expect.stringMatching(/No report/) });
     expect(o.resumeTo).toBe('STAGE_CORRECTING');
     expect((await s.orch.resume(id, 'Please do the colour stage')).ok).toBe(true);
     await s.orch.idle();
+    expect(s.orch.get(id)!.orchestration!.passCandidate?.pass).toBe('color'); // back to Gate 2, not past it
+    await gates(s, id);
     expect(state(s.orch, id)).toBe('FINAL_REVIEW');
   });
 
@@ -518,6 +555,7 @@ describe('stages → verification → final review → export', () => {
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
+    await gates(s, id);
     const o = s.orch.get(id)!.orchestration!;
     expect(o.state).toBe('HUMAN_INTERVENTION_REQUIRED');
     expect(o.blocker).toMatch(/no brush tool/);
@@ -535,6 +573,7 @@ describe('stages → verification → final review → export', () => {
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
+    await gates(s, id);
     const o = s.orch.get(id)!.orchestration!;
     expect(o.state).toBe('HUMAN_INTERVENTION_REQUIRED');
     expect(o.blocker).toMatch(/concept.*production/i);
@@ -546,6 +585,7 @@ describe('stages → verification → final review → export', () => {
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
+    await gates(s, id);
     const root = path.join(tmp, 'jobs', id);
     const cand = s.orch.get(id)!.orchestration!.finalCandidate!;
     expect(cand.files.map((f) => f.name)).toEqual(expect.arrayContaining(['breakdown-1-sketch.png', 'breakdown-2-line-art.png', 'breakdown-3-color.png']));
@@ -559,22 +599,27 @@ describe('stages → verification → final review → export', () => {
 
   it('final QA sends the work back when the client breakdown is missing', async () => {
     let n = 0;
-    const s = setup({ runCreator: async (run) => mockCreate(run, { noBreakdown: n++ === 0 }) });
+    const s = setup({ runCreator: async (run) => mockCreate(run, { noBreakdown: n++ === 2 }) });
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
-    expect(n).toBe(2);
+    await gates(s, id);
+    expect(n).toBe(4);
     expect(s.orch.get(id)!.orchestration!.history.some((h) => /breakdown/i.test(h.reason))).toBe(true);
     expect(state(s.orch, id)).toBe('FINAL_REVIEW');
   });
 
-  it('final QA catches a missing preview and sends it back for correction', async () => {
+  it('a pass without its preview never reaches the gate: it goes back for correction first', async () => {
     let n = 0;
     const s = setup({ runCreator: async (run) => mockCreate(run, { noPreview: n++ === 0 }) });
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
+    expect(state(s.orch, id)).toBe('PASS_REVIEW');
     expect(n).toBe(2);
+    expect(s.orch.get(id)!.orchestration!.history.some((h) => /preview\.png is missing/.test(h.reason) || h.to === 'STAGE_CORRECTING')).toBe(true);
+    await gates(s, id);
+    expect(n).toBe(4);
     expect(state(s.orch, id)).toBe('FINAL_REVIEW');
   });
 
@@ -583,11 +628,90 @@ describe('stages → verification → final review → export', () => {
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
+    await gates(s, id);
     expect((await s.orch.rejectFinal(id, 'Move the title up 40 px')).ok).toBe(true);
     await s.orch.idle();
-    expect(s.creatorRuns).toHaveLength(2);
-    expect((await readJson(path.join(s.creatorRuns[1].paths.production, 'job.json'))).corrections).toContain('Designer: Move the title up 40 px');
+    expect(s.creatorRuns).toHaveLength(4);
+    expect((await readJson(path.join(s.creatorRuns[3].paths.production, 'job.json'))).corrections).toContain('Designer: Move the title up 40 px');
     expect(state(s.orch, id)).toBe('FINAL_REVIEW');
+  });
+});
+
+describe('the designer gates between passes (flow diagram)', () => {
+  it('Gate 1 shows the colour comp; nothing more is drawn until the designer answers', async () => {
+    const s = setup();
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.state).toBe('PASS_REVIEW');
+    expect(o.passCandidate?.pass).toBe('comp');
+    expect(s.creatorRuns).toHaveLength(1);
+    expect(s.orch.get(id)!.status).toBe('review');
+    expect(s.orch.get(id)!.message).toMatch(/Gate 1: approve the look/);
+    expect(s.orch.previewFile(id)).toBe(path.join(tmp, 'jobs', id, 'production', 'output', 'preview.png'));
+    const job = await readJson(path.join(tmp, 'jobs', id, 'production', 'job.json'));
+    expect(job).toMatchObject({ pass: 'comp', passStages: ['comp'] });
+    expect(s.creatorRuns[0].prompt).toMatch(/blank native document/);
+  });
+
+  it('a gate is approved only for the exact preview the designer saw; the approval is saved', async () => {
+    const s = setup();
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect((await s.orch.approvePass(id, 'not-the-hash')).ok).toBe(false);
+    const sha = s.orch.get(id)!.orchestration!.passCandidate!.sha256;
+    await fs.appendFile(path.join(tmp, 'jobs', id, 'production', 'output', 'preview.png'), 'changed');
+    expect((await s.orch.approvePass(id, sha)).ok).toBe(false);
+    expect(s.creatorRuns).toHaveLength(1);
+  });
+
+  it('Gate 2 "changes" redoes the colour pass with the note, on the same file, then asks again', async () => {
+    const s = setup();
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    const sha = s.orch.get(id)!.orchestration!.passCandidate!.sha256;
+    expect((await s.orch.approvePass(id, sha)).ok).toBe(true);
+    await s.orch.idle();
+    expect(existsSync(path.join(tmp, 'jobs', id, 'approvals', 'pass-comp.json'))).toBe(true);
+    expect(s.orch.get(id)!.orchestration!.passCandidate?.pass).toBe('color');
+    expect((await s.orch.rejectPass(id, 'x')).ok).toBe(false);
+    expect((await s.orch.rejectPass(id, 'Warmer light on the fox, less saturated sky')).ok).toBe(true);
+    await s.orch.idle();
+    expect(s.creatorRuns).toHaveLength(3);
+    const redo = await readJson(path.join(s.creatorRuns[2].paths.production, 'job.json'));
+    expect(redo).toMatchObject({ pass: 'color', passStages: ['color'] });
+    expect(redo.corrections).toContain('Designer: Warmer light on the fox, less saturated sky');
+    expect(redo.registry.find((a: { id: string }) => a.id === 'fox').stages.comp.status).toBe('passed'); // Gate 1 stays approved
+    expect(s.creatorRuns[2].prompt).toMatch(/never start a blank document/);
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.state).toBe('PASS_REVIEW');
+    expect(o.passCandidate?.pass).toBe('color');
+    expect(o.history.some((h) => h.to === 'STAGE_CORRECTING' && h.actor === 'designer' && /Gate 2/.test(h.reason))).toBe(true);
+  });
+
+  it('after a restart, an approved gate picks up with the next pass', async () => {
+    const s = setup({ canRun: () => false });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect(state(s.orch, id)).toBe('ASSET_PLANNING');
+    let allow = true;
+    const s2 = setup({ canRun: () => allow });
+    await s2.orch.ready;
+    await s2.orch.idle();
+    expect(state(s2.orch, id)).toBe('PASS_REVIEW');
+    const sha = s2.orch.get(id)!.orchestration!.passCandidate!.sha256;
+    allow = false; // the app stops before the next pass starts
+    expect((await s2.orch.approvePass(id, sha)).ok).toBe(true);
+    await s2.orch.idle();
+    expect(state(s2.orch, id)).toBe('PASS_APPROVED');
+    const s3 = setup();
+    await s3.orch.ready;
+    await s3.orch.idle();
+    expect(s3.orch.get(id)!.orchestration!.passCandidate?.pass).toBe('color');
   });
 });
 
