@@ -211,6 +211,8 @@ export interface Orchestration {
   registry: AssetRecord[];
   /** creator runs so far, and the defects / designer notes the next run must fix */
   productionRuns: number;
+  /** productionRuns when the current pass (or the designer's/human's last restart of it) began: the run budget counts from here */
+  runBase?: number;
   corrections: string[];
   finalCandidate: FinalCandidate | null;
   finalApproval: (Approval & { version: string }) | null;

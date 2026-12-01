@@ -493,6 +493,29 @@ describe('stages → verification → final review → export', () => {
     expect(existsSync(path.join(tmp, 'jobs', id, 'exports', 'artwork.psd'))).toBe(false);
   });
 
+  it('the run budget is per pass: runs spent on earlier passes do not starve the line-art pass', async () => {
+    let first = true;
+    const s = setup({
+      maxRuns: 2,
+      runVerifier: async (run) => {
+        const verdicts: Verdict[] = run.items.map((i) => ({ asset: i.asset, stage: i.stage, pass: true, defects: [] }));
+        if (first && verdicts.some((x) => x.stage === 'line_art')) {
+          first = false;
+          const v = verdicts.find((x) => x.asset === 'fox' && x.stage === 'line_art')!;
+          v.pass = false;
+          v.defects = ['Gap in the ear contour at the top'];
+        }
+        return { ok: true, verdicts };
+      },
+    });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    await gates(s, id); // pass 1 and pass 2 use runs 1 and 2; pass 3 needs runs 3 and 4
+    expect(s.creatorRuns).toHaveLength(4);
+    expect(state(s.orch, id)).toBe('FINAL_REVIEW');
+  });
+
   it('a failed verdict triggers a targeted correction run that receives the defect', async () => {
     let first = true;
     const s = setup({

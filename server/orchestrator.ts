@@ -662,7 +662,9 @@ ${rulesBlock(rec.job.studioRules)}`;
   }
 
   async function correct(rec: Rec, corrections: string[], run: number, reason?: string): Promise<void> {
-    if (run >= maxRuns) return escalate(rec, `Still not passing after ${run} production runs: ${corrections.slice(0, 3).join(' · ')}`, 'STAGE_CORRECTING');
+    // The budget is per pass and per designer/human restart: runs spent on earlier passes never starve this one.
+    const used = run - (rec.o.runBase ?? 0);
+    if (used >= maxRuns) return escalate(rec, `Still not passing after ${used} production run${used === 1 ? '' : 's'} of this pass (run ${run} of the job): ${corrections.slice(0, 3).join(' · ')}`, 'STAGE_CORRECTING');
     move(rec, 'STAGE_CORRECTING', 'server', reason ?? `${corrections.length} finding(s) to correct`);
     rec.o = { ...rec.o, corrections };
     await save(rec);
@@ -808,7 +810,7 @@ ${rulesBlock(rec.job.studioRules)}`;
     if ((await sha256File(path.join(rec.paths.output, 'preview.png')).catch(() => '')) !== c.sha256) {
       return fail(409, 'The preview file changed after it was checked, so it cannot be approved. Send it back for a new pass.');
     }
-    rec.o = r.orchestration;
+    rec.o = { ...r.orchestration, runBase: rec.o.productionRuns };
     await writeJson(path.join(rec.paths.approvals, `pass-${c.pass}.json`), { pass: c.pass, gate: passInfo(c.pass).gate, sha256: c.sha256, by: 'designer', at: now() });
     await save(rec);
     enqueue(rec);
@@ -826,7 +828,7 @@ ${rulesBlock(rec.job.studioRules)}`;
     const defect = `Designer (${passInfo(c.pass).gate}): ${note}`;
     const registry = reopenStages(rec.o.registry, rec.o.registry.flatMap((a) => passStages(c.pass).map((stage) => ({ asset: a.id, stage, defect }))));
     move(rec, 'STAGE_CORRECTING', 'designer', `${passInfo(c.pass).gate} — changes requested: ${note}`);
-    rec.o = { ...rec.o, registry, passCandidate: null, corrections: [`Designer: ${note}`] };
+    rec.o = { ...rec.o, registry, passCandidate: null, corrections: [`Designer: ${note}`], runBase: rec.o.productionRuns };
     rec.hasPreview = false;
     await save(rec);
     enqueue(rec);
@@ -852,7 +854,7 @@ ${rulesBlock(rec.job.studioRules)}`;
     if (note.length < 3) return fail(400, 'Say what should change.');
     if (rec.o.state !== 'FINAL_REVIEW') return fail(409, 'There is no final artwork waiting for review.');
     move(rec, 'STAGE_CORRECTING', 'designer', `Final artwork rejected: ${note}`);
-    rec.o = { ...rec.o, corrections: [`Designer: ${note}`], finalCandidate: null };
+    rec.o = { ...rec.o, corrections: [`Designer: ${note}`], finalCandidate: null, runBase: rec.o.productionRuns };
     rec.hasPreview = false;
     await save(rec);
     enqueue(rec);
@@ -874,7 +876,7 @@ ${rulesBlock(rec.job.studioRules)}`;
       track(() => conceptRound(rec, note || null), rec);
     } else {
       const registry = unblock(rec.o.registry);
-      rec.o = { ...rec.o, blocker: null, resumeTo: null, registry, corrections: [...openDefects(registry, activeStages(rec.o.pass ?? 'comp')), ...(note ? [`Designer: ${note}`] : [])] };
+      rec.o = { ...rec.o, blocker: null, resumeTo: null, registry, runBase: rec.o.productionRuns, corrections: [...openDefects(registry, activeStages(rec.o.pass ?? 'comp')), ...(note ? [`Designer: ${note}`] : [])] };
       await save(rec);
       enqueue(rec);
     }
