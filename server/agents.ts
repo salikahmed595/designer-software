@@ -154,15 +154,15 @@ export function realDeps(o: {
       const prompt = previewPrompt({ direction: req.prompt, size: req.canvas, parts: req.parts, references: req.references });
       await fs.writeFile(path.join(req.workDir, 'prompt.txt'), prompt);
       const result = await runOnLogin(async () => {
-        await runProcess(claudeBin, [...VERIFIER_ARGS, ...(await argsFor('preview'))], req.workDir, prompt, PREVIEW_TIMEOUT_MS, logFile, runEnv(env));
+        await runProcess(claudeBin, [...VERIFIER_ARGS, ...(await argsFor('preview'))], req.workDir, prompt, PREVIEW_TIMEOUT_MS, logFile, runEnv(env), req.signal);
         await record('preview', logFile, req.jobId, req.attempt);
         const output = await fs.readFile(logFile, 'utf8').catch(() => '');
         const reply = readPreviewReply(output, req.parts, req.canvas);
-        return { problem: reply.ok ? null : accountProblem(output.slice(-4000)), value: reply };
+        return { problem: reply.ok || req.signal?.aborted ? null : accountProblem(output.slice(-4000)), value: reply };
       });
       const reply = result.value;
       if (!reply.ok) {
-        const limit = detectLimit(await fs.readFile(logFile, 'utf8').catch(() => ''), Date.now());
+        const limit = req.signal?.aborted ? null : detectLimit(await fs.readFile(logFile, 'utf8').catch(() => ''), Date.now());
         return limit ? { ...reply, limit } : reply;
       }
       const finalSvg = mergePreview(reply.assets, req.canvas);

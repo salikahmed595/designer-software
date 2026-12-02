@@ -1135,3 +1135,91 @@ describe('request change: on a job in progress or already delivered (plan slice 
     expect(await s.orch.requestChange(id, { note: 'Bigger eyes please', stage: null, save: false })).toMatchObject({ ok: false, status: 409 });
   });
 });
+
+// Bug audit of c5a87c3: findings 3, 4, 5, 6 and 9.
+describe('bug audit: cancel, stale preview, approval race, unreadable jobs', () => {
+  it('3: Stop during a concept/thumbnail run aborts that run (the generator gets a signal)', async () => {
+    let seen: AbortSignal | undefined;
+    let release!: () => void;
+    const s = setup({
+      generateConcept: (r) => new Promise((resolve) => {
+        seen = r.signal;
+        release = () => resolve(mockConcept(r));
+        r.signal?.addEventListener('abort', () => resolve({ ok: false, error: 'stopped' }));
+      }),
+    });
+    await s.orch.ready;
+    const { id } = await s.orch.create(JOB);
+    for (let i = 0; i < 50 && !seen; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(seen).toBeInstanceOf(AbortSignal);
+    await s.orch.cancel(id);
+    expect(seen!.aborted).toBe(true);
+    release();
+    await s.orch.idle();
+    expect(state(s.orch, id)).toBe('CANCELLED');
+  });
+
+  it('4: Stop while a run is being set up never starts the drawing agent or the verifier', async () => {
+    let cancelNow: (() => Promise<unknown>) | null = null;
+    const s = setup({ lessons: async () => { await cancelNow?.(); return ''; } });
+    const id = await toConceptReview(s);
+    cancelNow = () => s.orch.cancel(id);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect(state(s.orch, id)).toBe('CANCELLED');
+    expect(s.creatorRuns).toHaveLength(0);
+  });
+
+  it('4: Stop after the drawing run but before the verifier never starts the verifier', async () => {
+    let id = '';
+    const s = setup();
+    s.deps.runCreator = async (run) => { s.creatorRuns.push(run); const r = await mockCreate(run); return r; };
+    const orig = s.deps.runCreator;
+    id = await toConceptReview(s);
+    s.deps.runCreator = async (run) => { const r = await orig(run); void s.orch.cancel(id); return r; };
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect(state(s.orch, id)).toBe('CANCELLED');
+    expect(s.verifierRuns).toHaveLength(0);
+  });
+
+  it('5: a preview.png left from an earlier run cannot pass the next gate', async () => {
+    let runs = 0;
+    const s = setup({ runCreator: async (run) => { runs++; return mockCreate(run, runs >= 2 ? { noPreview: true } : {}); } });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect(state(s.orch, id)).toBe('PASS_REVIEW'); // Gate 1 with run 1's preview
+    const c = s.orch.get(id)!.orchestration!.passCandidate!;
+    expect((await s.orch.approvePass(id, c.sha256)).ok).toBe(true);
+    await s.orch.idle();
+    // run 2 exported no preview: the old one must not be shown at Gate 2
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.passCandidate?.pass === 'color' && o.state === 'PASS_REVIEW').toBe(false);
+    expect(o.history.some((h) => /preview\.png is missing/.test(h.reason))).toBe(true);
+  });
+
+  it('6: a Cancel that lands while the approval is checking the file wins', async () => {
+    const s = setup();
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    const c = s.orch.get(id)!.orchestration!.passCandidate!;
+    const approving = s.orch.approvePass(id, c.sha256);
+    await s.orch.cancel(id);
+    const r = await approving;
+    expect(r.ok).toBe(false);
+    await s.orch.idle();
+    expect(state(s.orch, id)).toBe('CANCELLED');
+  });
+
+  it('9: a job whose status.json is corrupt is reported, not silently dropped', async () => {
+    const s = setup();
+    const id = await toConceptReview(s);
+    await fs.writeFile(path.join(tmp, 'jobs', id, 'status.json'), '{ not json');
+    const again = setup();
+    await again.orch.ready;
+    expect(again.orch.get(id)).toBeUndefined();
+    expect(again.orch.unreadable()).toEqual([{ id, error: expect.stringMatching(/could not be read/) }]);
+  });
+});

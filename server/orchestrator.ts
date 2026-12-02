@@ -97,6 +97,8 @@ export interface ConceptRequest {
   references: Array<{ file: string; role: string }>;
   /** a folder of its own for the run's prompt and log (under the job's control folder; never production) */
   workDir: string;
+  /** aborted when the designer presses Stop */
+  signal?: AbortSignal;
 }
 /** A concept: the merged PNG, and for a vector preview every asset as its own SVG + PNG. */
 export type ConceptResult =
@@ -335,6 +337,8 @@ export function createOrchestrator(deps: OrchestratorDeps) {
           const notes = [...(hint ? [hint] : []), ...(feedback ? [feedback] : []), ...(attempt > 1 && last && !last.qa.passed ? [`The previous attempt failed these checks; fix them: ${last.qa.problems.join(' ')}`] : [])];
           const size = conceptSize(rec.job.ratio);
           const [cw, ch] = size.split('x').map(Number);
+          if (cancelled(rec)) return;
+          rec.abort = new AbortController();
           const img = await deps.generateConcept({
             prompt: `${conceptPrompt(rec.o.styleContract!, rec.job, notes)}\n\n${rulesBlock(rec.job.studioRules)}`, size, attempt, jobId: rec.id,
             canvas: { width: cw, height: ch },
@@ -344,7 +348,8 @@ export function createOrchestrator(deps: OrchestratorDeps) {
               ...(rec.job.moreReferences ?? []).map((r) => ({ file: path.join(rec.paths.brief, r.file), role: r.role })),
             ],
             workDir: path.join(rec.paths.control, `concept-v${rec.o.concept.versions.length + 1}-attempt-${attempt}`),
-          });
+            signal: rec.abort.signal,
+          }).finally(() => { rec.abort = null; });
           if (cancelled(rec)) return;
           if (!img.ok && img.limit) return pauseForLimit(rec, img.limit, 'CONCEPT_GENERATING');
           if (!img.ok) return escalate(rec, img.error, 'CONCEPT_GENERATING');
@@ -481,13 +486,11 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const p = rec.paths;
     // Only this run's stage reports count: earlier ones are kept aside for the audit.
     if (existsSync(path.join(p.production, 'stages'))) await fs.rename(path.join(p.production, 'stages'), path.join(p.control, `stages-run-${run - 1}`)).catch(() => undefined);
-    // The client breakdown must come from this run's line art, never from an earlier pass: older copies are set aside.
-    if (pass === 'lineart' || pass === 'done') {
-      for (const f of BREAKDOWN_FILES) {
-        if (existsSync(path.join(p.output, f))) {
-          await fs.mkdir(path.join(p.control, `stale-before-run-${run}`), { recursive: true });
-          await fs.rename(path.join(p.output, f), path.join(p.control, `stale-before-run-${run}`, f));
-        }
+    // The preview and the client breakdown must come from this run, never from an earlier one: older copies are set aside.
+    for (const f of ['preview.png', ...(pass === 'lineart' || pass === 'done' ? BREAKDOWN_FILES : [])]) {
+      if (existsSync(path.join(p.output, f))) {
+        await fs.mkdir(path.join(p.control, `stale-before-run-${run}`), { recursive: true });
+        await fs.rename(path.join(p.output, f), path.join(p.control, `stale-before-run-${run}`, f));
       }
     }
     move(rec, 'PRODUCTION', 'server', `Production run ${run}: ${pass === 'done' ? 'corrections' : passInfo(pass).label}`);
@@ -549,6 +552,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
 ${rulesBlock(rec.job.studioRules)}`;
     await fs.writeFile(path.join(p.control, `prompt-run-${run}.txt`), prompt);
     await save(rec);
+    if (cancelled(rec)) return;
 
     rec.abort = new AbortController();
     const result = await deps.runCreator({ jobId: rec.id, job: rec.job, paths: p, prompt, files, run, logFile: path.join(p.control, `agent-run-${run}.log`), signal: rec.abort.signal });
@@ -566,6 +570,7 @@ ${rulesBlock(rec.job.studioRules)}`;
       asset: a.id, name: a.name, app: appFor(engine.id, a.app), stage: s, claimed: a.stages[s].checkpoint ? 'passed' as const : 'not_applicable' as const,
       reason: a.stages[s].reason, evidence: a.stages[s].evidence, checkpoint: a.stages[s].checkpoint?.file ?? null, defectsBefore: a.stages[s].defects,
     })));
+    if (cancelled(rec)) return;
     rec.abort = new AbortController();
     const verdict = items.length > 0
       ? await deps.runVerifier({ jobId: rec.id, paths: p, items, contract: rec.o.styleContract, brief: briefForAI(rec.job), run, signal: rec.abort.signal, concept: path.join(p.root, lockedVersion.file), rules: rec.job.studioRules ?? null })
@@ -756,15 +761,25 @@ ${rulesBlock(rec.job.studioRules)}`;
 
   /* ---------- loading after a restart ---------- */
 
+  const unreadable: Array<{ id: string; error: string }> = [];
   const ready = (async () => {
     await fs.mkdir(jobsDir, { recursive: true });
     for (const id of await fs.readdir(jobsDir).catch(() => [] as string[])) {
       if (!JOB_ID.test(id)) continue;
       const paths = jobPaths(path.join(jobsDir, id));
+      let saved: JobView;
+      let job: StoredJobData;
       try {
-        const saved = JSON.parse(await fs.readFile(path.join(paths.root, 'status.json'), 'utf8')) as JobView;
+        const raw = await fs.readFile(path.join(paths.root, 'status.json'), 'utf8').catch(() => null);
+        if (raw === null) continue; // not an orchestrated job (older jobs are handled by the bridge)
+        saved = JSON.parse(raw) as JobView;
         if (!saved.orchestration) continue;
-        const job = JSON.parse(await fs.readFile(path.join(paths.brief, 'job.json'), 'utf8')) as StoredJobData;
+        job = JSON.parse(await fs.readFile(path.join(paths.brief, 'job.json'), 'utf8')) as StoredJobData;
+      } catch (e) {
+        unreadable.push({ id, error: `Job ${id} could not be read (${e instanceof Error ? e.message : String(e)}). Its folder is kept in production/jobs/${id}.` });
+        continue;
+      }
+      try {
         const rec: Rec = {
           id, paths, job, o: { ...saved.orchestration, pass: saved.orchestration.pass ?? 'comp', passCandidate: saved.orchestration.passCandidate ?? null, passApprovals: saved.orchestration.passApprovals ?? [] }, createdAt: saved.createdAt, briefExcerpt: saved.briefExcerpt, runner: saved.runner, account: saved.account ?? null,
           layers: saved.layers ?? null, hasPreview: saved.hasPreview, files: saved.files ?? [], logged: saved.orchestration.history.length, abort: null,
@@ -776,8 +791,11 @@ ${rulesBlock(rec.job.studioRules)}`;
         else if (s === 'BRIEF_PENDING' || s === 'ART_DIRECTION_READY') track(() => conceptRound(rec, null), rec);
         else if (s === 'ASSET_PLANNING' || s === 'STAGE_CORRECTING' || s === 'PASS_APPROVED') enqueue(rec);
         else if (s === 'EXPORTING') track(() => exportApproved(rec), rec);
-      } catch {
-        /* not an orchestrated job (older jobs are handled by the bridge) */
+      } catch (e) {
+        // the job is loaded; only its restart step failed: say so on the job instead of hiding it
+        const rec = recs.get(id);
+        if (rec) await escalate(rec, `Lumora could not restart this job: ${e instanceof Error ? e.message : String(e)}`, 'STAGE_CORRECTING').catch(() => undefined);
+        else unreadable.push({ id, error: `Job ${id} could not be loaded: ${e instanceof Error ? e.message : String(e)}` });
       }
     }
   })();
@@ -858,11 +876,14 @@ ${rulesBlock(rec.job.studioRules)}`;
     const rec = find(id);
     if (!rec) return fail(404, 'That job is not there.');
     const c = rec.o.passCandidate;
-    const r = approvePassRule(rec.o, typeof sha256 === 'string' ? sha256 : '', 'designer', now());
-    if (!r.ok || !c) return fail(409, r.ok ? 'There is no pass waiting for your approval.' : r.error);
+    const first = approvePassRule(rec.o, typeof sha256 === 'string' ? sha256 : '', 'designer', now());
+    if (!first.ok || !c) return fail(409, first.ok ? 'There is no pass waiting for your approval.' : first.error);
     if ((await sha256File(path.join(rec.paths.output, 'preview.png')).catch(() => '')) !== c.sha256) {
       return fail(409, 'The preview file changed after it was checked, so it cannot be approved. Send it back for a new pass.');
     }
+    // the job may have been stopped or changed while the file was being checked: decide again on what is true now
+    const r = rec.o.passCandidate === c ? approvePassRule(rec.o, c.sha256, 'designer', now()) : { ok: false as const, error: 'The job changed while this was being approved. Look again.' };
+    if (!r.ok) return fail(409, r.error);
     rec.o = { ...r.orchestration, runBase: rec.o.productionRuns };
     await writeJson(path.join(rec.paths.approvals, `pass-${c.pass}.json`), { pass: c.pass, gate: passInfo(c.pass).gate, sha256: c.sha256, by: 'designer', at: now() });
     await save(rec);
@@ -1021,6 +1042,8 @@ ${rulesBlock(rec.job.studioRules)}`;
       return rec ? view(rec) : undefined;
     },
     list: (): JobView[] => [...recs.values()].map(view),
+    /** jobs found on disk whose files could not be read (shown to the designer, never silently dropped) */
+    unreadable: () => [...unreadable],
     has: (id: string) => recs.has(id),
     /** Start waiting production work (call when the drawing agent becomes available). */
     kick: () => pump(),

@@ -282,3 +282,28 @@ Now:
   - "dedicated skills" expects two skills per job;
   - "master orchestration gates" sees two "Refresh" buttons.
   They were left for a separate fix.
+
+### Bug audit of c5a87c3: 14 findings — 2026-12-02
+Each fix has a regression test that was run and seen failing first, except where noted.
+- **1 timeout leaves `claude` running.** Fixed in `server/kill.ts`: `taskkill /T /F` on Windows. Used by `runProcess` (`process.ts`), `execProgram` (`adobe.ts`) and the `claude --version` check, which goes through `runProcess`. A killed run resolves `null`, 2 s after 'exit' if 'close' never comes, and the log says "stopped after N s (timed out)". Tests: `process.test.ts` and `adobe.test.ts`. RED was a 30 s and a 75 s hang.
+- **2 no stdin error handler.** Fixed. A program that exits without reading 3 MB of stdin no longer crashes the server (RED: 4 unhandled EOF errors).
+- **3 Stop did not stop concept/thumbnail runs.** Fixed. `ConceptRequest.signal`; each concept round keeps `rec.abort`; `agents.ts` passes the signal to `runProcess`, and an aborted run is not read as an account problem or a usage limit.
+- **4 cancel during setup still started the creator.** Fixed: `cancelled()` is checked again right before `runCreator` and before `runVerifier`. The creator test failed first. The verifier test passed before the fix (the check after `runCreator` already caught a cancel during the run, and the gap after it has no injection point), so it is a guard, not a reproduction.
+- **5 a stale preview.png could pass the next gate.** Fixed: at the start of every run, `output/preview.png` is moved to `control/stale-before-run-N`, like the breakdown files.
+- **6 approvePass could overwrite a Cancel.** Reproduced, then fixed: the rule is decided again after the file hash, on the current state.
+- **7 file streams had no error handler.** Reproduced: a vanished file stopped the whole bridge (exit 1). Fixed with `streamFile` in `server/jobs-http.ts`, which answers 404.
+- **8 "Working…" forever when the bridge dies.** Fixed: after 3 failed refreshes in a row the Jobs screen says "Lumora is not answering, so the jobs below may be out of date", and the message clears on the next good refresh.
+- **9 a corrupt status.json made a job vanish.** Fixed: it is listed as "Job <id> could not be read (…)" (`orch.unreadable()`, the `unreadable` field of GET jobs, shown on the Jobs screen). A failing restart step escalates the job instead of hiding it, and the legacy `save()` writes atomically (`writeJsonAtomic`).
+- **10 the launcher accepted any HTTP 200 on 5173.** Fixed in `launcher/LumoraLib.ps1`: `Test-LumoraUp` needs `/api/production/health` to answer `online: true`.
+- **11 launcher pid file.** Fixed: `Stop-LumoraServer` removes a corrupt pid file without an error. It stops only a `cmd.exe` whose command line runs this studio's `vite\bin\vite.js`; a reused PID is left alone. Tested with a real stranger `cmd.exe`.
+- **12 structure check on a .cmd shim.** Not reproducible on this PC: the registered `illustrator` connector is `cli-anything-illustrator.exe`. Hardened anyway: with a `.cmd`, `execFile` threw EINVAL synchronously and the promise rejected. It now returns "…is a .cmd/.bat script… point it at the .exe".
+- **13 GET jobs capped at 30.** Fixed: `listJobs` returns the 30 newest plus every older job at review or failed.
+- **14 a shellArg throw resolved null with no reason.** Fixed: the log says "Lumora could not start the run: …unsafe argument…".
+
+**VERIFIED** (2026-12-02, this PC):
+- vitest: 587 passed, 1 skipped (42 files). `tsc -b` and `vite build` clean.
+- e2e (mock runner): 20 passed, 4 failed. The 4 are the two tests that already failed before this audit, on desktop and mobile: "dedicated skills" expects two skills, and "master orchestration gates" sees two "Refresh" buttons.
+
+**NOT VERIFIED:**
+- No real Claude or Adobe run was made for these fixes: they are covered by tests and real child processes only.
+- Double-clicking the desktop shortcut after the launcher change was not tried (the `-CheckOnly` path ran in the tests).

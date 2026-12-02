@@ -60,6 +60,10 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 export interface Bridge {
   health: BridgeHealth | null;
   jobs: JobView[];
+  /** true after OFFLINE_AFTER refreshes in a row failed: the list on screen may be out of date */
+  offline: boolean;
+  /** jobs found on disk whose files could not be read */
+  unreadable: Array<{ id: string; error: string }>;
   activeJobs: number;
   refresh: () => Promise<void>;
   send: (job: unknown) => Promise<void>;
@@ -74,15 +78,24 @@ export interface Bridge {
 }
 
 /** Talks to the local production bridge: health once, jobs on a slow poll while any job is active. */
+/** failed job refreshes in a row before the screen says the bridge is not answering */
+export const OFFLINE_AFTER = 3;
+
 export function useProductionBridge(): Bridge {
   const [health, setHealth] = useState<BridgeHealth | null>(null);
   const [jobs, setJobs] = useState<JobView[]>([]);
+  const [failures, setFailures] = useState(0);
+  const [unreadable, setUnreadable] = useState<Array<{ id: string; error: string }>>([]);
 
   const refresh = useCallback(async () => {
     try {
-      setJobs((await api<{ jobs: JobView[] }>('jobs')).jobs);
+      const r = await api<{ jobs: JobView[]; unreadable?: Array<{ id: string; error: string }> }>('jobs');
+      setJobs(r.jobs);
+      setUnreadable(Array.isArray(r.unreadable) ? r.unreadable : []);
+      setFailures(0);
     } catch {
-      /* keep the last known list; health shows whether production is reachable */
+      // keep the last known list, but count the failures: after a few the screen says it may be out of date
+      setFailures((n) => n + 1);
     }
     // the usage-limit pause can start or end at any time: keep it current with the jobs
     api<BridgeHealth>('health').then(setHealth, () => undefined);
@@ -131,7 +144,7 @@ export function useProductionBridge(): Bridge {
     await refresh();
   }, [refresh]);
 
-  return { health, jobs, activeJobs, refresh, send, plan, handIn, act, resumeLimit };
+  return { health, jobs, offline: failures >= OFFLINE_AFTER, unreadable, activeJobs, refresh, send, plan, handIn, act, resumeLimit };
 }
 
 /** Shown only when something needs attention; a healthy connection gets a quiet one-line confirmation. */
@@ -593,6 +606,16 @@ export function JobsPage({ dispatch, bridge }: PageProps & { bridge: Bridge }) {
         </div>
       </div>
       <BridgeNote health={health} />
+      {bridge.offline && (
+        <p role="alert" className="glass field-error">
+          Lumora is not answering, so the jobs below may be out of date. Check that the Lumora window is still open, or start it again from the desktop shortcut.
+        </p>
+      )}
+      {bridge.unreadable.length > 0 && (
+        <ul aria-label="Jobs that could not be read" className="glass field-error">
+          {bridge.unreadable.map((u) => <li key={u.id}>{u.error}</li>)}
+        </ul>
+      )}
       {health?.pause && <LimitNote pause={health.pause} onResume={bridge.resumeLimit} />}
       {jobs.length === 0 ? (
         <div className="glass empty-box">

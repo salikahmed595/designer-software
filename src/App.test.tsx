@@ -11,7 +11,7 @@ import { newOrchestration } from './state/orchestration';
 import { DEFAULT_BRIEF_PRESETS } from './state/brief-refine';
 
 type Runner = 'claude' | 'off';
-interface StubOptions { engines?: Record<'adobe' | 'craft', { ok: boolean; detail: string }>; jobs?: unknown[]; installed?: string[]; rejectPost?: string; fileError?: string; rejectHandIn?: string; rejectPlan?: string; plan?: DesignPlan; pause?: unknown; usage?: unknown; alwaysRefine?: boolean; rejectAnalyse?: string }
+interface StubOptions { engines?: Record<'adobe' | 'craft', { ok: boolean; detail: string }>; jobs?: unknown[]; installed?: string[]; rejectPost?: string; fileError?: string; rejectHandIn?: string; rejectPlan?: string; plan?: DesignPlan; pause?: unknown; usage?: unknown; alwaysRefine?: boolean; rejectAnalyse?: string; jobsDown?: () => boolean; unreadable?: unknown[] }
 
 const PLAN: DesignPlan = {
   understood: 'A gamer portrait of a wolf wearing a neon headset.',
@@ -174,7 +174,8 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
       jobs.unshift({ id: 'abc123abc123', createdAt: 1, status: 'queued', styleName: 'Cinematic PFP', skills: [{ name: '2d-pfp', role: 'style' }], ratio: body.ratio, templateTitle: 'Gaming Avatar', briefExcerpt: body.brief, runner, message: null, hasPreview: false, files: [], layers: null });
       return json({ job: jobs[0] }, 201);
     }
-    return json({ jobs: structuredClone(jobs) }); // a real fetch returns new objects every time
+    if (opts.jobsDown?.()) throw new TypeError('Failed to fetch');
+    return json({ jobs: structuredClone(jobs), unreadable: opts.unreadable ?? [] }); // a real fetch returns new objects every time
   }));
   return { posted, skillCalls, handIns, planCalls, refineCalls, presetPosts, resumes, modelPosts, feedbackPosts, improveCalls, changeCalls, currentMap: () => map };
 }
@@ -1133,5 +1134,33 @@ describe('request change on a job in progress or delivered', () => {
     await user.click(within(job).getByRole('button', { name: /send change request/i }));
     expect(await within(job).findByRole('alert')).toHaveTextContent(/say what should change/i);
     expect(within(job).getByRole('button', { name: /send change request/i })).toBeInTheDocument();
+  });
+});
+
+// Bug audit of c5a87c3, findings 8 and 9: the Jobs screen says when the bridge stops answering and when a job cannot be read.
+describe('jobs screen: bridge down, unreadable jobs', () => {
+  const RUNNING = { id: 'abc123abc123', createdAt: 1, status: 'running', styleName: 'Cinematic PFP', skills: [{ name: '2d-pfp', role: 'style' }], ratio: 'Square', templateTitle: 'Gaming Avatar', briefExcerpt: 'wolf', runner: 'claude', message: null, hasPreview: false, files: [], layers: null };
+
+  it('after three failed refreshes it shows that Lumora is not answering, and clears when it answers again', async () => {
+    let down = false;
+    const { user } = setup('claude', { jobs: [RUNNING], jobsDown: () => down });
+    await user.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'Jobs' }));
+    await screen.findByRole('heading', { level: 1, name: 'Jobs' });
+    down = true;
+    const refresh = screen.getAllByRole('button', { name: 'Refresh' })[0];
+    await user.click(refresh);
+    await user.click(refresh);
+    expect(screen.queryByText(/not answering/i)).not.toBeInTheDocument();
+    await user.click(refresh);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/lumora is not answering.*may be out of date/i);
+    down = false;
+    await user.click(refresh);
+    await waitFor(() => expect(screen.queryByText(/not answering/i)).not.toBeInTheDocument());
+  });
+
+  it('a job whose files could not be read is listed with the reason instead of vanishing', async () => {
+    const { user } = setup('claude', { unreadable: [{ id: 'ffff0000aaaa', error: 'Job ffff0000aaaa could not be read (Unexpected token).' }] });
+    await user.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'Jobs' }));
+    expect(await screen.findByText(/job ffff0000aaaa could not be read/i)).toBeInTheDocument();
   });
 });

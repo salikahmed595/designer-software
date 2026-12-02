@@ -38,7 +38,8 @@
  * Illustrator 2022 are installed and connected (see ./adobe.ts — no other Adobe version is used), otherwise "off".
  */
 import { randomBytes } from 'node:crypto';
-import { createReadStream, promises as fs } from 'node:fs';
+import { promises as fs } from 'node:fs';
+import { listJobs, streamFile, writeJsonAtomic } from './jobs-http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -295,7 +296,7 @@ export function productionBridge(): Plugin {
 
   const save = async (job: StoredJob) => {
     const { dir, ...view } = job;
-    await fs.writeFile(path.join(dir, 'status.json'), JSON.stringify(view, null, 2));
+    await writeJsonAtomic(path.join(dir, 'status.json'), view);
   };
   const update = async (id: string, patch: Partial<StoredJob>) => {
     const job = jobs.get(id);
@@ -502,8 +503,8 @@ export function productionBridge(): Plugin {
       return send(res, 200, await skillsState());
     }
     if (req.method === 'GET' && route === 'jobs') {
-      const list: JobView[] = [...[...jobs.values()].map(({ dir: _dir, ...view }) => view), ...orch.list()].sort((a, b) => b.createdAt - a.createdAt).slice(0, 30);
-      return send(res, 200, { jobs: list });
+      const list: JobView[] = listJobs([...[...jobs.values()].map(({ dir: _dir, ...view }) => view), ...orch.list()]);
+      return send(res, 200, { jobs: list, unreadable: orch.unreadable() });
     }
 
     const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|pass\/approve|pass\/reject|final\/approve|final\/reject|resume|cancel|change)$/.exec(route);
@@ -705,11 +706,7 @@ export function productionBridge(): Plugin {
   }
 
   function sendPng(res: ServerResponse, file: string): void {
-    res.statusCode = 200;
-    res.setHeader('Content-Type', 'image/png');
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    createReadStream(file).pipe(res);
+    streamFile(res, file, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   }
 
   async function handleFiles(req: IncomingMessage, res: ServerResponse, route: string): Promise<void> {
@@ -749,13 +746,12 @@ export function productionBridge(): Plugin {
       const file = !job || !name ? null : orch.has(download[1]) ? orch.exportFile(download[1], name) : path.join((job as StoredJob).dir, 'output', name);
       if (!file || !name || !(await exists(file))) return send(res, 404, { error: 'That file is not there.' });
       const base = (job?.templateTitle ?? 'artwork').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'artwork';
-      res.statusCode = 200;
-      res.setHeader('Content-Type', name.endsWith('.psd') ? 'image/vnd.adobe.photoshop' : name.endsWith('.md') ? 'text/markdown; charset=utf-8' : name.endsWith('.png') ? 'image/png' : 'application/postscript');
-      res.setHeader('Content-Disposition', `attachment; filename="${base}-${download[1]}${path.extname(name)}"`);
-      res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      createReadStream(file).pipe(res);
-      return;
+      return streamFile(res, file, {
+        'Content-Type': name.endsWith('.psd') ? 'image/vnd.adobe.photoshop' : name.endsWith('.md') ? 'text/markdown; charset=utf-8' : name.endsWith('.png') ? 'image/png' : 'application/postscript',
+        'Content-Disposition': `attachment; filename="${base}-${download[1]}${path.extname(name)}"`,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
     }
     return send(res, 404, { error: 'Not found.' });
   }

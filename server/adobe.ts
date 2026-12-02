@@ -10,6 +10,7 @@
  * and turns the result into one plain status line ("install Photoshop 2023 …" when it is missing).
  */
 import { spawn } from 'node:child_process';
+import { CLOSE_GRACE_MS, killTree } from './kill';
 
 export type AdobeApp = 'photoshop' | 'illustrator';
 export const ADOBE_APPS: readonly AdobeApp[] = ['photoshop', 'illustrator'];
@@ -67,7 +68,8 @@ export const mcpAddArgs = (app: AdobeApp, exe: string, roots: string[]): string[
 ];
 
 /** Run a program and collect stdout. A bare name (e.g. `claude`, a .cmd shim) goes through the shell with quoted args. */
-export const execProgram: Exec = (bin, args) => new Promise((resolve) => {
+/** Runs a short check program. Always resolves: a timeout stops the whole tree (on Windows the shell's child too). */
+export const execProgram = (bin: string, args: string[], timeoutMs = 60_000): Promise<{ code: number | null; stdout: string }> => new Promise((resolve) => {
   const viaShell = process.platform === 'win32' && !/\.exe$/i.test(bin);
   let command = bin;
   let argv = args;
@@ -82,13 +84,28 @@ export const execProgram: Exec = (bin, args) => new Promise((resolve) => {
   }
   const child = spawn(command, argv, { shell: viaShell, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const chunks: Buffer[] = [];
-  const timer = setTimeout(() => child.kill(), 60_000);
-  child.stdout.on('data', (d: Buffer) => chunks.push(d));
+  let finished = false;
+  let killed = false;
+  let grace: NodeJS.Timeout | undefined;
   const done = (code: number | null) => {
+    if (finished) return;
+    finished = true;
     clearTimeout(timer);
-    resolve({ code, stdout: Buffer.concat(chunks).toString('utf8') });
+    clearTimeout(grace);
+    resolve({ code: killed ? null : code, stdout: Buffer.concat(chunks).toString('utf8') });
   };
+  const graceThen = (code: number | null) => {
+    clearTimeout(grace);
+    grace = setTimeout(() => done(code), CLOSE_GRACE_MS);
+  };
+  const timer = setTimeout(() => {
+    killed = true;
+    killTree(child);
+    graceThen(null);
+  }, timeoutMs);
+  child.stdout.on('data', (d: Buffer) => chunks.push(d));
   child.on('error', () => done(null));
+  child.on('exit', (code) => graceThen(code));
   child.on('close', done);
 });
 

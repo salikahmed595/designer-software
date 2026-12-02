@@ -50,11 +50,19 @@ function parseReply(stdout: string): StructureResult {
 export function structureChecker(cli: { command: string; args?: string[] }, timeoutMs = 180_000) {
   return (r: { file: string; jobId: string }): Promise<StructureResult> =>
     new Promise((resolve) => {
-      execFile(cli.command, [...(cli.args ?? []), '--json', 'doc', 'structure', '--path', r.file], { timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
-        const parsed = parseReply(String(stdout ?? ''));
-        if (parsed.ok) return resolve(parsed);
-        if (err && !/refused/.test(parsed.error)) return resolve({ ok: false, error: `The Illustrator connector could not run the check: ${err.message.slice(0, 300)}` });
-        resolve(parsed);
-      });
+      // Windows cannot start a .cmd/.bat script without a shell, and file paths must never go through one.
+      if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(cli.command)) {
+        return resolve({ ok: false, error: `The Illustrator connector command (${cli.command.slice(-120)}) is a .cmd/.bat script, which cannot be started without a shell. Point LUMORA_ILLUSTRATOR_CLI (or the "illustrator" connector) at the connector's .exe.` });
+      }
+      try {
+        execFile(cli.command, [...(cli.args ?? []), '--json', 'doc', 'structure', '--path', r.file], { timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+          const parsed = parseReply(String(stdout ?? ''));
+          if (parsed.ok) return resolve(parsed);
+          if (err && !/refused/.test(parsed.error)) return resolve({ ok: false, error: `The Illustrator connector could not run the check: ${err.message.slice(0, 300)}` });
+          resolve(parsed);
+        });
+      } catch (e) {
+        resolve({ ok: false, error: `The Illustrator connector could not be started: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}` });
+      }
     });
 }

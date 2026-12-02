@@ -103,3 +103,14 @@ describe('ensureAdobe', () => {
     expect(out.detail).toMatch(/Install Adobe Photoshop 2023/);
   });
 });
+
+describe('execProgram (bug audit c5a87c3, finding 1)', () => {
+  it('a check that hangs is stopped at its timeout, with its whole tree, and resolves', async () => {
+    const { execProgram } = await import('./adobe');
+    // a .cmd-style call goes through the shell on Windows, like the real `claude` shim
+    const started = Date.now();
+    const r = await execProgram('node', ['-e', 'setTimeout(()=>{},60000)'], 800);
+    expect(r.code).toBe(null);
+    expect(Date.now() - started).toBeLessThan(10_000);
+  }, 20_000);
+});

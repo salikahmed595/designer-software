@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { illustratorCliFor, structureChecker } from './structure';
 
 /** The structure check runs the Illustrator connector's CLI: `--json doc structure --path <artwork.ai>`. */
@@ -50,4 +53,19 @@ describe.runIf(process.env.LUMORA_ILLUSTRATOR_CLI && process.env.STRUCTURE_FILE)
     expect(r).toMatchObject({ ok: true, report: { compoundPaths: 1, groups: expect.arrayContaining(['Character']) } });
     expect(r.ok && r.report.clipping).toBeGreaterThanOrEqual(1);
   }, 180_000);
+});
+
+// Bug audit of c5a87c3, finding 12: a .cmd/.bat connector cannot be started without a shell (Node refuses with EINVAL).
+describe.runIf(process.platform === 'win32')('structure check with a .cmd connector', () => {
+  it('says plainly that it needs the .exe instead of a vague spawn error', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lumora-shim-'));
+    const shim = path.join(dir, 'connector.cmd');
+    await fs.writeFile(shim, '@echo {"ok":true}\r\n');
+    try {
+      const r = await structureChecker({ command: shim })({ file: path.join(dir, 'artwork.ai'), jobId: 'abc' });
+      expect(r).toEqual({ ok: false, error: expect.stringMatching(/\.cmd.*cannot be started.*\.exe/i) });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

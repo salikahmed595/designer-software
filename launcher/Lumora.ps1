@@ -26,19 +26,11 @@ function Stop-WithMessage([string]$text, [int]$code) {
   exit $code
 }
 
-function Test-Up {
-  try { return (Invoke-WebRequest -UseBasicParsing -Uri $Url -TimeoutSec 2).StatusCode -eq 200 } catch { return $false }
-}
-
-function Stop-Server {
-  if (-not (Test-Path $PidFile)) { return $false }
-  $id = [int](Get-Content $PidFile -TotalCount 1)
-  Remove-Item $PidFile -Force
-  $p = Get-Process -Id $id -ErrorAction SilentlyContinue
-  # Only ever stop the command window this launcher started (and the studio inside it).
-  if ($p -and $p.ProcessName -eq 'cmd') { & taskkill.exe /PID $id /T /F | Out-Null; return $true }
-  return $false
-}
+. (Join-Path $PSScriptRoot 'LumoraLib.ps1')
+# Up = Lumora's own health check answers (not just any program on the port).
+function Test-Up { Test-LumoraUp -Url $Url }
+# Only ever stop the command window this launcher started (and the studio inside it), never a reused PID.
+function Stop-Server { Stop-LumoraServer -PidFile $PidFile }
 
 if ($Stop) {
   $stopped = Stop-Server
