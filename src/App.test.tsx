@@ -7,11 +7,11 @@ import shipped from '../production/skills.json';
 import { ART_STYLES, applySkillChange, normalizeSkillMap, parseSkillFile, type InstalledSkill, type SkillMap } from './state/production';
 import { hasArt, indexThumbnails } from './glass/Thumb';
 import type { DesignPlan } from './state/plan';
-import { newOrchestration } from './state/orchestration';
+import { buildRegistry, newOrchestration } from './state/orchestration';
 import { DEFAULT_BRIEF_PRESETS } from './state/brief-refine';
 
 type Runner = 'claude' | 'off';
-interface StubOptions { engines?: Record<'adobe' | 'craft', { ok: boolean; detail: string }>; jobs?: unknown[]; installed?: string[]; rejectPost?: string; fileError?: string; rejectHandIn?: string; rejectPlan?: string; plan?: DesignPlan; pause?: unknown; usage?: unknown; alwaysRefine?: boolean; rejectAnalyse?: string; jobsDown?: () => boolean; unreadable?: unknown[] }
+interface StubOptions { engines?: Record<'adobe' | 'craft', { ok: boolean; detail: string }>; jobs?: unknown[]; installed?: string[]; rejectPost?: string; fileError?: string; rejectHandIn?: string; rejectPlan?: string; plan?: DesignPlan; pause?: unknown; usage?: unknown; alwaysRefine?: boolean; rejectAnalyse?: string; jobsDown?: () => boolean; unreadable?: unknown[]; live?: unknown }
 
 const PLAN: DesignPlan = {
   understood: 'A gamer portrait of a wolf wearing a neon headset.',
@@ -49,6 +49,7 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
   const feedbackPosts: Record<string, unknown>[] = [];
   const changeCalls: { id: string; body: Record<string, unknown> }[] = [];
   const improveCalls: { url: string; body: unknown }[] = [];
+  const liveCalls: { action: string; body: Record<string, unknown> }[] = [];
   const feedback: Record<string, unknown>[] = [];
   let proposal: Record<string, unknown> | null = null;
   const history: Record<string, unknown>[] = [];
@@ -73,6 +74,12 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
       resumes.push(JSON.parse(String(init.body)));
       pause = null;
       return json({ pause: null, resumed: [] });
+    }
+    if (/\/jobs\/[a-z0-9]{12}\/live$/.test(url)) return opts.live ? json(opts.live) : json({ error: 'Not found.' }, 404);
+    const liveAct = /\/jobs\/([a-z0-9]{12})\/(pause|guide|answer|goal|rewind|redo)$/.exec(url);
+    if (liveAct && init?.method === 'POST') {
+      liveCalls.push({ action: liveAct[2], body: JSON.parse(String(init.body)) });
+      return json({ job: jobs.find((j) => (j as { id: string }).id === liveAct[1]) });
     }
     const change = /\/jobs\/([a-z0-9]{12})\/change$/.exec(url);
     if (change && init?.method === 'POST') {
@@ -177,7 +184,7 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
     if (opts.jobsDown?.()) throw new TypeError('Failed to fetch');
     return json({ jobs: structuredClone(jobs), unreadable: opts.unreadable ?? [] }); // a real fetch returns new objects every time
   }));
-  return { posted, skillCalls, handIns, planCalls, refineCalls, presetPosts, resumes, modelPosts, feedbackPosts, improveCalls, changeCalls, currentMap: () => map };
+  return { posted, skillCalls, handIns, planCalls, refineCalls, presetPosts, resumes, modelPosts, feedbackPosts, improveCalls, changeCalls, liveCalls, currentMap: () => map };
 }
 
 beforeEach(() => window.localStorage.clear());
@@ -1162,5 +1169,81 @@ describe('jobs screen: bridge down, unreadable jobs', () => {
     const { user } = setup('claude', { unreadable: [{ id: 'ffff0000aaaa', error: 'Job ffff0000aaaa could not be read (Unexpected token).' }] });
     await user.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'Jobs' }));
     expect(await screen.findByText(/job ffff0000aaaa could not be read/i)).toBeInTheDocument();
+  });
+});
+
+// Slice C: the live studio on the job card — live window, guidance, the agent's question, rewind.
+describe('live studio on a job in production', () => {
+  const registry = buildRegistry({ parts: [{ name: 'Fox', app: 'Illustrator', detail: '' }, { name: 'Background', app: 'Photoshop', detail: '' }] }, { text: '' });
+  const askingJob = {
+    id: 'eeeeeeeeeeee', createdAt: 3, engine: 'adobe', status: 'running', styleName: 'Cinematic PFP', ratio: 'Square', templateTitle: 'Gaming Avatar', briefExcerpt: 'Fox',
+    runner: 'claude', message: null, hasPreview: false, files: [], layers: null,
+    skills: [{ name: 'universal-artwork-production-agent', role: 'orchestration' }, { name: '2d-pfp', role: 'style' }],
+    orchestration: {
+      ...newOrchestration(1), state: 'HUMAN_INTERVENTION_REQUIRED', resumeTo: 'STAGE_CORRECTING', blocker: 'The drawing agent needs your answer', registry, pass: 'comp',
+      concept: { ...newOrchestration(1).concept, locked: { version: 1, sha256: 'a'.repeat(64) } },
+      question: { question: 'Helmet on or off?', why: 'The references conflict', options: ['On', 'Off'], asset: 'fox', run: 1, at: 1 },
+      questionsThisPass: 1,
+      goal: { mustHave: ['Orange fur'], mustAvoid: ['Gold trim'], answers: [], locks: [] },
+    },
+  };
+  const live = {
+    app: 'Illustrator',
+    capture: { state: 'ok', app: 'Illustrator', title: 'fox.ai', at: 1 },
+    live: { session: 's', finished: false, app: 'Illustrator', actions: [{ at: 1_764_633_600_000, text: 'Illustrator: path draw “fox/eyes”' }], guidance: [{ id: 'g1', text: 'Bigger eyes', at: 1, status: 'answered', reply: 'Making the eyes larger.', mode: 'live' }] },
+    checkpoints: [{ asset: 'fox', stage: 'comp', run: 1, file: 'checkpoints/fox/comp/1/fox.ai' }, { asset: 'fox', stage: 'line_art', run: 3, file: 'checkpoints/fox/line_art/3/fox.ai' }],
+  };
+  const openCard = async (user: ReturnType<typeof userEvent.setup>) => {
+    await openJobs(user);
+    return within(await screen.findByRole('list', { name: 'Jobs' })).getAllByRole('listitem')[0];
+  };
+
+  it('shows the live window, what the agent did, the guidance it read, and the end goal', async () => {
+    const { user } = setup('claude', { jobs: [askingJob], live });
+    const card = await openCard(user);
+    const studio = await within(card).findByRole('region', { name: 'Live studio' });
+    expect(await within(studio).findByRole('img', { name: /illustrator window, live/i })).toHaveAttribute('src', expect.stringMatching(/\/jobs\/eeeeeeeeeeee\/live\.jpg/));
+    expect(within(studio).getByText(/you can also work in the real illustrator window/i)).toBeInTheDocument();
+    expect(within(studio).getByRole('list', { name: /what the agent did last/i })).toHaveTextContent('path draw “fox/eyes”');
+    expect(within(studio).getByRole('list', { name: /your messages/i })).toHaveTextContent(/Read and answered.*Making the eyes larger/);
+    expect(within(studio).getByRole('region', { name: 'End goal' })).toHaveTextContent(/Orange fur[\s\S]*Gold trim/);
+  });
+
+  it('the agent asks: option buttons, a counter, save as a suggestion; the answer is sent', async () => {
+    const { user, liveCalls } = setup('claude', { jobs: [askingJob], live });
+    const card = await openCard(user);
+    const q = await within(card).findByRole('region', { name: /the agent asks/i });
+    expect(q).toHaveTextContent(/question 1 of 3/i);
+    expect(q).toHaveTextContent(/Why: The references conflict/);
+    await user.click(within(q).getByLabelText(/save as a suggestion for 2d-pfp/i));
+    await user.click(within(q).getByRole('button', { name: 'Off' }));
+    await waitFor(() => expect(liveCalls).toContainEqual({ action: 'answer', body: { answer: 'Off', saveForSkill: true } }));
+  });
+
+  it('tell the agent, rewind to a checkpoint and edit the goal', async () => {
+    const { user, liveCalls } = setup('claude', { jobs: [askingJob], live });
+    const card = await openCard(user);
+    const studio = await within(card).findByRole('region', { name: 'Live studio' });
+    await user.type(within(studio).getByLabelText(/tell the agent/i), 'Warmer shadows please');
+    await user.click(within(studio).getByRole('button', { name: /^send$/i }));
+    await waitFor(() => expect(liveCalls).toContainEqual({ action: 'guide', body: { text: 'Warmer shadows please' } }));
+    await user.click(await within(studio).findByText(/rewind \(2 checkpoints\)/i));
+    const restore = within(studio).getAllByRole('button', { name: /restore and redo from here/i });
+    expect(restore).toHaveLength(2); // every checkpoint, the last stage too (it then continues from that version)
+    await user.type(within(studio).getByLabelText(/what went wrong after this point/i), 'cape lost');
+    await user.click(restore[0]);
+    await waitFor(() => expect(liveCalls).toContainEqual({ action: 'rewind', body: { checkpoint: live.checkpoints[0], note: 'cape lost' } }));
+    const goal = within(studio).getByRole('region', { name: 'End goal' });
+    await user.click(within(goal).getByRole('button', { name: /edit the goal/i }));
+    await user.type(within(goal).getByLabelText(/^locked/i), 'Background');
+    await user.click(within(goal).getByRole('button', { name: /save the goal/i }));
+    await waitFor(() => expect(liveCalls).toContainEqual({ action: 'goal', body: { goal: { mustHave: ['Orange fur'], mustAvoid: ['Gold trim'], locks: ['Background'], answers: [] } } }));
+  });
+
+  it('says when the window is minimized instead of showing an old frame', async () => {
+    const { user } = setup('claude', { jobs: [askingJob], live: { ...live, capture: { state: 'minimized', app: 'Illustrator', title: null, at: 1 } } });
+    const card = await openCard(user);
+    expect(await within(card).findByText(/illustrator is minimized, so the live view is paused/i)).toBeInTheDocument();
+    expect(within(card).queryByRole('img', { name: /window, live/i })).not.toBeInTheDocument();
   });
 });

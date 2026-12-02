@@ -24,6 +24,15 @@
  *   POST /api/production/jobs/:id/pass/reject          {feedback}     Gates 1–3: redo this pass with the notes
  *   POST /api/production/jobs/:id/resume               {feedback?}    continue a job that needs a human
  *   POST /api/production/jobs/:id/cancel               {}             stop the job (and its agent)
+ * Live studio (slice C):
+ *   GET  /api/production/jobs/:id/live                 what the agent does now, the window capture state, the checkpoint timeline
+ *   GET  /api/production/jobs/:id/live.jpg             the latest frame of the drawing app's window
+ *   POST /api/production/jobs/:id/pause                {}             stop the run, keep its session to resume
+ *   POST /api/production/jobs/:id/guide                {text}         tell the agent (live while it runs, else next run)
+ *   POST /api/production/jobs/:id/answer               {answer, saveForSkill?}  answer the agent's question
+ *   POST /api/production/jobs/:id/goal                 {goal}         edit the end-goal card (from the next stage)
+ *   POST /api/production/jobs/:id/rewind               {checkpoint, note}  restore a checkpoint, redo from the next stage
+ *   POST /api/production/jobs/:id/redo                 {asset, stage, note}  redo one part, the rest stays locked
  *   GET  /api/production/models | POST {models}         per-role --model / --effort / --max-turns (production/models.json)
  *   GET  /api/production/usage                         the usage ledger summary (production/usage.jsonl)
  *   POST /api/production/limits/resume                 {}             the usage-limit pause: go on now (health shows the pause)
@@ -63,6 +72,7 @@ import { createImprover } from './improver';
 import { FEEDBACK_STAGES, appendFeedback, cleanFeedback } from './feedback';
 import { illustratorCliFor, structureChecker } from './structure';
 import { createRefiner } from './refiner';
+import { createCapture } from './capture';
 import type { Role } from './models';
 import { readStudioRules } from './rules';
 import { forbidsAi } from '../src/state/orchestration';
@@ -192,6 +202,10 @@ export function productionBridge(): Plugin {
       void pump();
     },
   });
+
+  /** Live view: a read-only grab of the drawing app's window, run only while someone looks (slice C). */
+  const capture = createCapture({ outDir: path.join(os.tmpdir(), 'lumora-live') });
+  process.once('exit', () => capture.stopAll());
 
   /** AI-assisted jobs: the master orchestration decides every step, from files and verdicts. */
   const orch = createOrchestrator({
@@ -507,7 +521,7 @@ export function productionBridge(): Plugin {
       return send(res, 200, { jobs: list, unreadable: orch.unreadable() });
     }
 
-    const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|pass\/approve|pass\/reject|final\/approve|final\/reject|resume|cancel|change)$/.exec(route);
+    const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|pass\/approve|pass\/reject|final\/approve|final\/reject|resume|cancel|change|pause|guide|answer|goal|rewind|redo)$/.exec(route);
     const improve = /^(?:skills\/([a-z0-9][a-z0-9-]{0,63})\/(improve|rollback)|proposals\/([a-f0-9]{12})\/(approve|reject))$/.exec(route);
     if (req.method !== 'POST' || (!action && !improve && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models', 'feedback', 'brief-presets', 'brief/analyse', 'brief/write'].includes(route))) return handleFiles(req, res, route);
     // Every POST is JSON. Browsers can't send JSON to another site without asking first, which blocks other websites.
@@ -522,7 +536,10 @@ export function productionBridge(): Plugin {
 
     if (action) {
       if (!orch.has(action[1])) return send(res, 404, { error: 'That job is not there.' });
-      const b = (body ?? {}) as { version?: unknown; feedback?: unknown; sha256?: unknown; note?: unknown; stage?: unknown; save?: unknown };
+      const b = (body ?? {}) as {
+        version?: unknown; feedback?: unknown; sha256?: unknown; note?: unknown; stage?: unknown; save?: unknown;
+        text?: unknown; answer?: unknown; saveForSkill?: unknown; goal?: unknown; checkpoint?: unknown; asset?: unknown;
+      };
       const [id, what] = [action[1], action[2]];
       const r = what === 'concept/approve' ? await orch.approveConcept(id, b.version)
         : what === 'concept/reject' ? await orch.rejectConcept(id, b.feedback)
@@ -532,6 +549,12 @@ export function productionBridge(): Plugin {
         : what === 'final/reject' ? await orch.rejectFinal(id, b.feedback)
         : what === 'resume' ? await orch.resume(id, b.feedback)
         : what === 'change' ? await orch.requestChange(id, { note: b.note, stage: b.stage, save: b.save })
+        : what === 'pause' ? await orch.pause(id)
+        : what === 'guide' ? await orch.guide(id, b.text)
+        : what === 'answer' ? await orch.answer(id, { answer: b.answer, saveForSkill: b.saveForSkill })
+        : what === 'goal' ? await orch.setGoal(id, b.goal)
+        : what === 'rewind' ? await orch.rewind(id, b.checkpoint, b.note)
+        : what === 'redo' ? await orch.redoPart(id, { asset: b.asset, stage: b.stage, note: b.note })
         : await orch.cancel(id);
       return r.ok ? send(res, 200, { job: r.job }) : send(res, r.status, { error: r.error });
     }
@@ -729,6 +752,20 @@ export function productionBridge(): Plugin {
       const file = orch.breakdownFile(breakdown[1], Number(breakdown[2]));
       if (!file || !(await exists(file))) return send(res, 404, { error: 'No such breakdown image.' });
       return sendPng(res, file);
+    }
+    const liveRoute = /^jobs\/([a-z0-9]+)\/(live|live\.jpg)$/.exec(route);
+    if (req.method === 'GET' && liveRoute && JOB_ID.test(liveRoute[1]) && orch.has(liveRoute[1])) {
+      const id = liveRoute[1];
+      const job = orch.get(id)!;
+      const live = orch.live(id) ?? null;
+      // The app the agent used last, else the job's vector app (the one every job starts in).
+      const app = live?.app ?? engineOf(job.engine).apps.Illustrator;
+      const seen = capture.look(app);
+      if (liveRoute[2] === 'live.jpg') {
+        if (!seen || seen.status.state !== 'ok' || !(await exists(seen.file))) return send(res, 404, { error: 'No live frame right now.' });
+        return streamFile(res, seen.file, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+      }
+      return send(res, 200, { app, live, capture: seen?.status ?? null, checkpoints: await orch.checkpoints(id) });
     }
     const preview = /^jobs\/([a-z0-9]+)\/preview$/.exec(route);
     if (req.method === 'GET' && preview && JOB_ID.test(preview[1])) {

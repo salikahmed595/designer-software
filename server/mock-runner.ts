@@ -72,6 +72,8 @@ export async function mockCreate(run: CreatorRun, opts: MockCreatorOptions = {})
   const prod = run.paths.production;
   const data = JSON.parse(await fs.readFile(path.join(prod, 'job.json'), 'utf8')) as { registry: AssetRecord[]; madeIn: string | null; passStages?: Stage[] };
   const todo = data.passStages ?? [...STAGES];
+  // what a live run shows (slice C): its session and its actions, as the real stream-json run reports them
+  run.live?.onLine(JSON.stringify({ type: 'system', subtype: 'init', session_id: `00000000-0000-4000-8000-${String(run.run).padStart(12, '0')}` }));
   const write = async (rel: string, body: Buffer | string) => {
     await fs.mkdir(path.dirname(path.join(prod, rel)), { recursive: true });
     await fs.writeFile(path.join(prod, rel), body);
@@ -86,6 +88,7 @@ export async function mockCreate(run: CreatorRun, opts: MockCreatorOptions = {})
         continue;
       }
       const ext = asset.app === 'Photoshop' ? 'psd' : 'ai';
+      run.live?.onLine(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: `mcp__${asset.app.toLowerCase()}__doc_save`, input: { name: `${asset.id} ${stage}` } }] } }));
       const checkpoint = `checkpoints/${asset.id}/${stage}/${run.run}/${asset.id}.${ext}`;
       const capture = `evidence/${asset.id}/${stage}/${run.run}/capture.png`;
       await write(checkpoint, ext === 'psd' ? fakePsd(2) : `%PDF-1.4 mock ${asset.id} ${stage} ${run.run}`);

@@ -105,11 +105,19 @@ export function finalReviewPrompt(run: FinalReviewRun): string {
 }
 
 /** The drawing agent's command line: only the connectors of the apps this job is drawn in. */
-export const creatorArgs = (acct: AgentAccount, run: Pick<CreatorRun, 'files' | 'job'>): string[] => [
+export const creatorArgs = (acct: AgentAccount, run: Pick<CreatorRun, 'files' | 'job' | 'resumeSession'>): string[] => [
   ...productionArgs(acct, run.files, engineOf(run.job.engine).id),
   // stream-json: the log carries the api_retry events (limit-aware pause) and the final usage (usage ledger).
   '--output-format', 'stream-json', '--verbose',
+  // slice C: a live session; the designer's guidance goes in on stdin and is echoed back once the agent has it
+  // (flags checked with `claude --help` on this PC, claude 2.1.331, 2026-12-02).
+  '--input-format', 'stream-json', '--replay-user-messages',
+  // continue the paused or answered session; only a real session id ever reaches the command line
+  ...(run.resumeSession && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(run.resumeSession) ? ['--resume', run.resumeSession] : []),
 ];
+
+/** The creator always runs as a stream-json session (its prompt is the first message), even with no viewer. */
+const noLive = { onLine: () => undefined, attach: () => undefined };
 
 /** A failed read-only run: add the usage limit when that is what stopped it. */
 function withLimit<T extends { ok: boolean }>(reply: T, output: string, signal: AbortSignal): T {
@@ -179,7 +187,7 @@ export function realDeps(o: {
 
     async runCreator(run) {
       const result = await runOnLogin(async (acct) => {
-        const code = await runProcess(claudeBin, [...creatorArgs(acct, run), ...(await argsFor('creator'))], run.paths.production, run.prompt, CREATOR_TIMEOUT_MS, run.logFile, runEnv(env), run.signal);
+        const code = await runProcess(claudeBin, [...creatorArgs(acct, run), ...(await argsFor('creator'))], run.paths.production, run.prompt, CREATOR_TIMEOUT_MS, run.logFile, runEnv(env), run.signal, run.live ?? noLive);
         await record('creator', run.logFile, run.jobId, run.run);
         if (run.signal.aborted) return { problem: null, value: code };
         const wrote = await fs.stat(path.join(run.paths.production, 'stages')).then(() => true, () => false);

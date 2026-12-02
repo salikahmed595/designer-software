@@ -307,3 +307,83 @@ Each fix has a regression test that was run and seen failing first, except where
 **NOT VERIFIED:**
 - No real Claude or Adobe run was made for these fixes: they are covered by tests and real child processes only.
 - Double-clicking the desktop shortcut after the launcher change was not tried (the `-CheckOnly` path ran in the tests).
+
+### Slice C: live studio — see it, stop it, guide it, rewind it — 2026-12-02
+The owner asked for this: "show live Photoshop and Illustrator so that the designer have full access to stop, to rewind, to have a full control … so that the AI should know exactly what the designer want and what are the end goal."
+
+CLI facts on this PC (`claude --help`, 2.1.331): `--input-format stream-json`, `--replay-user-messages`, `--resume <id>` and `--session-id` all exist.
+
+A real probe settled how guidance is delivered:
+- A user message sent on stdin during a tool call was read right after that tool result, and the model applied it.
+- The process stays open until stdin closes, so the server closes stdin when the run's `result` line arrives.
+
+**How it works.**
+- **Live view.**
+  - `server/capture.ps1` grabs the app window with `PrintWindow`, read-only and never through MCP. It writes a JPEG and one JSON status line per frame (ok / minimized / not-open).
+  - `server/capture.ts` runs one loop per app, only while someone looks, and stops after 10 s idle.
+  - The job card polls `GET jobs/:id/live` and `live.jpg` every 1.5 s while a run is going.
+  - The agent's last 8 actions come from its `stream-json` output, put into plain words in `src/state/studio-live.ts`.
+- **Pause, Stop, Resume.**
+  - Pause aborts the run and keeps the session id.
+  - Resume runs `claude --resume <id>` with the designer's note.
+  - Stop is Cancel, which kills the process tree.
+- **Tell the agent.**
+  - Every drawing run now uses `--input-format stream-json --replay-user-messages`, and stdin stays open.
+  - A note is written as a user message tagged `[Designer guidance gN]`.
+  - The replayed copy marks it *read*, and the next assistant text marks it *answered*.
+  - With no run going, it waits in the job's pending changes for the next run.
+- **Ask when unsure.**
+  - The agent writes `production/question.json`: question, why, 2–4 options and an asset.
+  - **Deviation from the spec:** the spec named `control/question.json`, but `control/` is write-protected from the agent by the guard. So the agent writes the question to `production/`, and the server moves it to `control/question-run-N.json`.
+  - The job goes to *Needs you*. The answer resumes the same session, is stored on the goal card and is never asked again.
+  - The limit is 3 questions per pass; past it the agent is told to decide and say what it assumed.
+- **End-goal card.**
+  - `goalFromBrief` builds it from the refined brief: must have, must avoid, answers and locks.
+  - It is editable; an edit applies from the next stage.
+  - **Deviation:** the goal now comes first in every drawing prompt, ahead of the skill lessons. One existing test was updated for that order.
+- **Rewind and redo one part.**
+  - The timeline lists `production/checkpoints/<asset>/<stage>/<run>/*.ai|psd`.
+  - Only a listed checkpoint is accepted.
+  - Restoring reopens the stage after it, for that asset only, and the correction names the checkpoint file.
+  - Redo one part reopens one asset and stage with the note.
+  - Both are allowed at a gate, after delivery, or while paused.
+
+**Bugs found by the real run and fixed (each RED first):**
+- `claude` 2.1.330 does not put `"type"` first in its `result` line, so the run never ended. The stdin end now parses the line (`process.test.ts`, "whatever the key order").
+- A question written just before the designer pressed Pause was lost behind "Paused". The question now wins (`orchestrator.test.ts`).
+- Two job cards shared form ids. The ids are now unique per card (`useId`).
+- The verifier and the final reviewer did not see the designer's answers. In the real run, the verifier rejected the cream-white inner ears the designer had chosen, because the preview shows them brown. Both reviewers now get the goal card, and are told that where the goal or answers differ from the preview, the goal outranks it (`orchestrator.test.ts`).
+- The rewind rule was widened. Restoring a checkpoint whose next stage has not been drawn yet, or a last-stage checkpoint, now continues that same stage from the restored version. Before, it was refused, so nothing could be rewound at Gate 1.
+
+**VERIFIED** (2026-12-02/03, this PC, the running Lumora on 127.0.0.1:5173, Illustrator 2022, real `claude`):
+- Unit and integration tests:
+  - vitest: 619 passed, 1 skipped (44 files), including the slice C tests. `studio-live.test.ts` covers the question/answer state, the rewind transitions and the stream-json plumbing. The orchestrator, process, capture and App UI tests are new.
+  - `tsc -b` and `vite build` are clean.
+- e2e (mock runner): 20 passed, 4 failed. These are the same 2 tests × 2 viewports that failed before this slice ("dedicated skills", and two "Refresh" buttons).
+- Real job 09cd1fc8d471, a tiny fox icon (two assets):
+  - **Live view:**
+    - The job card showed the Illustrator window, updating while the agent drew.
+    - Under it: the pass, each asset's stage, and actions in plain words, e.g. `Illustrator: shape "Background Fill"` and `Says: The background is in place…`.
+    - The capture loop reported `ok` from the real window. The `minimized` path is covered by tests and was not tried on the real window.
+  - **Guidance mid-run:**
+    - Sent from "Tell the agent" while the agent was drawing fox paths.
+    - Delivered **mid-run**, not at a stage boundary: marked read 5.2 s after sending, still in PRODUCTION.
+    - Answered in one line: "I'll stop and ask you about the inner-ear colour…".
+  - **needs_input:**
+    - The agent wrote its question (3 options, why, asset `main-subject`), and the job showed *Needs you* with "question 1 of 3".
+    - Answering "White…" saved it on the goal card and resumed the **same** session (`--resume 1f285723…`).
+    - The next prompt listed it under "do not ask again".
+  - **Pause / Resume:**
+    - Pause stopped the agent process and kept the session.
+    - Resume continued that session id.
+  - **Rewind:**
+    - "Restore and redo from here" on the main subject's run 4 comp checkpoint logged "Rewind main-subject to Colour comp (run 4), continue Colour comp".
+    - Run 6 started with the instruction to open `checkpoints/main-subject/comp/4/fox-head-comp.ai` and change only that asset.
+  - **Stop:** Cancel ended the job, and no agent process was left.
+
+**NOT VERIFIED / limits:**
+- The rewound run 6 was stopped before it finished, to save time and usage. A full redo after a rewind, and "Redo one part", were not run for real; they are covered by tests only.
+- The reviewer goal fix (the verifier bullet above) is tested, not yet seen in a real verifier run.
+- The live view of Photoshop, PhotoCraft and VectorCraft was not tried. VectorCraft runs headless, so it has no window and the card will say "not open".
+- **Dev-mode hazard seen for real:** Lumora runs on the Vite dev server, so editing any server file while a job runs reloads the server. The old in-memory orchestrator keeps its run going, which means two writers on one job. It happened once here and was cleaned up by stopping that run and restarting. Do not edit Lumora's server code while it is drawing; a production build would remove the hazard.
+- **Concept step (not slice C):** any generator error escalates at once instead of retrying (`orchestrator.ts`, `if (!img.ok) return escalate(...)`). The README promises up to 4 attempts per thumbnail. Seen when a brief told the preview to ask a question.

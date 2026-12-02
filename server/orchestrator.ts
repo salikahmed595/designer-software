@@ -36,6 +36,11 @@ import { findConceptCopies, guardConfig, jobPaths, productionMcpConfig, producti
 import { rulesBlock } from './rules';
 import type { LimitHit } from './limits';
 import { FEEDBACK_STAGES, STAGE_LABEL, type FeedbackStage } from '../src/state/feedback';
+import {
+  MAX_QUESTIONS_PER_PASS, addAnswer, alreadyAnswered, applyLive, cleanGoal, emptyLive, goalFromBrief, guidanceText, parseQuestion, readLiveLine,
+  redoPartRule, renderGoal, rewindRule, type CheckpointRef, type LiveState,
+} from '../src/state/studio-live';
+import type { LiveChannel } from './process';
 
 /** How a designer note is also saved as skill feedback: as a gate note, as a change request, or not at all. */
 type Record_ = { source: 'gate' | 'change'; stage?: string | null } | null;
@@ -55,6 +60,9 @@ export type StoredJobData = Omit<ProductionJob, 'reference' | 'moreReferences'> 
 
 export interface CreatorRun {
   jobId: string; job: StoredJobData; paths: JobPaths; prompt: string; files: { mcp: string; settings: string }; run: number; logFile: string; signal: AbortSignal;
+  /** slice C: the live channel (stream-json in and out) and the session to continue (prompt is then the message) */
+  live?: LiveChannel;
+  resumeSession?: string | null;
 }
 export interface VerifierItem {
   asset: string; name: string; app: string; stage: Stage; claimed: 'passed' | 'not_applicable'; reason: string | null; evidence: string[]; checkpoint: string | null; defectsBefore: string[];
@@ -166,6 +174,11 @@ interface Rec {
   /** history entries already in logs/transitions.jsonl */
   logged: number;
   abort: AbortController | null;
+  /** slice C, in memory: what the agent is doing, the guidance sent, and the writer into the running session */
+  live: LiveState;
+  send: ((text: string) => boolean) | null;
+  pausing: boolean;
+  guideSeq: number;
 }
 
 const JOB_ID = /^[a-z0-9]{12}$/;
@@ -484,10 +497,13 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const active = activeStages(pass);
     const run = rec.o.productionRuns + 1;
     const p = rec.paths;
+    // A run that continues a paused or answered session keeps that session's work; everything else starts clean.
+    const resumeSession = rec.o.resumeSession ?? null;
+    const resumeMessage = rec.o.resumeMessage ?? null;
     // Only this run's stage reports count: earlier ones are kept aside for the audit.
-    if (existsSync(path.join(p.production, 'stages'))) await fs.rename(path.join(p.production, 'stages'), path.join(p.control, `stages-run-${run - 1}`)).catch(() => undefined);
+    if (!resumeSession && existsSync(path.join(p.production, 'stages'))) await fs.rename(path.join(p.production, 'stages'), path.join(p.control, `stages-run-${run - 1}`)).catch(() => undefined);
     // The preview and the client breakdown must come from this run, never from an earlier one: older copies are set aside.
-    for (const f of ['preview.png', ...(pass === 'lineart' || pass === 'done' ? BREAKDOWN_FILES : [])]) {
+    for (const f of resumeSession ? [] : ['preview.png', ...(pass === 'lineart' || pass === 'done' ? BREAKDOWN_FILES : [])]) {
       if (existsSync(path.join(p.output, f))) {
         await fs.mkdir(path.join(p.control, `stale-before-run-${run}`), { recursive: true });
         await fs.rename(path.join(p.output, f), path.join(p.control, `stale-before-run-${run}`, f));
@@ -547,7 +563,9 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     await writeJson(guardFile, guardConfig(p, jobsDir, engine.id));
     await writeJson(files.settings, productionSettings(p, { node: deps.nodeBin, configFile: guardFile }, engine.id));
     const lessons = deps.lessons ? await deps.lessons(rec.job.skills.map((s) => s.name)).catch(() => '') : '';
-    const prompt = `${lessons ? `${lessons}\n\n` : ''}${buildOrchestratedPrompt({ ...rec.job, reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint, pass })}
+    const goal = rec.o.goal ?? goalFromBrief(rec.job);
+    const questionsLeft = Math.max(0, MAX_QUESTIONS_PER_PASS - (rec.o.questionsThisPass ?? 0));
+    const prompt = `${renderGoal(goal)}\n\n${askBlock(questionsLeft)}\n\n${lessons ? `${lessons}\n\n` : ''}${buildOrchestratedPrompt({ ...rec.job, reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint, pass })}
 
 ${rulesBlock(rec.job.studioRules)}`;
     await fs.writeFile(path.join(p.control, `prompt-run-${run}.txt`), prompt);
@@ -555,9 +573,30 @@ ${rulesBlock(rec.job.studioRules)}`;
     if (cancelled(rec)) return;
 
     rec.abort = new AbortController();
-    const result = await deps.runCreator({ jobId: rec.id, job: rec.job, paths: p, prompt, files, run, logFile: path.join(p.control, `agent-run-${run}.log`), signal: rec.abort.signal });
+    rec.o = { ...rec.o, resumeSession: null, resumeMessage: null };
+    rec.live = { ...rec.live, actions: [], finished: false, guidance: rec.live.guidance.map((g) => (g.status === 'queued' ? { ...g, status: 'sent' as const } : g)) };
+    const live: LiveChannel = {
+      onLine: (line) => {
+        for (const e of readLiveLine(line)) rec.live = applyLive(rec.live, e, now());
+      },
+      attach: (w) => {
+        rec.send = w;
+      },
+    };
+    const message = resumeSession ? `${resumeMessage ?? 'Continue the run from where you stopped.'}\n\n${renderGoal(goal)}` : prompt;
+    const result = await deps.runCreator({ jobId: rec.id, job: rec.job, paths: p, prompt: message, files, run, logFile: path.join(p.control, `agent-run-${run}.log`), signal: rec.abort.signal, live, resumeSession });
     rec.abort = null;
+    rec.send = null;
     if (cancelled(rec)) return;
+    // Ask when unsure: the agent stopped with a question instead of guessing. A question wins over a Pause pressed after it.
+    const asked = await takeQuestion(rec, run);
+    const paused = rec.pausing;
+    rec.pausing = false;
+    if (asked) return escalate(rec, `The drawing agent needs your answer: ${asked}`, 'STAGE_CORRECTING');
+    if (paused) {
+      rec.o = { ...rec.o, resumeSession: rec.live.session };
+      return escalate(rec, 'Paused by the designer. Resume continues the same drawing session; you can also rewind or redo a part first.', 'STAGE_CORRECTING');
+    }
     rec.account = result.account;
     if (result.limit) return pauseForLimit(rec, result.limit, 'STAGE_CORRECTING');
 
@@ -573,7 +612,7 @@ ${rulesBlock(rec.job.studioRules)}`;
     if (cancelled(rec)) return;
     rec.abort = new AbortController();
     const verdict = items.length > 0
-      ? await deps.runVerifier({ jobId: rec.id, paths: p, items, contract: rec.o.styleContract, brief: briefForAI(rec.job), run, signal: rec.abort.signal, concept: path.join(p.root, lockedVersion.file), rules: rec.job.studioRules ?? null })
+      ? await deps.runVerifier({ jobId: rec.id, paths: p, items, contract: rec.o.styleContract, brief: reviewBrief(rec), run, signal: rec.abort.signal, concept: path.join(p.root, lockedVersion.file), rules: rec.job.studioRules ?? null })
       : { ok: true as const, verdicts: [] };
     rec.abort = null;
     if (cancelled(rec)) return;
@@ -592,6 +631,18 @@ ${rulesBlock(rec.job.studioRules)}`;
     if (summary === 'needs_correction') return correct(rec, defects, run);
     if (pass !== 'done') return passReview(rec, pass, run);
     return finalQa(rec, run, result.exitCode, lockedVersion.file);
+  }
+
+  /** What the reviewers judge against: the brief plus the designer's goal card (answers and edits outrank the preview). */
+  function reviewBrief(rec: Rec): string {
+    const goal = rec.o.goal;
+    const has = goal && (goal.mustHave.length || goal.mustAvoid.length || goal.answers.length || goal.locks.length);
+    return has
+      ? `${briefForAI(rec.job)}
+
+${renderGoal(goal)}
+Where the designer's goal or answers differ from the approved preview, the goal outranks the preview: do not report that difference as a defect.`
+      : briefForAI(rec.job);
   }
 
   /** The end of a pass: every asset passed its stages; the designer looks at the exact preview (Gates 1–3). */
@@ -710,7 +761,7 @@ ${rulesBlock(rec.job.studioRules)}`;
     rec.abort = new AbortController();
     const result = await deps.reviewFinal({
       jobId: rec.id, paths: p, run, signal: rec.abort.signal, preview: path.join(p.output, 'preview.png'), details, size,
-      text: rec.job.text, brief: briefForAI(rec.job), contract: rec.o.styleContract,
+      text: rec.job.text, brief: reviewBrief(rec), contract: rec.o.styleContract,
       assets: rec.o.registry.map((a) => ({ id: a.id, name: a.name, app: appFor(engine.id, a.app), detail: a.detail })),
       concept: path.join(p.root, conceptFile), references: await referenceFiles(rec.job), rules: rec.job.studioRules ?? null,
     });
@@ -783,6 +834,7 @@ ${rulesBlock(rec.job.studioRules)}`;
         const rec: Rec = {
           id, paths, job, o: { ...saved.orchestration, pass: saved.orchestration.pass ?? 'comp', passCandidate: saved.orchestration.passCandidate ?? null, passApprovals: saved.orchestration.passApprovals ?? [] }, createdAt: saved.createdAt, briefExcerpt: saved.briefExcerpt, runner: saved.runner, account: saved.account ?? null,
           layers: saved.layers ?? null, hasPreview: saved.hasPreview, files: saved.files ?? [], logged: saved.orchestration.history.length, abort: null,
+          live: emptyLive(), send: null, pausing: false, guideSeq: 0,
         };
         recs.set(id, rec);
         const s = rec.o.state;
@@ -828,8 +880,9 @@ ${rulesBlock(rec.job.studioRules)}`;
     await writeJson(path.join(paths.plans, 'style_contract.json'), contract);
     const createdAt = now();
     const rec: Rec = {
-      id, paths, job: data, o: newOrchestration(createdAt), createdAt, briefExcerpt: job.brief.length > 140 ? `${job.brief.slice(0, 140)}…` : job.brief,
+      id, paths, job: data, o: { ...newOrchestration(createdAt), goal: goalFromBrief(data) }, createdAt, briefExcerpt: job.brief.length > 140 ? `${job.brief.slice(0, 140)}…` : job.brief,
       runner: deps.runnerKind(), account: null, layers: null, hasPreview: false, files: [], logged: 0, abort: null,
+      live: emptyLive(), send: null, pausing: false, guideSeq: 0,
     };
     recs.set(id, rec);
     move(rec, 'ART_DIRECTION_READY', 'server', 'Brief checked; style contract written from the approved plan', ['brief/job.json', 'plans/style_contract.json']);
@@ -884,7 +937,7 @@ ${rulesBlock(rec.job.studioRules)}`;
     // the job may have been stopped or changed while the file was being checked: decide again on what is true now
     const r = rec.o.passCandidate === c ? approvePassRule(rec.o, c.sha256, 'designer', now()) : { ok: false as const, error: 'The job changed while this was being approved. Look again.' };
     if (!r.ok) return fail(409, r.error);
-    rec.o = { ...r.orchestration, runBase: rec.o.productionRuns };
+    rec.o = { ...r.orchestration, runBase: rec.o.productionRuns, questionsThisPass: 0 };
     await writeJson(path.join(rec.paths.approvals, `pass-${c.pass}.json`), { pass: c.pass, gate: passInfo(c.pass).gate, sha256: c.sha256, by: 'designer', at: now() });
     await save(rec);
     enqueue(rec);
@@ -958,6 +1011,7 @@ ${rulesBlock(rec.job.studioRules)}`;
       track(() => conceptRound(rec, note || null), rec);
     } else {
       const registry = unblock(rec.o.registry);
+      if (rec.o.resumeSession && note) rec.o = { ...rec.o, resumeMessage: `${rec.o.resumeMessage ?? 'Continue the run from where you stopped.'}\nThe designer adds: ${note}` };
       rec.o = { ...rec.o, blocker: null, resumeTo: null, registry, runBase: rec.o.productionRuns, corrections: [...openDefects(registry, activeStages(rec.o.pass ?? 'comp')), ...(note ? [`Designer: ${note}`] : [])] };
       await save(rec);
       enqueue(rec);
@@ -1021,6 +1075,137 @@ ${rulesBlock(rec.job.studioRules)}`;
     return ids;
   }
 
+  /* ---------- slice C: the live studio ---------- */
+
+  /** The ask-when-unsure instructions, with the questions left in this pass. */
+  function askBlock(left: number): string {
+    return left > 0
+      ? `ASK WHEN UNSURE: if you are unsure what the designer wants (an ambiguous detail, references that conflict, a choice that changes the look) and the designer's goal above does not answer it, do not guess. Write production/question.json as {"question": "...", "why": "...", "options": ["2 to 4 short options"], "asset": "<asset id or null>"} and end your run there; the designer answers and you continue in this same session. Questions left in this pass: ${left} of ${MAX_QUESTIONS_PER_PASS}. Never ask what the goal card already answers.`
+      : 'ASK WHEN UNSURE: there are no questions left in this pass. Decide from the designer\'s goal and the brief, and say what you decided in the stage report.';
+  }
+
+  /** production/question.json from this run: moved to control/, checked, and kept as the open question (or ignored). */
+  async function takeQuestion(rec: Rec, run: number): Promise<string | null> {
+    const file = path.join(rec.paths.production, 'question.json');
+    if (!existsSync(file)) return null;
+    const kept = path.join(rec.paths.control, `question-run-${run}.json`);
+    await fs.rename(file, kept).catch(() => fs.rm(file, { force: true }));
+    const raw = await fs.readFile(kept, 'utf8').then((t) => JSON.parse(t) as unknown, () => null);
+    const q = parseQuestion(raw, rec.o.registry.map((a) => a.id));
+    const used = rec.o.questionsThisPass ?? 0;
+    const known = q.ok ? alreadyAnswered(rec.o.goal ?? goalFromBrief(rec.job), q.value.question) : null;
+    if (!q.ok || used >= MAX_QUESTIONS_PER_PASS || known !== null) {
+      const why = !q.ok ? q.error : used >= MAX_QUESTIONS_PER_PASS ? 'no questions left in this pass' : `already answered: ${known}`;
+      await fs.appendFile(path.join(rec.paths.logs, 'questions.jsonl'), `${JSON.stringify({ run, at: now(), ignored: why, raw })}\n`).catch(() => undefined);
+      return null;
+    }
+    rec.o = { ...rec.o, question: { ...q.value, run, at: now() }, questionsThisPass: used + 1, resumeSession: rec.live.session };
+    await fs.appendFile(path.join(rec.paths.logs, 'questions.jsonl'), `${JSON.stringify({ run, at: now(), question: q.value })}\n`).catch(() => undefined);
+    return q.value.question;
+  }
+
+  /** Pause: stop the drawing run now; Resume continues the same session. */
+  async function pause(id: string): Promise<ActionResult> {
+    const rec = find(id);
+    if (!rec) return fail(404, 'That job is not there.');
+    if (rec.o.state !== 'PRODUCTION' || !rec.abort) return fail(409, 'Nothing is drawing right now.');
+    rec.pausing = true;
+    rec.abort.abort();
+    return okView(rec);
+  }
+
+  /** "Tell the agent": into the running session when one is drawing, otherwise into the next run. */
+  async function guide(id: string, text: unknown): Promise<ActionResult> {
+    const rec = find(id);
+    if (!rec) return fail(404, 'That job is not there.');
+    const note = cleanNote(text);
+    if (note.length < 3) return fail(400, 'Say what the agent should do.');
+    if (rec.o.state === 'CANCELLED' || rec.o.state === 'DELIVERED') return fail(409, 'This job is finished.');
+    const gid = `g${++rec.guideSeq}`;
+    const live = rec.send ? rec.send(guidanceText(gid, note)) : false;
+    rec.live = { ...rec.live, guidance: [...rec.live.guidance, { id: gid, text: note, at: now(), status: live ? 'sent' as const : 'queued' as const, reply: null, mode: live ? 'live' as const : 'next-run' as const }].slice(-20) };
+    if (!live) rec.o = { ...rec.o, pendingChanges: [...(rec.o.pendingChanges ?? []), `Designer guidance: ${note}`].slice(-10) };
+    await fs.appendFile(path.join(rec.paths.logs, 'guidance.jsonl'), `${JSON.stringify({ id: gid, at: now(), live, text: note })}\n`).catch(() => undefined);
+    await save(rec);
+    return okView(rec);
+  }
+
+  /** The designer answers the agent's question: saved on the goal card, then the same session continues. */
+  async function answer(id: string, raw: { answer?: unknown; saveForSkill?: unknown }): Promise<ActionResult> {
+    const rec = find(id);
+    if (!rec) return fail(404, 'That job is not there.');
+    const q = rec.o.question;
+    if (rec.o.state !== 'HUMAN_INTERVENTION_REQUIRED' || !q) return fail(409, 'There is no question waiting for you.');
+    const a = cleanNote(raw.answer, 300);
+    if (!a) return fail(400, 'Give an answer.');
+    rec.o = {
+      ...rec.o, question: null, goal: addAnswer(rec.o.goal ?? goalFromBrief(rec.job), q.question, a),
+      resumeMessage: `The designer answered your question "${q.question}": ${a}\nContinue the run from where you stopped, using this answer.`,
+    };
+    if (raw.saveForSkill === true) await gateFeedback(rec, null, `When unsure about "${q.question}", the designer chose: ${a}`, { source: 'change' });
+    await continueJob(rec, '', 'designer');
+    return okView(rec);
+  }
+
+  /** The designer edits the goal card; it applies from the next run. */
+  async function setGoal(id: string, raw: unknown): Promise<ActionResult> {
+    const rec = find(id);
+    if (!rec) return fail(404, 'That job is not there.');
+    const g = cleanGoal(raw);
+    if (!g.ok) return fail(400, g.error);
+    rec.o = { ...rec.o, goal: g.value };
+    await save(rec);
+    return okView(rec);
+  }
+
+  /** The saved stage checkpoints on disk (production/checkpoints/<asset>/<stage>/<run>/<file>), oldest first. */
+  async function checkpoints(id: string): Promise<CheckpointRef[]> {
+    const rec = find(id);
+    if (!rec) return [];
+    const base = path.join(rec.paths.production, 'checkpoints');
+    const out: CheckpointRef[] = [];
+    const dirs = async (d: string) => (await fs.readdir(d, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory()).map((e) => e.name);
+    for (const asset of rec.o.registry.map((a) => a.id)) {
+      for (const stage of await dirs(path.join(base, asset))) {
+        if (!(STAGES as readonly string[]).includes(stage)) continue;
+        for (const r of await dirs(path.join(base, asset, stage))) {
+          if (!/^[1-9][0-9]{0,4}$/.test(r)) continue;
+          for (const e of await fs.readdir(path.join(base, asset, stage, r), { withFileTypes: true }).catch(() => [])) {
+            if (e.isFile() && /\.(ai|psd|pcraft|vcraft|svg)$/i.test(e.name)) out.push({ asset, stage: stage as Stage, run: Number(r), file: `checkpoints/${asset}/${stage}/${r}/${e.name}` });
+          }
+        }
+      }
+    }
+    return out.sort((a, b) => a.run - b.run || STAGES.indexOf(a.stage) - STAGES.indexOf(b.stage) || a.asset.localeCompare(b.asset));
+  }
+
+  /** Restore one asset to a saved checkpoint and redo it from the next stage (only a checkpoint from the list). */
+  async function rewind(id: string, cp: unknown, note: unknown): Promise<ActionResult> {
+    const rec = find(id);
+    if (!rec) return fail(404, 'That job is not there.');
+    const c = (cp && typeof cp === 'object' ? cp : {}) as Partial<CheckpointRef>;
+    const known = (await checkpoints(id)).find((x) => x.asset === c.asset && x.stage === c.stage && x.run === c.run && x.file === c.file);
+    if (!known) return fail(400, 'That checkpoint is not in this job’s timeline.');
+    return reopenWith(rec, rewindRule(rec.o, known, cleanNote(note), now()));
+  }
+
+  /** Redo one stage of one asset with the designer's note; every other asset stays locked. */
+  async function redoPart(id: string, raw: { asset?: unknown; stage?: unknown; note?: unknown }): Promise<ActionResult> {
+    const rec = find(id);
+    if (!rec) return fail(404, 'That job is not there.');
+    if (!(STAGES as readonly unknown[]).includes(raw.stage) || typeof raw.asset !== 'string') return fail(400, 'Pick an asset and a stage.');
+    return reopenWith(rec, redoPartRule(rec.o, { asset: raw.asset, stage: raw.stage as Stage, note: cleanNote(raw.note) }, now()));
+  }
+
+  async function reopenWith(rec: Rec, r: ReturnType<typeof rewindRule>): Promise<ActionResult> {
+    if (!r.ok) return fail(409, r.error);
+    rec.o = { ...r.orchestration, question: null, questionsThisPass: 0, resumeSession: null, resumeMessage: null };
+    rec.hasPreview = false;
+    await save(rec);
+    enqueue(rec);
+    return okView(rec);
+  }
+
   async function cancel(id: string): Promise<ActionResult> {
     const rec = find(id);
     if (!rec) return fail(404, 'That job is not there.');
@@ -1042,6 +1227,9 @@ ${rulesBlock(rec.job.studioRules)}`;
       return rec ? view(rec) : undefined;
     },
     list: (): JobView[] => [...recs.values()].map(view),
+    pause, guide, answer, setGoal, checkpoints, rewind, redoPart,
+    /** what the agent of this job is doing now (in memory), or undefined */
+    live: (id: string): LiveState | undefined => find(id)?.live,
     /** jobs found on disk whose files could not be read (shown to the designer, never silently dropped) */
     unreadable: () => [...unreadable],
     has: (id: string) => recs.has(id),

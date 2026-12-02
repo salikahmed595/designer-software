@@ -41,3 +41,35 @@ describe('runProcess', () => {
     expect(await fs.readFile(log, 'utf8')).toBe('hello');
   });
 });
+
+// Slice C: a live run keeps stdin open (claude -p --input-format stream-json); the server can send messages mid-run.
+describe('runProcess live channel', () => {
+  // a stand-in for claude: echoes each stdin line back (like --replay-user-messages) and ends with a result after the 2nd
+  const FAKE = `const rl=require('readline').createInterface({input:process.stdin});let n=0;console.log(JSON.stringify({type:'system',subtype:'init',session_id:'s-1'}));rl.on('line',(l)=>{n++;const m=JSON.parse(l);console.log(JSON.stringify({type:'user',isReplay:true,message:m.message}));if(n===2)console.log(JSON.stringify({type:'result',subtype:'success'}))});rl.on('close',()=>process.exit(0))`;
+
+  it('sends the prompt as a stream-json message, delivers a message mid-run, and ends stdin on the result', async () => {
+    const lines: string[] = [];
+    let write: ((text: string) => boolean) | null = null;
+    const live = {
+      onLine: (l: string) => {
+        lines.push(l);
+        if (lines.length === 2 && write) write('guide me');
+      },
+      attach: (w: ((text: string) => boolean) | null) => { write = w; },
+    };
+    const log = path.join(tmp, 'log.txt');
+    const code = await runProcess(process.execPath, ['-e', FAKE], tmp, 'first prompt', 20_000, log, undefined, undefined, live);
+    expect(code).toBe(0);
+    const texts = lines.map((l) => JSON.parse(l)).filter((e) => e.type === 'user').map((e) => e.message.content[0].text);
+    expect(texts).toEqual(['first prompt', 'guide me']);
+    expect(write).toBeNull(); // detached after the run
+    expect(await fs.readFile(log, 'utf8')).toMatch(/"type":"result"/);
+  }, 30_000);
+
+  // Found in the real slice C run (claude 2.1.330): "type" is not the first key of the result line.
+  it('ends stdin on a result line whatever the key order', async () => {
+    const script = `const rl=require('readline').createInterface({input:process.stdin});rl.on('line',()=>console.log(JSON.stringify({ttft_ms:5,uuid:'u',type:'result',subtype:'success'})));rl.on('close',()=>process.exit(0))`;
+    const code = await runProcess(process.execPath, ['-e', script], tmp, 'go', 8_000, null, undefined, undefined, { onLine: () => undefined, attach: () => undefined });
+    expect(code).toBe(0); // null would mean it hung until the timeout
+  }, 15_000);
+});

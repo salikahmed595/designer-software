@@ -15,6 +15,7 @@
  */
 import { isBlocking, jsonObjectIn, normaliseDefect, readCliResult, type StructureReport } from './quality';
 import { briefForAI } from './brief-refine';
+import type { AgentQuestion, GoalCard } from './studio-live';
 
 export const JOB_STATES = [
   'BRIEF_PENDING', 'ART_DIRECTION_READY', 'CONCEPT_GENERATING', 'CONCEPT_QA', 'CONCEPT_REVIEW', 'CONCEPT_APPROVED',
@@ -232,6 +233,15 @@ export interface Orchestration {
   limitPaused?: boolean;
   /** the designer's change requests made while a run was drawing; they go into the next drawing run */
   pendingChanges?: string[];
+  /** slice C: the designer's goal card, prepended to every agent run of the job */
+  goal?: GoalCard;
+  /** slice C: the agent's open question (the job waits for the designer's answer) */
+  question?: (AgentQuestion & { run: number; at: number }) | null;
+  /** questions the agent asked in this pass (capped) */
+  questionsThisPass?: number;
+  /** the drawing session the next run continues (after Pause or an answer), and what it is told */
+  resumeSession?: string | null;
+  resumeMessage?: string | null;
 }
 
 export function newOrchestration(at: number): Orchestration {

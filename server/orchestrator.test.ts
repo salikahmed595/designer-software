@@ -1053,7 +1053,11 @@ describe('designer feedback from the gates, and approved lessons in the drawing 
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
     expect(asked[0]).toEqual(['universal-artwork-production-agent', '2d-pfp']);
-    expect(s.creatorRuns[0].prompt.startsWith('Designer lessons for "2d-pfp": - four fingers')).toBe(true);
+    // slice C: the designer's goal card comes first; the approved lessons come before the drawing instructions
+    const prompt = s.creatorRuns[0].prompt;
+    expect(prompt.startsWith("DESIGNER'S GOAL")).toBe(true);
+    expect(prompt.indexOf('Designer lessons for "2d-pfp": - four fingers')).toBeGreaterThan(0);
+    expect(prompt.indexOf('Designer lessons for "2d-pfp"')).toBeLessThan(prompt.indexOf('pass 1 of 3'));
   });
 });
 
@@ -1221,5 +1225,229 @@ describe('bug audit: cancel, stale preview, approval race, unreadable jobs', () 
     await again.orch.ready;
     expect(again.orch.get(id)).toBeUndefined();
     expect(again.orch.unreadable()).toEqual([{ id, error: expect.stringMatching(/could not be read/) }]);
+  });
+});
+
+// Slice C: live studio — goal card, ask when unsure, live guidance, pause/resume, rewind and redo one part.
+describe('live studio (slice C)', () => {
+  const REFINED = '## Must have\n- Orange fur [client]\n\n## Must avoid\n- Gold trim [client]';
+  const init = (run: CreatorRun, session: string) => run.live?.onLine(JSON.stringify({ type: 'system', subtype: 'init', session_id: session }));
+  const waitFor = async (f: () => boolean) => {
+    for (let i = 0; i < 200 && !f(); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(f()).toBe(true);
+  };
+
+  it('the goal card comes from the refined brief, starts every drawing prompt, and an edit applies from the next run', async () => {
+    const s = setup();
+    const id = await toConceptReview(s, { ...JOB, refinedBrief: REFINED });
+    expect(s.orch.get(id)!.orchestration!.goal).toEqual({ mustHave: ['Orange fur'], mustAvoid: ['Gold trim'], answers: [], locks: [] });
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect(s.creatorRuns[0].prompt.startsWith("DESIGNER'S GOAL")).toBe(true);
+    expect(s.creatorRuns[0].prompt).toContain('- Gold trim');
+    expect((await s.orch.setGoal(id, { mustHave: ['Orange fur', 'Green eyes'], mustAvoid: [], answers: [], locks: ['Background'] })).ok).toBe(true);
+    expect((await s.orch.setGoal(id, { mustHave: 'x' })).ok).toBe(false);
+    await gates(s, id);
+    expect(s.creatorRuns[1].prompt).toContain('- Green eyes');
+    expect(s.creatorRuns[1].prompt).toMatch(/Locked \(do not change\):\n- Background/);
+  });
+
+  it('ask when unsure: a question pauses the job, the answer resumes the same session and is never asked again', async () => {
+    let asked = 0;
+    const s = setup({
+      runCreator: async (run) => {
+        s.creatorRuns.push(run);
+        init(run, 'sess-1');
+        if (asked === 0) {
+          asked++;
+          await fs.writeFile(path.join(run.paths.production, 'question.json'), JSON.stringify({ question: 'Helmet on or off?', why: 'The references conflict', options: ['On', 'Off'], asset: 'fox' }));
+          return { exitCode: 0, account: null };
+        }
+        return mockCreate(run);
+      },
+    });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    let o = s.orch.get(id)!.orchestration!;
+    expect(o.state).toBe('HUMAN_INTERVENTION_REQUIRED');
+    expect(o.question).toMatchObject({ question: 'Helmet on or off?', options: ['On', 'Off'], asset: 'fox' });
+    expect(o.questionsThisPass).toBe(1);
+    expect(s.verifierRuns).toHaveLength(0);
+    expect(existsSync(path.join(tmp, 'jobs', id, 'production', 'question.json'))).toBe(false); // moved to control/
+    expect((await s.orch.answer(id, { answer: '' })).ok).toBe(false);
+    expect((await s.orch.answer(id, { answer: 'Off', saveForSkill: true })).ok).toBe(true);
+    await s.orch.idle();
+    o = s.orch.get(id)!.orchestration!;
+    expect(o.question).toBeNull();
+    expect(o.goal?.answers).toEqual([{ question: 'Helmet on or off?', answer: 'Off' }]);
+    const resumed = s.creatorRuns[1];
+    expect(resumed.resumeSession).toBe('sess-1');
+    expect(resumed.prompt).toMatch(/Helmet on or off\?[\s\S]*Off/);
+    expect(o.state).toBe('PASS_REVIEW');
+  });
+
+  it('questions are capped per pass; past the cap the agent is told to decide, and a question file is ignored', async () => {
+    const s = setup({
+      runCreator: async (run) => {
+        s.creatorRuns.push(run);
+        await fs.writeFile(path.join(run.paths.production, 'question.json'), JSON.stringify({ question: `Q${s.creatorRuns.length}?`, why: '', options: ['a', 'b'], asset: null }));
+        return s.creatorRuns.length > 3 ? mockCreate(run) : { exitCode: 0, account: null };
+      },
+    });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    for (let i = 0; i < 3; i++) {
+      expect(s.orch.get(id)!.orchestration!.question).not.toBeNull();
+      await s.orch.answer(id, { answer: 'a' });
+      await s.orch.idle();
+    }
+    expect(s.creatorRuns[3].prompt).toMatch(/no questions left/i);
+    expect(s.orch.get(id)!.orchestration!.state).toBe('PASS_REVIEW');
+  });
+
+  it('guidance during a run goes into the running session; it is marked read and answered from the agent output', async () => {
+    let release!: () => void;
+    let live: CreatorRun['live'];
+    const s = setup({
+      runCreator: async (run) => {
+        s.creatorRuns.push(run);
+        live = run.live;
+        init(run, 'sess-g');
+        await new Promise<void>((r) => (release = r));
+        return mockCreate(run);
+      },
+    });
+    const sent: string[] = [];
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await waitFor(() => !!live);
+    live!.attach((t) => {
+      sent.push(t);
+      return true;
+    });
+    const r = await s.orch.guide(id, 'Make the eyes bigger');
+    expect(r.ok).toBe(true);
+    expect(sent[0]).toMatch(/^\[Designer guidance g1\] Make the eyes bigger/);
+    expect(s.orch.live(id)!.guidance[0]).toMatchObject({ id: 'g1', status: 'sent', mode: 'live' });
+    live!.onLine(JSON.stringify({ type: 'user', isReplay: true, message: { content: [{ type: 'text', text: sent[0] }] } }));
+    live!.onLine(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Enlarging the eyes now.' }] } }));
+    expect(s.orch.live(id)!.guidance[0]).toMatchObject({ status: 'answered', reply: 'Enlarging the eyes now.' });
+    expect(s.orch.live(id)!.session).toBe('sess-g');
+    release();
+    await s.orch.idle();
+  });
+
+  it('guidance with no run going waits for the next run', async () => {
+    const s = setup();
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect((await s.orch.guide(id, 'Warmer shadows')).ok).toBe(true);
+    expect(s.orch.live(id)!.guidance[0]).toMatchObject({ status: 'queued', mode: 'next-run' });
+    await s.orch.approvePass(id, s.orch.get(id)!.orchestration!.passCandidate!.sha256);
+    await s.orch.idle();
+    const job = await readJson(path.join(s.creatorRuns[1].paths.production, 'job.json'));
+    expect((job.corrections as string[]).join(' ')).toMatch(/Warmer shadows/);
+  });
+
+  it('Pause stops the run; Resume continues the same session', async () => {
+    let signal: AbortSignal | undefined;
+    const s = setup({
+      runCreator: async (run) => {
+        s.creatorRuns.push(run);
+        init(run, 'sess-p');
+        if (s.creatorRuns.length === 1) {
+          signal = run.signal;
+          await new Promise<void>((r) => run.signal.addEventListener('abort', () => r()));
+          return { exitCode: null, account: null };
+        }
+        return mockCreate(run);
+      },
+    });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await waitFor(() => !!signal);
+    expect((await s.orch.pause(id)).ok).toBe(true);
+    await s.orch.idle();
+    expect(signal!.aborted).toBe(true);
+    expect(s.orch.get(id)!.orchestration!).toMatchObject({ state: 'HUMAN_INTERVENTION_REQUIRED', blocker: expect.stringMatching(/paused/i) });
+    expect((await s.orch.resume(id, '')).ok).toBe(true);
+    await s.orch.idle();
+    expect(s.creatorRuns[1].resumeSession).toBe('sess-p');
+    expect(s.orch.get(id)!.orchestration!.state).toBe('PASS_REVIEW');
+    expect((await s.orch.pause(id)).ok).toBe(false); // nothing is drawing now
+  });
+
+  // Found in the real slice C run: the verifier rejected the cream inner ears the designer had asked for,
+  // because it only saw the preview. The designer's goal and answers must reach the reviewers too.
+  it('the verifier and the final reviewer see the designer’s goal and answers', async () => {
+    const s = setup();
+    const id = await toConceptReview(s, { ...JOB, refinedBrief: REFINED });
+    await s.orch.setGoal(id, { mustHave: ['Orange fur'], mustAvoid: ['Gold trim'], answers: [{ question: 'Inner ears?', answer: 'Cream white' }], locks: [] });
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    await gates(s, id);
+    expect(s.verifierRuns[0].brief).toMatch(/Inner ears\? → Cream white/);
+    expect(s.verifierRuns[0].brief).toMatch(/outranks the preview/i);
+    expect(s.reviewRuns.at(-1)!.brief).toMatch(/Inner ears\? → Cream white/);
+  });
+
+  // Found in the real slice C run: the agent wrote its question, then the designer pressed Pause.
+  it('a question written before a Pause is still shown, and the session is kept', async () => {
+    let signal: AbortSignal | undefined;
+    const s = setup({
+      runCreator: async (run) => {
+        s.creatorRuns.push(run);
+        init(run, 'sess-q');
+        await fs.writeFile(path.join(run.paths.production, 'question.json'), JSON.stringify({ question: 'Ears white or brown?', why: '', options: ['White', 'Brown'], asset: 'fox' }));
+        signal = run.signal;
+        await new Promise<void>((r) => run.signal.addEventListener('abort', () => r()));
+        return { exitCode: null, account: null };
+      },
+    });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await waitFor(() => !!signal);
+    await s.orch.pause(id);
+    await s.orch.idle();
+    expect(s.orch.get(id)!.orchestration!).toMatchObject({ state: 'HUMAN_INTERVENTION_REQUIRED', question: { question: 'Ears white or brown?' }, resumeSession: 'sess-q' });
+  });
+
+  it('rewind: the timeline lists the saved checkpoints; restoring one redoes only that asset from the next stage', async () => {
+    const s = setup();
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    await gates(s, id);
+    expect(state(s.orch, id)).toBe('FINAL_REVIEW');
+    const timeline = await s.orch.checkpoints(id);
+    expect(timeline.map((c) => `${c.asset}/${c.stage}/${c.run}`)).toEqual(expect.arrayContaining(['fox/comp/1', 'fox/color/2', 'fox/sketch/3', 'background/line_art/3']));
+    expect((await s.orch.rewind(id, { asset: 'fox', stage: 'color', run: 2, file: '../../etc/passwd' }, '')).ok).toBe(false);
+    const before = s.creatorRuns.length;
+    const r = await s.orch.rewind(id, timeline.find((c) => c.asset === 'fox' && c.stage === 'color')!, 'The line art lost the cape');
+    expect(r.ok).toBe(true);
+    await s.orch.idle();
+    expect(s.creatorRuns.length).toBe(before + 1);
+    const job = await readJson(path.join(s.creatorRuns[before].paths.production, 'job.json'));
+    expect((job.corrections as string[]).join(' ')).toMatch(/checkpoints\/fox\/color\/2\/fox\.ai[\s\S]*only/);
+    expect(job.passStages).toEqual(['sketch', 'line_art']);
+    expect(s.verifierRuns.at(-1)!.items.every((i) => i.asset === 'fox')).toBe(true);
+    expect(state(s.orch, id)).toBe('PASS_REVIEW');
+  });
+
+  it('redo one part: one asset and stage with the note, the rest kept', async () => {
+    const s = setup();
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    await gates(s, id);
+    const r = await s.orch.redoPart(id, { asset: 'fox', stage: 'line_art', note: 'Redo the line art of the hands only' });
+    expect(r.ok).toBe(true);
+    await s.orch.idle();
+    const items = s.verifierRuns.at(-1)!.items;
+    expect(items.map((i) => `${i.asset}/${i.stage}`)).toEqual(['fox/line_art']);
+    expect(items[0].defectsBefore.join(' ')).toMatch(/hands only/);
   });
 });

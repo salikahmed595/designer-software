@@ -105,10 +105,23 @@ async function fakeClaude(reply: unknown, raw?: string): Promise<{ bin: string; 
   const dir = await fs.mkdtemp(path.join(tmp, 'fake-claude-'));
   const script = path.join(dir, 'fake.mjs');
   const seenFile = path.join(dir, 'seen.json');
-  await fs.writeFile(script, `import { readFileSync, writeFileSync } from 'node:fs';
-const prompt = readFileSync(0, 'utf8');
-writeFileSync(${JSON.stringify(seenFile)}, JSON.stringify({ args: process.argv.slice(2), prompt, noClaudeMd: process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS ?? null }));
-process.stdout.write(${raw === undefined ? `JSON.stringify({ type: 'result', is_error: false, result: ${JSON.stringify(JSON.stringify(reply))} }) + String.fromCharCode(10)` : JSON.stringify(raw)});
+  // Like the real CLI: with --input-format stream-json it answers the first message without waiting for stdin to close.
+  await fs.writeFile(script, `import { writeFileSync } from 'node:fs';
+const streaming = process.argv.includes('stream-json') && process.argv[process.argv.indexOf('--input-format') + 1] === 'stream-json';
+let input = '';
+let done = false;
+const answer = (prompt) => {
+  if (done) return;
+  done = true;
+  writeFileSync(${JSON.stringify(seenFile)}, JSON.stringify({ args: process.argv.slice(2), prompt, noClaudeMd: process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS ?? null }));
+  process.stdout.write(${raw === undefined ? `JSON.stringify({ type: 'result', is_error: false, result: ${JSON.stringify(JSON.stringify(reply))} }) + String.fromCharCode(10)` : JSON.stringify(raw)});
+};
+process.stdin.on('data', (d) => {
+  input += d;
+  const nl = input.indexOf(String.fromCharCode(10));
+  if (streaming && nl >= 0) answer(JSON.parse(input.slice(0, nl)).message.content[0].text);
+});
+process.stdin.on('end', () => answer(input));
 `);
   const bin = process.platform === 'win32' ? path.join(dir, 'claude.cmd') : path.join(dir, 'claude');
   await fs.writeFile(bin, process.platform === 'win32' ? `@"${process.execPath}" "${script}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
@@ -169,6 +182,17 @@ describe('the drawing agent’s command line follows the job’s apps', () => {
     expect(tools(a)).not.toMatch(/mcp__photoshop|mcp__illustrator/);
     expect(denied(a)).toMatch(/mcp__vectorcraft__screenshot/);
     expect(a).toContain('--strict-mcp-config');
+  });
+
+  it('slice C: a live session (stream-json in and out, the designer guidance echoed back), resumed only with a real session id', () => {
+    const a = creatorArgs(acct, { files, job: {} } as never);
+    expect(a.join(' ')).toContain('--input-format stream-json');
+    expect(a.join(' ')).toContain('--output-format stream-json');
+    expect(a).toContain('--replay-user-messages');
+    expect(a).not.toContain('--resume');
+    const r = creatorArgs(acct, { files, job: {}, resumeSession: '0b6f3a52-1c2d-4e5f-8a9b-0c1d2e3f4a5b' } as never);
+    expect(r.slice(r.indexOf('--resume'), r.indexOf('--resume') + 2)).toEqual(['--resume', '0b6f3a52-1c2d-4e5f-8a9b-0c1d2e3f4a5b']);
+    expect(creatorArgs(acct, { files, job: {}, resumeSession: 'x" & del *' } as never)).not.toContain('--resume');
   });
 });
 

@@ -7,10 +7,11 @@ import { useState } from 'react';
 import {
   PASSES, STAGES, STAGE_LABEL, passInfo, thumbnailChoices, type JobState, type Orchestration, type StageStatus,
 } from '../state/orchestration';
-import type { JobView } from '../state/production';
+import { ORCHESTRATION_SKILL, type JobView } from '../state/production';
+import { LiveStudio, type LiveAction } from './LiveJob';
 import { appFor, engineOf } from '../state/engines';
 
-export type JobAction = 'concept/approve' | 'concept/reject' | 'pass/approve' | 'pass/reject' | 'final/approve' | 'final/reject' | 'resume' | 'cancel' | 'change';
+export type JobAction = 'concept/approve' | 'concept/reject' | 'pass/approve' | 'pass/reject' | 'final/approve' | 'final/reject' | 'resume' | 'cancel' | 'change' | LiveAction;
 export type Act = (id: string, action: JobAction, body?: Record<string, unknown>) => Promise<void>;
 
 const PHASES = ['Brief', 'Concept', 'Production', 'Review', 'Delivery'] as const;
@@ -123,7 +124,11 @@ export function OrchestratedJob({ job, act }: { job: JobView & { orchestration: 
         </section>
       )}
 
-      {o.state === 'HUMAN_INTERVENTION_REQUIRED' && (
+      {o.concept.locked && !finished && (
+        <LiveStudio jobId={job.id} o={o} busy={busy} act={(action, body) => run(action, body)} skill={job.skills.find((s) => s.name !== ORCHESTRATION_SKILL)?.name ?? null} />
+      )}
+
+      {o.state === 'HUMAN_INTERVENTION_REQUIRED' && !o.question && (
         <section className="orch-blocker" aria-label="Needs you">
           <p role="alert">{o.blocker}</p>
           <Feedback label="Note for the next attempt (optional)" button="Resume" onSend={(feedback) => run('resume', { feedback })} />
