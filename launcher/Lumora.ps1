@@ -72,11 +72,22 @@ try { $auth = (& claude auth status 2>$null | Out-String) | ConvertFrom-Json } c
 if (-not $auth -or -not $auth.loggedIn) { Stop-WithMessage 'Claude is not signed in on this computer. Open a terminal, run: claude auth login   and sign in with your Claude subscription. Then click Lumora again.' 4 }
 if ($auth.authMethod -ne 'claude.ai') { Stop-WithMessage "Claude is signed in with '$($auth.authMethod)', not with a Claude subscription. Run: claude auth logout   then: claude auth login   and choose your Claude subscription." 4 }
 
-# 4. Photoshop and Illustrator: not needed to open the studio, needed to draw. Noted in the log only.
-$adobe = @(Get-Process -Name 'Photoshop', 'Illustrator' -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName } | Select-Object -Unique)
-Write-Log "checks passed; plan=$($auth.subscriptionType); adobe running: $($adobe -join ', ')"
+# 4. Photoshop and Illustrator: not needed to open the studio (the Jobs screen says which drawing apps are ready),
+#    needed to draw. Where Creative Cloud installs them; reported, never a reason to stop.
+function Find-AdobeApp([string]$folder, [string]$exe) {
+  foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }) {
+    $hit = Get-ChildItem (Join-Path $base 'Adobe') -Directory -Filter "$folder*" -ErrorAction SilentlyContinue |
+      ForEach-Object { Get-ChildItem $_.FullName -Recurse -Depth 4 -Filter $exe -ErrorAction SilentlyContinue } | Select-Object -First 1
+    if ($hit) { return $hit.FullName }
+  }
+  return $null
+}
+$apps = [ordered]@{ Photoshop = Find-AdobeApp 'Adobe Photoshop' 'Photoshop.exe'; Illustrator = Find-AdobeApp 'Adobe Illustrator' 'Illustrator.exe' }
+$open = @(Get-Process -Name 'Photoshop', 'Illustrator' -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName } | Select-Object -Unique)
+$adobeReport = ($apps.Keys | ForEach-Object { "${_}: $(if ($apps[$_]) { "installed$(if ($open -contains $_) { ', open' })" } else { 'not found' })" }) -join '; '
+Write-Log "checks passed; plan=$($auth.subscriptionType); $adobeReport"
 
-if ($CheckOnly) { Write-Output "OK: signed in with the Claude subscription ($($auth.subscriptionType)). Adobe apps open: $(if ($adobe.Count) { $adobe -join ', ' } else { 'none' })."; exit 0 }
+if ($CheckOnly) { Write-Output "OK: signed in with the Claude subscription ($($auth.subscriptionType)). $adobeReport."; exit 0 }
 
 # 5. Start the studio on this computer only (the address is fixed in vite.config.ts), unless it is already running.
 if (-not (Test-Up)) {

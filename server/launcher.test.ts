@@ -46,6 +46,20 @@ describe('desktop launcher', () => {
     expect(r.stdout + r.stderr).not.toContain('sk-test-DO-NOT-PRINT');
   });
 
+  it.runIf(windows)('reports whether Photoshop and Illustrator are installed and open (drawing needs them; opening the studio does not)', () => {
+    const r = check({});
+    // on a PC that is not signed in the check stops earlier; this PC is signed in with the subscription
+    if (r.status !== 0) return expect(r.stdout).toMatch(/BLOCKED/);
+    expect(r.stdout).toMatch(/Photoshop: (installed|not found)/);
+    expect(r.stdout).toMatch(/Illustrator: (installed|not found)/);
+  });
+
+  it('looks for the Adobe apps where Creative Cloud installs them, and never blocks on them', () => {
+    expect(text()).toMatch(/Adobe Photoshop/);
+    expect(text()).toMatch(/Adobe Illustrator/);
+    expect(text()).not.toMatch(/Stop-WithMessage[^\n]*(Photoshop|Illustrator)/);
+  });
+
   it.runIf(windows)('a second account token stops it too', () => {
     const r = check({ CLAUDE_CODE_OAUTH_TOKEN: 'tok-DO-NOT-PRINT' });
     expect(r.status).toBe(2);
