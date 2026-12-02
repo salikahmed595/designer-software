@@ -1,0 +1,43 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+/**
+ * Regression guard for the owner decision of 2026-12-02: Lumora runs on the Claude subscription only.
+ * No source file may bring back a pay-per-use path (an API key, bare mode, a gateway or another provider).
+ */
+const FORBIDDEN: Array<[RegExp, string]> = [
+  [/api\.openai\.com/, "a call to the OpenAI API"],
+  [/LUMORA_CONCEPT_ENGINE/, "the paid concept engine switch"],
+  [/["'`]--bare["'`]/, "Claude Code bare mode (it has no subscription path)"],
+  [/kind === ["'`]apikey["'`]/, "an API-key account"],
+  [/env\.ANTHROPIC_API_KEY\s*=/, "setting an Anthropic API key for a run"],
+  [/api\.anthropic\.com/, "a direct call to the Anthropic API"],
+];
+
+async function sources(dir: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const e of await fs.readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) out.push(...(await sources(full)));
+    else if (/\.(ts|tsx|mjs)$/.test(e.name) && !/\.test\.(ts|tsx|mjs)$/.test(e.name)) out.push(full);
+  }
+  return out;
+}
+
+describe("subscription only (no paid path in the source)", () => {
+  it("has no pay-per-use code in server/, src/ or scripts/", async () => {
+    const files = (await Promise.all(["server", "src", "scripts"].map((d) => sources(path.resolve(d))))).flat();
+    expect(files.length).toBeGreaterThan(30);
+    const found: string[] = [];
+    for (const file of files) {
+      const text = await fs.readFile(file, "utf8");
+      for (const [re, what] of FORBIDDEN) if (re.test(text)) found.push(`${path.relative(process.cwd(), file)}: ${what}`);
+    }
+    expect(found).toEqual([]);
+  });
+
+  it("the OpenAI engine file is gone", async () => {
+    await expect(fs.stat(path.resolve("server/openai.ts"))).rejects.toThrow();
+  });
+});

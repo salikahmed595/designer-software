@@ -39,7 +39,7 @@ npm run build
 The app enforces `skill/universal-artwork-production-agent/SKILL.md` for every job. The server, not the LLM, makes every state change: `src/state/orchestration.ts` holds the rules and `server/orchestrator.ts` runs them. The states are `BRIEF_PENDING → ART_DIRECTION_READY → CONCEPT_GENERATING → CONCEPT_QA → CONCEPT_REVIEW → CONCEPT_APPROVED → ASSET_PLANNING → PRODUCTION → STAGE_VERIFYING → (STAGE_CORRECTING) → ASSEMBLY → FINAL_QA → FINAL_REVIEW → EXPORTING → DELIVERED`, plus `HUMAN_INTERVENTION_REQUIRED` and `CANCELLED`. Only the designer can approve, reject, resume or cancel. Every change is saved with its reason and evidence in `status.json` and `logs/transitions.jsonl`.
 
 0. **Brief, references and studio rules.** The brief can carry a main reference plus up to 5 more (character, background, style or other), each with its role. `production/rules.md` (or `LUMORA_RULES_FILE`) holds the studio rules: what to make, what must never be in it, errors to avoid. They are snapshotted into each job (`brief/rules.md`) and given to the preview, the drawing agent and both reviewers.
-1. **Three thumbnails ("reverse engineering").** Each round makes three options (A: the most direct answer to the brief, B: a different composition, C: a bolder colour/light mood). By default Claude draws each one as SVG in a read-only run (no write tools, no connectors; it only returns JSON): one SVG per asset plus the merged design. The server sanitises every SVG (no scripts, external links, images or foreign content), merges the assets into named groups and rasterises them with Chrome (JavaScript off, network blocked). Everything goes to `concepts/reference_only/concept-vN/` (`final.svg`, `assets/<id>.svg|png`). No paid image API is used. `LUMORA_CONCEPT_ENGINE=openai` switches back to the OpenAI Images concept (`server/openai.ts`). An option that fails its checks 4 times is left out; if all three fail, the job asks a human.
+1. **Three thumbnails ("reverse engineering").** Each round makes three options (A: the most direct answer to the brief, B: a different composition, C: a bolder colour/light mood). By default Claude draws each one as SVG in a read-only run (no write tools, no connectors; it only returns JSON): one SVG per asset plus the merged design. The server sanitises every SVG (no scripts, external links, images or foreign content), merges the assets into named groups and rasterises them with Chrome (JavaScript off, network blocked). Everything goes to `concepts/reference_only/concept-vN/` (`final.svg`, `assets/<id>.svg|png`). No paid image API is used. There is no other concept engine. An option that fails its checks 4 times is left out; if all three fail, the job asks a human.
 2. **The designer picks one.** In **Jobs**, the designer sees the three thumbnails and picks one (any option of the newest round that passed its checks), or asks for changes, which makes a new round of three that answers the note. On approval the version and its sha256 are locked (`approvals/concept.json`). If the file changes later, production is refused.
 3. **Production gate.** No drawing agent runs before approval. Each run loads `universal-artwork-production-agent` first, then the style skills, and works **only** in `production/`. The concept is never reachable from there:
    - The per-job Photoshop/Illustrator connectors are started with `--allowed-root <job>/production`, so `place` / `doc_open` of the concept is refused by the connector itself. A test proves this against the real connectors.
@@ -60,7 +60,7 @@ The app enforces `skill/universal-artwork-production-agent/SKILL.md` for every j
 
 Restarts: a job that was running when the app stopped is marked "Interrupted" and waits for **Resume**. **Cancel** stops the agent.
 
-**The OpenAI key** is read on the server for each request, from `OPENAI_API_KEY`, the file named by `LUMORA_OPENAI_KEY_FILE`, the repo root `.env.txt` or `.env`, or `studio-frontend/.env` (form `name: sk-...` or `OPENAI_API_KEY=sk-...`). It is never written to job files, prompts or logs, never sent to the browser, and removed from any error text. The health line shows only where it was found.
+**Subscription only (owner decision, 2026-12-02).** Every Claude run is the unmodified `claude` CLI, signed in with this PC login (or a backup subscription token, see below). Lumora has no pay-per-use path: no Anthropic API key, no bare mode, no gateway, no OpenAI. Each run starts with `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, the Bedrock/Vertex switches and `OPENAI_API_KEY` removed from its environment (`server/accounts.ts`). At startup a preflight refuses to start any run while `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` is set, or while `~/.claude/settings.json` has an `apiKeyHelper`, and the Jobs screen says how to remove it. The header shows a **Subscription only** badge. One thing Lumora cannot check for you: on claude.ai, keep **usage credits OFF** (Settings → Usage), or going over your plan limit can draw paid credits.
 
 ### Hand-made (the client's own design, drawn by a person — never generated)
 
@@ -129,12 +129,8 @@ A job runs on this computer's Claude login first. If that account is out of usag
    ```powershell
    [Environment]::SetEnvironmentVariable('LUMORA_CLAUDE_TOKEN_2', (Read-Host 'Paste the token'), 'User')
    ```
-2. An Anthropic API key (pay per use, from console.anthropic.com), tried last:
-   ```powershell
-   [Environment]::SetEnvironmentVariable('LUMORA_ANTHROPIC_API_KEY', (Read-Host 'Paste the API key'), 'User')
-   ```
 
-The Jobs screen then shows the order, e.g. "this computer's Claude login → backup Claude account 2 → Anthropic API key", and each job card says which account it ran on. Each agent run gets only its own account's credential; the token and key never go into job files, prompts or logs. API-key runs use the CLI's `--bare` mode, the only mode in which it uses a key while a subscription login exists; the job's drawing-app connectors are passed to it explicitly.
+The Jobs screen then shows the order, e.g. "this computer's Claude login → backup Claude account 2", and each job card says which account it ran on. Each agent run gets only its own account's credential; the token never goes into job files, prompts or logs.
 
 Other switches: `LUMORA_RUNNER=mock` (placeholder result — used by the tests), `LUMORA_RUNNER=off` (save jobs only), `LUMORA_JOBS_DIR` (where job folders go; it must be inside the Adobe tool servers' allowed folders).
 
@@ -153,12 +149,11 @@ Other switches: `LUMORA_RUNNER=mock` (placeholder result — used by the tests),
 
 The tests use the demo runner. It writes placeholder concepts, stage checkpoints, captures and a skeleton layered PSD, and these go through the same orchestration, checks and approvals as a real job. Not verified in automated tests:
 
-- a live OpenAI Images call (the request and its errors are tested with a fake `fetch`; the model name `gpt-image-2.6-sunburst` is not confirmed against the live API);
 - live Claude creator and verifier runs under the orchestration (arguments, prompts and the reply parser are tested; the runs themselves are not);
-- the `--settings` deny rules and the PreToolUse guard hook inside a real Claude Code run (the guard's decisions are unit-tested; Claude Code skips hooks in `--bare` mode, so API-key runs rely on the other layers);
+- the `--settings` deny rules and the PreToolUse guard hook inside a real Claude Code run (the guard's decisions are unit-tested);
 - real drawing quality in Photoshop 2023 / Illustrator 2022, or in PhotoCraft / VectorCraft, through all three stages. Only the connectors' refusal of the concept path was run against the real Adobe apps.
 
-Run live on 2026-11-25 (not in the automated tests): the startup check found both pairs connected (PhotoCraft 0.23.1, VectorCraft 0.24.1); a real Claude plan and a real OpenAI concept were made for a PhotoCraft + VectorCraft job, which stopped at concept review as it should.
+Run live on 2026-11-25 (not in the automated tests): the startup check found both pairs connected (PhotoCraft 0.23.1, VectorCraft 0.24.1); a real Claude plan and a concept (from the OpenAI engine, since removed) were made for a PhotoCraft + VectorCraft job, which stopped at concept review as it should.
 
 ## Where things are
 
@@ -172,7 +167,9 @@ Run live on 2026-11-25 (not in the automated tests): the startup check found bot
 - `src/glass/Thumb.tsx` — one drawn thumbnail per artwork type and per art style.
 - `src/glass/pages.tsx` (step 1), `src/glass/Produce.tsx` (steps 2 and 3), `src/glass/ui.tsx`, `src/index.css`.
 - `server/plugin.ts` — the local production bridge.
+- `server/accounts.ts` — which Claude subscription a run uses, the credential stripping and the billing preflight.
+- `docs/local-studio-plan.md` — the plan for the local, subscription-only studio (decisions, slices, what is not verified).
 - `src/state/orchestration.ts` — the master orchestration's rules: states, who may make each change, concept QA, the asset registry and stage verdicts.
-- `server/orchestrator.ts` — runs those rules per job (concept, approvals, production queue, verification, export); `server/agents.ts` holds the real OpenAI / creator / verifier workers and `server/mock-runner.ts` the demo ones.
+- `server/orchestrator.ts` — runs those rules per job (concept, approvals, production queue, verification, export); `server/agents.ts` holds the real preview / creator / verifier workers and `server/mock-runner.ts` the demo ones.
 - `server/gate.ts`, `server/production-guard.mjs` — the production gate (connector roots, deny rules, guard hook, provenance scan).
 - `src/glass/Orchestration.tsx` — concept review, stage table, final approval on the Jobs screen.

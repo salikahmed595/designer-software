@@ -410,3 +410,7 @@ textarea.field.skill-text { min-height: 150px; font-family: ui-monospace, SFMono
 .orch-passes > li.is-now { opacity: 1; font-weight: 600; border-color: currentColor; }
 .orch-passes > li.is-done { opacity: 1; }
 .orch-gate { margin: 0 0 0.5rem; font-size: 0.875rem; font-weight: 600; }
+
+/* Subscription-only badge in the header */
+.sub-pill { margin-right: auto; margin-left: 4px; color: var(--accent); border-color: rgba(156, 251, 89, 0.3); background: rgba(156, 251, 89, 0.08); cursor: help; }
+@media (max-width: 720px) { .sub-pill { display: none; } }

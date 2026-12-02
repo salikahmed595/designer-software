@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_STAGE_CORRECTIONS, STAGES, applyStageReports, applyVerdicts, buildRegistry, conceptPrompt, conceptQa, forbidsAi,
-  newOrchestration, openAiSize, pngSize, readVerifierReply, registrySummary, styleContractFor, transition,
+  newOrchestration, conceptSize, pngSize, readVerifierReply, registrySummary, styleContractFor, transition,
   type AssetRecord, type CheckedReport, type Orchestration, type Stage,
 } from './orchestration';
 
@@ -34,11 +34,11 @@ describe('concept QA (automatic technical gate, spec §6)', () => {
     expect(conceptQa({ head: pngHead(1024, 1536), bytes: 900_000, ratio: 'Wide' }).problems.join(' ')).toMatch(/aspect/);
   });
 
-  it('asks OpenAI for a supported size per ratio', () => {
-    expect(openAiSize('Square')).toBe('1024x1024');
-    expect(openAiSize('Wide')).toBe('1536x1024');
-    expect(openAiSize('Portrait')).toBe('1024x1536');
-    expect(openAiSize('Auto')).toBe('1024x1024');
+  it('uses a fixed concept size per ratio', () => {
+    expect(conceptSize('Square')).toBe('1024x1024');
+    expect(conceptSize('Wide')).toBe('1536x1024');
+    expect(conceptSize('Portrait')).toBe('1024x1536');
+    expect(conceptSize('Auto')).toBe('1024x1024');
   });
 });
 

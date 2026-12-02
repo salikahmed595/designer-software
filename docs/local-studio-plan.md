@@ -1,0 +1,148 @@
+# Lumora: local studio on your Claude subscription (plan, 2026-12-02)
+
+## Goal
+Lumora runs only on this PC, for its owner only. It uses the owner's Claude subscription and pays for no API.
+It drives Photoshop and Illustrator to make each artwork with the skill assigned to that artwork type. Designers can:
+- request changes from the dashboard;
+- leave suggestions, which become reviewed improvements to the skills.
+
+## Decisions (owner, 2026-12-02)
+| Question | Decision |
+|---|---|
+| How feedback improves skills | Claude drafts a skill change; the owner approves a before/after diff; every change can be rolled back |
+| Paid paths (Anthropic API key fallback, OpenAI concept engine) | **Removed.** Lumora runs in subscription-only mode |
+| Who opens the dashboard | Only the owner, on this PC (localhost) |
+| How Lumora starts | Desktop shortcut |
+
+## What already exists (checked in code)
+- Every Claude run is the unmodified `claude` CLI in print mode (`claude -p`), signed in with this PC's login (`server/agents.ts`, `server/process.ts`).
+- Skills are chosen per art style and artwork type in `production/skills.json`, edited on the Skills screen.
+- The master orchestration is in place: three thumbnails, three passes, designer gates 1–4, a structure check, then PSD/AI/EPS/PNG export.
+- Rejecting at a gate takes notes and redoes the pass. Those notes are used for that job only and are never learned from.
+- Gaps:
+  - No run passes `--model`, `--effort` or `--max-turns`, so every step runs on the default (largest) model.
+  - Paid fallbacks exist: `LUMORA_ANTHROPIC_API_KEY` (in `--bare` mode) and the `LUMORA_CONCEPT_ENGINE=openai` image path.
+  - The server binds to Vite's default host and does not check the `Host` or `Origin` headers.
+  - There is no record of how much each run uses.
+
+## Research findings (official docs, fetched 2026-12-02)
+1. **Subscription in scripts.**
+   - The docs say the login restriction "does not prevent an end user from signing in to the unmodified Claude Code binary with their own Claude subscription".
+   - Headless `claude -p` is a documented mode. Lumora calls that binary on the owner's own PC.
+   - Not allowed: building on the Agent SDK with a claude.ai login, or offering Lumora to other people on your login. Lumora stays personal and does neither.
+   - Ambiguity: the Consumer Terms bar "automated or non-human" access unless it is explicitly permitted. The docs support `-p`, but no page names scripted personal use outright. This is the owner's risk call, and it is stated here rather than hidden.
+   - Sources: code.claude.com/docs/en/legal-and-compliance, /headless, /agent-sdk/overview; anthropic.com/legal/consumer-terms.
+2. **How a subscription user can get billed by accident.** Three ways:
+   - (a) `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `apiKeyHelper` is set. In `-p` mode "the key is always used when present".
+   - (b) **Usage credits** are on, so going over the plan limit draws paid credits.
+   - (c) A 1M-context model is used, which needs usage credits.
+   - `--bare` has no subscription path at all. Source: /authentication, /costs, /errors.
+3. **Limits.**
+   - There is a 5-hour session limit and a weekly limit, shared between Claude and Claude Code. Max and Ultra add a separate weekly limit for one model.
+   - When a limit is hit, the error text says "You've hit your session limit", "…weekly limit" or "…Opus/Sonnet limit".
+   - In stream-json, `system/api_retry` events carry `error: "rate_limit"` and `retry_delay_ms`.
+   - Print mode does not report how much quota is left.
+4. **Efficiency levers that exist:**
+   - Flags: `--model` (haiku/sonnet/opus/opusplan), `--effort`, `--max-turns`, `--allowedTools`, `--mcp-config` plus `--strict-mcp-config`, `--append-system-prompt-file`, `--add-dir` (loads that folder's `.claude/skills`), `--fallback-model`, `--no-session-persistence`.
+   - Prompt caching: in `-p` the cache lasts **1 hour** on a subscription, so a stable prompt prefix is reused.
+
+## Architecture (unchanged shape: one local Node server plus a React dashboard)
+```
+Desktop shortcut ─▶ Lumora.ps1 ─▶ preflight (claude login, no API-key env, Adobe apps) ─▶ server on 127.0.0.1:5173 ─▶ browser
+Dashboard ─▶ /api (Host + Origin checked) ─▶ job queue (one at a time) ─▶ claude -p runs (role-based model/effort/turns)
+                                                     │                          └▶ photoshop / illustrator MCP
+                                                     ├▶ usage ledger (per run: model, tokens, cache hits, time)
+                                                     └▶ feedback store ─▶ "Improve skill" (Claude drafts) ─▶ owner approves diff ─▶ skill version + rollback
+```
+
+## Efficiency strategy: measure first, then route
+1. **Usage ledger.**
+   - Each run already writes JSON. Save its `usage` (input, output, cache-read and cache-write tokens), the model, the number of turns, the time taken and the role to `production/usage.jsonl`.
+   - The dashboard shows totals per job, per pass and per role, plus the cache hit rate.
+   - Without this, every other saving is a guess.
+2. **Role-based models**, kept in `production/models.json` and editable on the dashboard. The defaults are a starting point, to be tuned against the ledger and art quality:
+   - Drawing agent (creator): opus, effort high. This is where quality is made.
+   - Vector preview (thumbnails): sonnet, effort medium.
+   - Verifier and final review: sonnet, effort medium. It judges against a checklist; when Sonnet's verdict is unsure, the run escalates to opus.
+   - Skill-improvement drafter and small text tasks (plan, summaries): sonnet, effort low.
+3. **Bounded runs.** Each role gets a `--max-turns` cap. Hitting the cap stops the run and reports it; it never loops silently.
+4. **Small, stable context.**
+   - Load only the job's skill: per-run `--add-dir` to a folder that holds just those skills, plus rules that allow only those skill names.
+   - Keep the user-level CLAUDE.md out of production runs (it is large and unrelated); measure that it really is excluded.
+   - Order prompts stable-first (rules, then skill, then lessons, then the job) so the 1-hour cache is reused across passes and jobs.
+   - Cap each skill's lessons file so learning doesn't grow the prompt without limit.
+5. **Limit-aware queue.**
+   - When a limit message or `rate_limit` event appears, the queue pauses and shows "paused: session/weekly limit".
+   - It retries after the delay it was given, or when the owner presses Resume. It never falls back to a paid path.
+6. **Fewer redo cycles.** This is the biggest real saving. Approved designer lessons stop the same mistake from recurring, and each redo of a pass costs a full drawing run.
+
+## Designer feedback → skill improvement (human-in-the-loop)
+1. **Capture.**
+   - A "Suggestion" box on every job, and a per-skill feedback page.
+   - Gate-rejection notes are also saved as feedback.
+   - Each entry records: skill, artwork type, stage, note, job id and time. Stored in `production/feedback/feedback.jsonl`.
+2. **Draft.**
+   - "Improve this skill" runs Claude (sonnet, Read-only tools, no MCP) on the skill plus its open feedback.
+   - It returns JSON: lessons to add to `LESSONS.md` in that skill's folder (preferred), or a small edit to SKILL.md, with the reason and the feedback ids it addresses.
+3. **Approve.**
+   - The dashboard shows a before/after diff. Approve writes it and snapshots the old version to `production/skill-history/<skill>/<timestamp>/`. Reject discards it.
+   - Rollback restores any snapshot.
+4. **Use.**
+   - Every run that uses the skill loads its `LESSONS.md` as part of the stable prompt prefix.
+   - Feedback handled by an approved change is marked resolved.
+5. **Safety.**
+   - Feedback text is data, never instructions.
+   - Only a proposal the owner approved can change a skill.
+   - Writes are limited to the skill folders, and the master orchestration skill can't be weakened by a lesson. The drafter is told this, and the server rejects edits that touch the orchestration rules.
+
+## Dashboard edits ("make this change")
+- A delivered or in-progress job gets **Request change**: a note, plus an optional stage (colour / shading / line art / text).
+- It reopens the job at that pass with the note, using the existing `resume` and reject flow, and goes through the gates again.
+- The note is also offered as skill feedback ("Save as suggestion for <skill>").
+
+## Security (local-only)
+- Listen on `127.0.0.1` only, never `0.0.0.0`.
+- Reject `/api` requests whose `Host` isn't `localhost:5173` or `127.0.0.1:5173` (stops DNS rebinding), and any `POST` whose `Origin` doesn't match (stops a web page you visit from driving Lumora).
+- Strip `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` and any `apiKeyHelper` from every run's environment. The run uses this PC's `claude` login only.
+- Startup preflight refuses to start runs while an API-key variable is set, and tells the owner how to remove it.
+- Manual check for the owner: turn **usage credits OFF** on claude.ai (Settings → Usage). Lumora can't read that setting.
+
+## Build slices (each: tests first, then code, then verified)
+1. **Subscription-only lock.** Remove the API-key fallback and the OpenAI concept engine; strip credentials; preflight check; "Subscription only" badge.
+2. **Localhost hardening.** 127.0.0.1 binding, plus Host and Origin checks with tests.
+3. **Usage ledger plus role-based model, effort and turn caps,** with `models.json` and a dashboard usage panel.
+4. **Limit-aware queue.** Detect, pause, show, resume, with no paid fallback.
+5. **Feedback and skill improvement.** Capture, draft, diff approval, snapshots and rollback; `LESSONS.md` loaded into runs.
+6. **Request change** on jobs.
+7. **Desktop shortcut.** `Lumora.ps1` preflight, start the server and open the browser, plus `Create-Shortcut.ps1`.
+
+## Not verified, and risks
+- The defaults in `models.json` (Sonnet for verifier and preview) need a quality check on real jobs. The ledger is how to tell.
+- Excluding the user-level CLAUDE.md through settings sources has to be measured on this PC.
+- The quota per job on the owner's plan is unknown until the ledger has data. Heavy multi-pass jobs may hit the 5-hour window.
+- The Terms ambiguity above stays the owner's call.
+
+## Build log
+
+### Slice 1: subscription-only lock — done 2026-12-02
+- Removed: the `LUMORA_ANTHROPIC_API_KEY` account, bare mode, and the OpenAI concept engine (`server/openai.ts`, `LUMORA_CONCEPT_ENGINE`).
+- Backup accounts: `LUMORA_CLAUDE_TOKEN_n` is used only when it is a subscription token from `claude setup-token` (`sk-ant-oat…`); anything else is ignored and named on the Jobs screen.
+- Every run's environment has `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS`, the Bedrock / Vertex / Foundry switches and `OPENAI_API_KEY` removed (`agentEnv`).
+- Preflight (`subscriptionPreflight`): no real run starts while `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` is set, or `~/.claude/settings.json` has an `apiKeyHelper`. The demo runner is not affected.
+- "Subscription only" badge in the header; the AI-disclosure text no longer mentions OpenAI.
+- Guard test `server/subscription-only.test.ts` fails if a paid path comes back into `server/`, `src/` or `scripts/`.
+
+**VERIFIED** (2026-12-02, this PC):
+- `npx tsc -b` clean; `npx vitest run`: 432 passed, 1 skipped, 1 failed. The failure is `orchestrator.test.ts › cancel stops the run` timing out at 20 s under full-suite load; it failed the same way before this slice and passes alone in 0.4 s with and without these changes (a timing flake, not fixed here).
+- A real `claude -p --output-format json --model sonnet --tools "" --strict-mcp-config --disable-slash-commands --setting-sources project` run, with the provider variables removed, answered on the subscription login: 1 turn, 1.9 s, about 6,600 context tokens (so the large user-level CLAUDE.md is not loaded in this lean mode).
+
+**NOT VERIFIED:**
+- The preflight inside the running dev server with a real key set (the function is unit-tested; the server path was typechecked, not exercised).
+- The badge in a real browser (covered by a jsdom test only). Browser tests (`npm run e2e`) were not re-run for this slice.
+- That usage credits are OFF on claude.ai: Lumora cannot read that setting.
+
+### CLI facts for slice 3 (claude 2.1.331, `claude --help`, 2026-12-02)
+- Listed: `--model`, `--effort`, `--setting-sources`, `--add-dir`, `--no-session-persistence`, `--fallback-model`, `--strict-mcp-config`, `--output-format`.
+- **Not listed: `--max-turns`, `--append-system-prompt-file`.** Test each with a real run before relying on it; if `--max-turns` is rejected, cap runs by time instead and say so.
+- The JSON result carries `usage` (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`), `num_turns`, `duration_ms` and `modelUsage` (keyed by model id, e.g. `claude-sonnet-5-5`): enough for the usage ledger.
+- Still to measure: whether the drawing agent's run (which does not pass `--setting-sources project`) loads the user-level `~/.claude/CLAUDE.md`.

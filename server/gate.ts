@@ -130,9 +130,8 @@ export function productionSettings(p: JobPaths, opts: { node: string; configFile
 }
 
 /** The drawing agent's arguments: only the per-job connectors, the guard settings, and no shell or web tools. */
-export function productionArgs(account: AgentAccount, files: { mcp: string; settings: string }, engine: EngineId = DEFAULT_ENGINE): string[] {
+export function productionArgs(_account: AgentAccount, files: { mcp: string; settings: string }, engine: EngineId = DEFAULT_ENGINE): string[] {
   return [
-    ...(account.kind === 'apikey' ? ['--bare'] : []),
     '-p', '--allowedTools', productionAllowedTools(engine), '--disallowedTools', productionDeniedTools(engine).join(','),
     '--strict-mcp-config', '--mcp-config', files.mcp, '--settings', files.settings,
   ];

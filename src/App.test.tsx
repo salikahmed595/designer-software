@@ -39,7 +39,7 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (runner === 'offline') throw new Error('offline');
     const json = (body: unknown, status = 200) => ({ ok: status < 400, status, json: async () => body }) as Response;
-    if (url.endsWith('/health')) return json({ online: true, runner, detail: runner === 'claude' ? 'Connected: a Claude Code agent will draw.' : 'Claude Code was not found on this computer.', ...(opts.engines ? { engines: opts.engines } : {}) });
+    if (url.endsWith('/health')) return json({ online: true, subscriptionOnly: true, runner, detail: runner === 'claude' ? 'Connected: a Claude Code agent will draw.' : 'Claude Code was not found on this computer.', ...(opts.engines ? { engines: opts.engines } : {}) });
     if (url.endsWith('/skills')) return json(state());
     if (url.endsWith('/skills/assign') && init?.method === 'POST') {
       const body = JSON.parse(String(init.body));
@@ -752,5 +752,19 @@ describe('the Skills section (designers manage skills here)', () => {
     const { user } = setup('claude', { fileError: 'skills.json could not be read, so the built-in defaults are used.' });
     await openSkills(user);
     expect(screen.getByText(/could not be read/i)).toBeInTheDocument();
+  });
+});
+
+describe("subscription only", () => {
+  it("shows a Subscription only badge that explains no API is ever billed", async () => {
+    setup();
+    const badge = await screen.findByText("Subscription only");
+    expect(badge).toHaveAttribute("title", expect.stringMatching(/Claude subscription.*never.*API/i));
+  });
+
+  it("does not show the badge while production is offline", async () => {
+    setup("offline");
+    await screen.findByRole("heading", { level: 1 });
+    expect(screen.queryByText("Subscription only")).not.toBeInTheDocument();
   });
 });

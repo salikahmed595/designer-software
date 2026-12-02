@@ -2,12 +2,11 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { NO_OPENAI_KEY, creatorArgs, finalReviewPrompt, openAiKeyStatus, realDeps, verifierPrompt } from './agents';
+import { creatorArgs, finalReviewPrompt, realDeps, verifierPrompt } from './agents';
 import { jobPaths } from './gate';
 import type { ConceptRequest, FinalReviewRun, VerifierRun } from './orchestrator';
 import { ALWAYS_REJECT, HARD_GATES, RUBRIC, STAGE_CHECK } from '../src/state/quality';
 
-const FAKE = 'sk-test-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd';
 let tmp: string;
 beforeAll(async () => {
   tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'lumora-agents-'));
@@ -147,21 +146,6 @@ describe('the vector preview (Claude, on the subscription — no paid image API)
     expect(r).toMatchObject({ ok: false });
     expect(!r.ok && r.error).toMatch(/"fox" was refused: it contains a script/);
   }, 60_000);
-});
-
-describe('the OpenAI concept (only when LUMORA_CONCEPT_ENGINE=openai)', () => {
-  it('refuses with a plain message when there is no key (and never calls OpenAI)', async () => {
-    const deps = realDeps({ env: { LUMORA_CONCEPT_ENGINE: 'openai', LUMORA_OPENAI_KEY_FILE: path.join(tmp, 'none.txt') }, claudeBin: 'claude', appDir: path.join(tmp, 'app'), skillDirs: () => [] });
-    expect(await deps.generateConcept(REQ())).toEqual({ ok: false, error: NO_OPENAI_KEY });
-  });
-
-  it('reports where the key is without ever showing it', async () => {
-    const file = path.join(tmp, 'key.txt');
-    await fs.writeFile(file, `openai: ${FAKE}\n`);
-    const status = await openAiKeyStatus({ LUMORA_OPENAI_KEY_FILE: file }, path.join(tmp, 'app'));
-    expect(status).toBe('OpenAI concept key found (file key.txt).');
-    expect(status).not.toContain('sk-');
-  });
 });
 
 describe('the drawing agent’s command line follows the job’s apps', () => {

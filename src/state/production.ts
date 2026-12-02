@@ -348,6 +348,8 @@ export interface JobView {
 }
 
 export interface BridgeHealth {
+  /** always true: Lumora has no pay-per-use path (see server/accounts.ts) */
+  subscriptionOnly?: boolean;
   online: boolean; runner: RunnerKind; detail: string;
   /** each pair of drawing apps: connected or not, and why (older bridges send none) */
   engines?: Record<EngineId, { ok: boolean; detail: string }>;

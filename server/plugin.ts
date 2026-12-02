@@ -11,7 +11,7 @@
  *   GET  /api/production/skills        whether each skill named in production/skills.json is installed
  *
  * Every AI-assisted job runs through the master orchestration (./orchestrator.ts, skill
- * universal-artwork-production-agent): OpenAI concept (reference only) -> designer approval -> native production in
+ * universal-artwork-production-agent): Claude vector preview (reference only) -> designer approval -> native production in
  * three verified stages per asset (sketch, line art, colour) -> designer approval of one exact version -> export. Its actions:
  *   GET  /api/production/jobs/:id/concepts/:n          a preview image (for the designer; never reachable from production)
  *   GET  /api/production/jobs/:id/concepts/:n/assets/:a one asset of a vector preview, as PNG
@@ -37,14 +37,14 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { Plugin } from 'vite';
-import { accountsSummary, agentAccounts, agentArgs, agentEnv, bareSkillNote, mcpServersFor, runWithFallback } from './accounts';
+import { accountsSummary, agentAccounts, agentEnv, rejectedTokens, runWithFallback, subscriptionPreflight } from './accounts';
 import { ensureAdobe, readRegisteredServers } from './adobe';
 import { ensureCraft, readCraftServers } from './craft';
 import { productionAllowedTools } from './gate';
 import { combineReadiness, engineRefusal, type EnginesReadiness } from './readiness';
-import { ENGINES, engineOf } from '../src/state/engines';
+import { engineOf } from '../src/state/engines';
 import { runProcess } from './process';
-import { openAiKeyStatus, realDeps } from './agents';
+import { realDeps } from './agents';
 import { mockConcept, mockCreate, mockReviewFinal, mockStructure, mockVerify } from './mock-runner';
 import { maxStageCorrections } from '../src/state/quality';
 import { createOrchestrator } from './orchestrator';
@@ -190,7 +190,11 @@ export function productionBridge(): Plugin {
       }
     }
     const wanted = process.env.LUMORA_RUNNER;
-    if (wanted === 'mock') {
+    // Subscription only: nothing real starts while this PC is set up in a way that would bill an API account.
+    const preflight = subscriptionPreflight(process.env, await fs.readFile(path.join(os.homedir(), '.claude', 'settings.json'), 'utf8').catch(() => ''));
+    if (wanted !== 'mock' && !preflight.ok) {
+      detail = preflight.message;
+    } else if (wanted === 'mock') {
       runner = 'mock';
       detail = 'Demo runner: jobs finish with a placeholder image. No artwork is made.';
       engines = { adobe: { ok: true, detail: 'Demo runner.' }, craft: { ok: true, detail: 'Demo runner.' } };
@@ -212,11 +216,14 @@ export function productionBridge(): Plugin {
         claudeBin, claudeJson, nodeBin: process.execPath, serverFile: path.resolve('mcp/design-assets/server.mjs'), roots: [jobsDir, path.join(os.homedir(), 'Documents', 'Lumora-assets')],
       });
       const on = runner === 'claude';
-      detail = [both.detail, on ? accountsSummary(agentAccounts(process.env)) : '', on && !assets.ok ? assets.message : ''].filter(Boolean).join(' ');
+      const ignored = rejectedTokens(process.env);
+      detail = [
+        both.detail, on ? accountsSummary(agentAccounts(process.env)) : '', on && !assets.ok ? assets.message : '',
+        ignored.length ? `Ignored ${ignored.join(', ')}: not a subscription token from “claude setup-token” (API keys are never used).` : '',
+      ].filter(Boolean).join(' ');
     } else {
       detail = 'The drawing agent is not set up on this computer yet, so jobs are saved but cannot start. Ask your studio admin — the setup steps are in the README.';
     }
-    if (!mockRunner) detail = `${detail} ${await openAiKeyStatus(process.env, process.cwd())}`;
     await orch.ready;
     orch.kick();
   })();
@@ -261,9 +268,8 @@ export function productionBridge(): Plugin {
           await fs.rm(out, { recursive: true, force: true });
           await fs.mkdir(out, { recursive: true });
         }
-        const bare = acct.kind === 'apikey' ? await bareSetup(job) : { mcpFile: '', note: '' };
         await update(job.id, { account: acct.label });
-        const code = await runProcess(claudeBin, agentArgs(args, acct, bare.mcpFile), job.dir, prompt + bare.note, AGENT_TIMEOUT_MS, logFile, agentEnv(process.env, acct));
+        const code = await runProcess(claudeBin, args, job.dir, prompt, AGENT_TIMEOUT_MS, logFile, agentEnv(process.env, acct));
         const drew = await exists(path.join(out, 'preview.png'));
         const log = drew ? '' : await fs.readFile(logFile, 'utf8').catch(() => '');
         return { problem: drew ? null : accountProblem(log.slice(-4000)), value: code };
@@ -293,24 +299,6 @@ export function productionBridge(): Plugin {
     });
     const message = allOut && verdict.status === 'failed' ? `Every account was tried (${allOut.join(' → ')}). ${verdict.message ?? ''}`.trim() : verdict.message;
     await update(job.id, { status: verdict.status, message, layers: verdict.layers, hasPreview, files, account });
-  }
-
-  /** API-key runs use --bare: pass the job's drawing-app connectors in, and say where the skill files are. */
-  async function bareSetup(job: StoredJob): Promise<{ mcpFile: string; note: string }> {
-    const mcpFile = path.join(job.dir, 'mcp.json');
-    const claudeJson = await fs.readFile(path.join(os.homedir(), '.claude.json'), 'utf8').catch(() => '');
-    await fs.writeFile(mcpFile, JSON.stringify(mcpServersFor(claudeJson, ENGINES[engineOf(job.engine).id].servers), null, 2));
-    const skills: Array<{ name: string; file: string }> = [];
-    for (const s of job.skills) {
-      for (const dir of skillDirs()) {
-        const file = path.join(dir, s.name, 'SKILL.md');
-        if (await exists(file)) {
-          skills.push({ name: s.name, file });
-          break;
-        }
-      }
-    }
-    return { mcpFile, note: bareSkillNote(skills) };
   }
 
   /* ---------- skills: read on every request so a change (in the app or by hand) applies to the next job ---------- */
@@ -365,7 +353,7 @@ export function productionBridge(): Plugin {
     const logFile = path.join(dir, 'planner.log');
     const prompt = buildPlanPrompt(job, dir);
     const run = await runWithFallback(agentAccounts(process.env), async (acct) => {
-      await runProcess(claudeBin, agentArgs(PLAN_ARGS, acct, mcpFile), dir, prompt, PLAN_TIMEOUT_MS, logFile, agentEnv(process.env, acct));
+      await runProcess(claudeBin, PLAN_ARGS, dir, prompt, PLAN_TIMEOUT_MS, logFile, agentEnv(process.env, acct));
       const output = await fs.readFile(logFile, 'utf8').catch(() => '');
       const reply = readPlanReply(output);
       return { problem: reply.ok ? null : accountProblem(output.slice(-4000)), value: reply };
@@ -419,7 +407,7 @@ export function productionBridge(): Plugin {
     const route = url.slice('/api/production/'.length);
 
     if (req.method === 'GET' && route === 'health') {
-      const health: BridgeHealth = { online: true, runner, detail, engines };
+      const health: BridgeHealth = { online: true, runner, detail, engines, subscriptionOnly: true };
       return send(res, 200, health);
     }
     if (req.method === 'GET' && route === 'skills') {

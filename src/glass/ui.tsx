@@ -16,15 +16,20 @@ interface HeaderProps {
   onHome: () => void;
   onJobs: () => void;
   onSkills: () => void;
+  /** true once the local server has confirmed it has no pay-per-use path */
+  subscriptionOnly?: boolean;
 }
 
-export function GlassHeader({ page, activeJobs, onHome, onJobs, onSkills }: HeaderProps) {
+export function GlassHeader({ page, activeJobs, onHome, onJobs, onSkills, subscriptionOnly }: HeaderProps) {
   return (
     <header className="topbar">
       <button type="button" className="brand" onClick={onHome} aria-label="Lumora home">
         <span className="brand-mark" aria-hidden>Λ</span>
         <span className="brand-name">lumora<span className="text-[var(--accent)]">.</span></span>
       </button>
+      {subscriptionOnly && (
+        <span className="pill sub-pill" title="Runs on this computer’s Claude subscription only. Lumora never uses an API key or any pay-per-use service.">Subscription only</span>
+      )}
       <nav aria-label="Primary" className="flex items-center gap-1">
         <button type="button" className="nav-btn" aria-current={page === 'home' || page === 'brief' ? 'page' : undefined} onClick={onHome}>New artwork</button>
         <button type="button" className="nav-btn" aria-current={page === 'jobs' ? 'page' : undefined} onClick={onJobs}>

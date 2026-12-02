@@ -268,8 +268,8 @@ export function viewStatus(state: JobState): ViewStatus {
 
 type RatioName = 'Auto' | 'Square' | 'Wide' | 'Portrait';
 
-/** Sizes the OpenAI image API accepts, closest to each ratio. */
-export function openAiSize(ratio: RatioName): string {
+/** The pixel size of a concept preview for each ratio. */
+export function conceptSize(ratio: RatioName): string {
   return ratio === 'Wide' ? '1536x1024' : ratio === 'Portrait' ? '1024x1536' : '1024x1024';
 }
 
