@@ -1037,3 +1037,82 @@ describe('designer feedback from the gates, and approved lessons in the drawing 
     expect(s.creatorRuns[0].prompt.startsWith('Designer lessons for "2d-pfp": - four fingers')).toBe(true);
   });
 });
+
+describe('request change: on a job in progress or already delivered (plan slice 6)', () => {
+  async function delivered(s: ReturnType<typeof setup>) {
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    await gates(s, id);
+    await s.orch.approveFinal(id, s.orch.get(id)!.orchestration!.finalCandidate!.version);
+    await s.orch.idle();
+    expect(state(s.orch, id)).toBe('DELIVERED');
+    return id;
+  }
+
+  it('reopens a delivered job with the note (and the stage), runs again and comes back for final review; saved as a suggestion when asked', async () => {
+    const notes: unknown[] = [];
+    const s = setup({ onFeedback: (f) => { notes.push(f); } });
+    const id = await delivered(s);
+    const runsBefore = s.creatorRuns.length;
+    const r = await s.orch.requestChange(id, { note: 'Make the eyes a little bigger', stage: 'line_art', save: true });
+    expect(r.ok).toBe(true);
+    await s.orch.idle();
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.history.some((h) => h.from === 'DELIVERED' && h.to === 'STAGE_CORRECTING' && h.actor === 'designer')).toBe(true);
+    expect(s.creatorRuns.length).toBeGreaterThan(runsBefore);
+    // corrections reach the drawing agent as data in production/job.json
+    expect((await readJson(path.join(tmp, 'jobs', id, 'production', 'job.json'))).corrections).toContain('Designer change request: Make the eyes a little bigger (Line art)');
+    expect(o.state).toBe('FINAL_REVIEW');
+    expect(o.finalApproval).toBeNull();
+    expect(notes).toEqual([{ skill: '2d-pfp', artworkType: 'pfp', stage: 'line_art', note: 'Make the eyes a little bigger', jobId: id, source: 'change' }]);
+  });
+
+  it('at a gate it is the same as sending the pass back; not saved as a suggestion unless asked', async () => {
+    const notes: unknown[] = [];
+    const s = setup({ onFeedback: (f) => { notes.push(f); } });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect(state(s.orch, id)).toBe('PASS_REVIEW');
+    const runsBefore = s.creatorRuns.length;
+    expect((await s.orch.requestChange(id, { note: 'Warmer light on the face', stage: null, save: false })).ok).toBe(true);
+    await s.orch.idle();
+    expect(state(s.orch, id)).toBe('PASS_REVIEW');
+    expect(s.creatorRuns.length).toBeGreaterThan(runsBefore);
+    expect((await readJson(path.join(tmp, 'jobs', id, 'production', 'job.json'))).corrections).toContain('Designer: Warmer light on the face');
+    expect(notes).toEqual([]);
+  });
+
+  it('while a run is drawing, the note waits and goes into the next drawing run', async () => {
+    let release!: () => void;
+    const hold = new Promise<void>((r) => { release = r; });
+    const prompts: string[] = [];
+    const s = setup({ runCreator: async (run) => { prompts.push(run.prompt); if (prompts.length === 1) await hold; return mockCreate(run); } });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    for (let i = 0; i < 50 && prompts.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(state(s.orch, id)).toBe('PRODUCTION');
+    const r = await s.orch.requestChange(id, { note: 'Add a small scar on the left ear', stage: 'line_art', save: false });
+    expect(r.ok).toBe(true);
+    expect(s.orch.get(id)!.orchestration!.pendingChanges).toEqual(['Add a small scar on the left ear (Line art)']);
+    release();
+    await s.orch.idle();
+    expect(state(s.orch, id)).toBe('PASS_REVIEW');
+    await s.orch.approvePass(id, s.orch.get(id)!.orchestration!.passCandidate!.sha256);
+    await s.orch.idle();
+    expect(prompts).toHaveLength(2);
+    expect((await readJson(path.join(tmp, 'jobs', id, 'production', 'job.json'))).corrections).toContain('Designer change request: Add a small scar on the left ear (Line art)');
+    expect(s.orch.get(id)!.orchestration!.pendingChanges ?? []).toEqual([]);
+  });
+
+  it('refuses a missing note, an unknown stage, an unknown or cancelled job', async () => {
+    const s = setup();
+    const id = await toConceptReview(s);
+    expect(await s.orch.requestChange(id, { note: 'x', stage: null, save: false })).toMatchObject({ ok: false, status: 400 });
+    expect(await s.orch.requestChange(id, { note: 'Bigger eyes please', stage: 'ears', save: false })).toMatchObject({ ok: false, status: 400 });
+    expect(await s.orch.requestChange('zzzzzzzzzzzz', { note: 'Bigger eyes please', stage: null, save: false })).toMatchObject({ ok: false, status: 404 });
+    await s.orch.cancel(id);
+    expect(await s.orch.requestChange(id, { note: 'Bigger eyes please', stage: null, save: false })).toMatchObject({ ok: false, status: 409 });
+  });
+});

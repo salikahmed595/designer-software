@@ -67,9 +67,10 @@ describe('job state machine (spec §3)', () => {
       expect(canTransition(s, 'CANCELLED', 'designer'), s).toBe(true);
       expect(canTransition(s, 'CANCELLED', 'server'), s).toBe(false);
     }
-    for (const s of ['DELIVERED', 'CANCELLED'] as const) {
-      for (const to of JOB_STATES) expect(canTransition(s, to, 'designer')).toBe(false);
-    }
+    for (const to of JOB_STATES) expect(canTransition('CANCELLED', to, 'designer')).toBe(false);
+    // a delivered job is finished: it can only be reopened by the designer's change request (back to corrections)
+    for (const to of JOB_STATES) expect(canTransition('DELIVERED', to, 'designer'), to).toBe(to === 'STAGE_CORRECTING');
+    for (const to of JOB_STATES) expect(canTransition('DELIVERED', to, 'server'), to).toBe(false);
   });
 
   it('runs the whole happy path of the spec flowchart', () => {

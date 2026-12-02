@@ -7,6 +7,7 @@ import shipped from '../production/skills.json';
 import { ART_STYLES, applySkillChange, normalizeSkillMap, parseSkillFile, type InstalledSkill, type SkillMap } from './state/production';
 import { hasArt, indexThumbnails } from './glass/Thumb';
 import type { DesignPlan } from './state/plan';
+import { newOrchestration } from './state/orchestration';
 
 type Runner = 'claude' | 'off';
 interface StubOptions { engines?: Record<'adobe' | 'craft', { ok: boolean; detail: string }>; jobs?: unknown[]; installed?: string[]; rejectPost?: string; fileError?: string; rejectHandIn?: string; rejectPlan?: string; plan?: DesignPlan; pause?: unknown; usage?: unknown }
@@ -42,6 +43,7 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
   };
   const modelPosts: unknown[] = [];
   const feedbackPosts: Record<string, unknown>[] = [];
+  const changeCalls: { id: string; body: Record<string, unknown> }[] = [];
   const improveCalls: { url: string; body: unknown }[] = [];
   const feedback: Record<string, unknown>[] = [];
   let proposal: Record<string, unknown> | null = null;
@@ -67,6 +69,13 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
       resumes.push(JSON.parse(String(init.body)));
       pause = null;
       return json({ pause: null, resumed: [] });
+    }
+    const change = /\/jobs\/([a-z0-9]{12})\/change$/.exec(url);
+    if (change && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body));
+      changeCalls.push({ id: change[1], body });
+      if (String(body.note ?? '').trim().length < 3) return json({ error: 'Say what should change.' }, 400);
+      return json({ job: jobs.find((j) => (j as { id: string }).id === change[1]) });
     }
     if (url.endsWith('/feedback') && init?.method === 'POST') {
       const body = JSON.parse(String(init.body));
@@ -142,7 +151,7 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
     }
     return json({ jobs: structuredClone(jobs) }); // a real fetch returns new objects every time
   }));
-  return { posted, skillCalls, handIns, planCalls, resumes, modelPosts, feedbackPosts, improveCalls, currentMap: () => map };
+  return { posted, skillCalls, handIns, planCalls, resumes, modelPosts, feedbackPosts, improveCalls, changeCalls, currentMap: () => map };
 }
 
 beforeEach(() => window.localStorage.clear());
@@ -953,5 +962,37 @@ describe('designer feedback improves a skill, only with the owner’s approval',
     await user.click(within(diff).getByRole('button', { name: /reject/i }));
     await waitFor(() => expect(within(panel).queryByRole('region', { name: /proposed change/i })).not.toBeInTheDocument());
     expect(improveCalls.map((c) => c.url)).toEqual(['skills/2d-pfp/improve', 'proposals/abcdefabcdef/reject']);
+  });
+});
+
+describe('request change on a job in progress or delivered', () => {
+  const deliveredJob = {
+    id: 'dddddddddddd', createdAt: 2, status: 'done', styleName: 'Cinematic PFP', ratio: 'Square', templateTitle: 'Gaming Avatar', briefExcerpt: 'Wolf',
+    runner: 'claude', message: 'Delivered.', hasPreview: false, files: ['artwork.psd', 'artwork.ai', 'artwork.png'], layers: 12,
+    skills: [{ name: 'universal-artwork-production-agent', role: 'orchestration' }, { name: '2d-pfp', role: 'style' }],
+    orchestration: { ...newOrchestration(1), state: 'DELIVERED' },
+  };
+
+  it('sends the note, the stage and "save as suggestion" to the job', async () => {
+    const { user, changeCalls } = setup('claude', { jobs: [deliveredJob] });
+    await openJobs(user);
+    const job = within(await screen.findByRole('list', { name: 'Jobs' })).getAllByRole('listitem')[0];
+    await user.click(within(job).getByRole('button', { name: /^request change$/i }));
+    await user.type(within(job).getByLabelText(/what should change/i), 'Make the eyes a little bigger');
+    await user.selectOptions(within(job).getByLabelText(/change at stage/i), 'line_art');
+    await user.click(within(job).getByLabelText(/save as suggestion for 2d-pfp/i));
+    await user.click(within(job).getByRole('button', { name: /send change request/i }));
+    await waitFor(() => expect(changeCalls).toEqual([{ id: 'dddddddddddd', body: { note: 'Make the eyes a little bigger', stage: 'line_art', save: true } }]));
+  });
+
+  it('a refused request shows why and keeps the form', async () => {
+    const { user } = setup('claude', { jobs: [deliveredJob] });
+    await openJobs(user);
+    const job = within(await screen.findByRole('list', { name: 'Jobs' })).getAllByRole('listitem')[0];
+    await user.click(within(job).getByRole('button', { name: /^request change$/i }));
+    await user.type(within(job).getByLabelText(/what should change/i), 'x');
+    await user.click(within(job).getByRole('button', { name: /send change request/i }));
+    expect(await within(job).findByRole('alert')).toHaveTextContent(/say what should change/i);
+    expect(within(job).getByRole('button', { name: /send change request/i })).toBeInTheDocument();
   });
 });

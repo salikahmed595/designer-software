@@ -10,7 +10,7 @@ import {
 import type { JobView } from '../state/production';
 import { appFor, engineOf } from '../state/engines';
 
-export type JobAction = 'concept/approve' | 'concept/reject' | 'pass/approve' | 'pass/reject' | 'final/approve' | 'final/reject' | 'resume' | 'cancel';
+export type JobAction = 'concept/approve' | 'concept/reject' | 'pass/approve' | 'pass/reject' | 'final/approve' | 'final/reject' | 'resume' | 'cancel' | 'change';
 export type Act = (id: string, action: JobAction, body?: Record<string, unknown>) => Promise<void>;
 
 const PHASES = ['Brief', 'Concept', 'Production', 'Review', 'Delivery'] as const;

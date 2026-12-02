@@ -34,6 +34,12 @@ import { psdLayerCountOfFile } from './files';
 import { findConceptCopies, guardConfig, jobPaths, productionMcpConfig, productionSettings, sha256File, type JobPaths } from './gate';
 import { rulesBlock } from './rules';
 import type { LimitHit } from './limits';
+import { FEEDBACK_STAGES, STAGE_LABEL, type FeedbackStage } from '../src/state/feedback';
+
+/** How a designer note is also saved as skill feedback: as a gate note, as a change request, or not at all. */
+type Record_ = { source: 'gate' | 'change'; stage?: string | null } | null;
+/** The production stage a change request reopens on a delivered job (shading is part of the colour pass; text is line art). */
+const CHANGE_STAGE: Record<FeedbackStage, Stage | null> = { comp: 'comp', color: 'color', shading: 'color', sketch: 'sketch', line_art: 'line_art', text: 'line_art', concept: 'comp', final: null };
 /** A concept preview image, or why it could not be made. */
 type ConceptImage = { ok: true; png: Buffer; model: string } | { ok: false; error: string };
 import { judgeFinalReview, structureProblems, type FinalReviewReply, type StructureReport } from '../src/state/quality';
@@ -123,7 +129,7 @@ export interface OrchestratorDeps {
   /** a run stopped on the usage limit: pause the queue (./limits.ts). There is no fallback of any kind */
   onLimit?: (hit: LimitHit) => void;
   /** a designer's gate-rejection note, saved as skill feedback (production/feedback); never learned from without the owner */
-  onFeedback?: (f: { skill: string; artworkType: string | null; stage: string; note: string; jobId: string; source: 'gate' }) => void | Promise<void>;
+  onFeedback?: (f: { skill: string; artworkType: string | null; stage: string | null; note: string; jobId: string; source: 'gate' | 'change' }) => void | Promise<void>;
   /** the owner-approved LESSONS.md block for these skills ('' when none); it goes first in the drawing prompt */
   lessons?: (skills: string[]) => Promise<string>;
   /** folder of designer-approved professional references: <dir>/<style id>/ and <dir>/<artwork type id>/ (images) */
@@ -250,11 +256,11 @@ export function createOrchestrator(deps: OrchestratorDeps) {
   const cancelled = (rec: Rec) => rec.o.state === 'CANCELLED';
 
   /** Gate notes are feedback for the job's style skill (the first skill that is not the master orchestration). */
-  async function gateFeedback(rec: Rec, stage: string, note: string): Promise<void> {
+  async function gateFeedback(rec: Rec, stage: string | null, note: string, record: Record_ = { source: 'gate' }): Promise<void> {
     const skill = rec.job.skills.find((s) => s.name !== 'universal-artwork-production-agent')?.name;
-    if (!skill || !deps.onFeedback) return;
+    if (!record || !skill || !deps.onFeedback) return;
     try {
-      await deps.onFeedback({ skill, artworkType: typeof rec.job.templateId === 'string' ? rec.job.templateId : null, stage, note, jobId: rec.id, source: 'gate' });
+      await deps.onFeedback({ skill, artworkType: typeof rec.job.templateId === 'string' ? rec.job.templateId : null, stage: record.stage !== undefined ? record.stage : stage, note, jobId: rec.id, source: record.source });
     } catch {
       /* feedback is a side record: it never blocks the job */
     }
@@ -484,7 +490,12 @@ export function createOrchestrator(deps: OrchestratorDeps) {
       }
     }
     move(rec, 'PRODUCTION', 'server', `Production run ${run}: ${pass === 'done' ? 'corrections' : passInfo(pass).label}`);
-    rec.o = { ...rec.o, productionRuns: run, registry: markExecuting(rec.o.registry, active) };
+    // change requests made while the last run was drawing go into this one
+    const pending = rec.o.pendingChanges ?? [];
+    rec.o = {
+      ...rec.o, productionRuns: run, registry: markExecuting(rec.o.registry, active),
+      ...(pending.length ? { corrections: [...rec.o.corrections, ...pending.map((n) => `Designer change request: ${n}`)], pendingChanges: [] } : {}),
+    };
     // Saved at once: a restart while the run is being set up must still see that a run was under way.
     await save(rec);
     if (cancelled(rec)) return;
@@ -827,14 +838,14 @@ ${rulesBlock(rec.job.studioRules)}`;
     return okView(rec);
   }
 
-  async function rejectConcept(id: string, feedback: unknown): Promise<ActionResult> {
+  async function rejectConcept(id: string, feedback: unknown, record: Record_ = { source: 'gate' }): Promise<ActionResult> {
     const rec = find(id);
     if (!rec) return fail(404, 'That job is not there.');
     const note = cleanNote(feedback);
     if (note.length < 3) return fail(400, 'Say what should change in the concept.');
     if (rec.o.state !== 'CONCEPT_REVIEW') return fail(409, 'There is no concept waiting for review.');
     move(rec, 'CONCEPT_GENERATING', 'designer', `Concept rejected: ${note}`);
-    await gateFeedback(rec, 'concept', note);
+    await gateFeedback(rec, 'concept', note, record);
     rec.o = { ...rec.o, concept: { ...rec.o.concept, attempts: 0 } };
     await save(rec);
     track(() => conceptRound(rec, note), rec);
@@ -859,7 +870,7 @@ ${rulesBlock(rec.job.studioRules)}`;
   }
 
   /** Gates 1–3: "changes" — the same pass runs again with the designer's notes, then comes back to the gate. */
-  async function rejectPass(id: string, feedback: unknown): Promise<ActionResult> {
+  async function rejectPass(id: string, feedback: unknown, record: Record_ = { source: 'gate' }): Promise<ActionResult> {
     const rec = find(id);
     if (!rec) return fail(404, 'That job is not there.');
     const note = cleanNote(feedback);
@@ -869,7 +880,7 @@ ${rulesBlock(rec.job.studioRules)}`;
     const defect = `Designer (${passInfo(c.pass).gate}): ${note}`;
     const registry = reopenStages(rec.o.registry, rec.o.registry.flatMap((a) => passStages(c.pass).map((stage) => ({ asset: a.id, stage, defect }))));
     move(rec, 'STAGE_CORRECTING', 'designer', `${passInfo(c.pass).gate} — changes requested: ${note}`);
-    await gateFeedback(rec, c.pass === 'lineart' ? 'line_art' : c.pass, note);
+    await gateFeedback(rec, c.pass === 'lineart' ? 'line_art' : c.pass, note, record);
     rec.o = { ...rec.o, registry, passCandidate: null, corrections: [`Designer: ${note}`], runBase: rec.o.productionRuns };
     rec.hasPreview = false;
     await save(rec);
@@ -889,14 +900,14 @@ ${rulesBlock(rec.job.studioRules)}`;
     return okView(rec);
   }
 
-  async function rejectFinal(id: string, feedback: unknown): Promise<ActionResult> {
+  async function rejectFinal(id: string, feedback: unknown, record: Record_ = { source: 'gate' }): Promise<ActionResult> {
     const rec = find(id);
     if (!rec) return fail(404, 'That job is not there.');
     const note = cleanNote(feedback);
     if (note.length < 3) return fail(400, 'Say what should change.');
     if (rec.o.state !== 'FINAL_REVIEW') return fail(409, 'There is no final artwork waiting for review.');
     move(rec, 'STAGE_CORRECTING', 'designer', `Final artwork rejected: ${note}`);
-    await gateFeedback(rec, 'final', note);
+    await gateFeedback(rec, 'final', note, record);
     rec.o = { ...rec.o, corrections: [`Designer: ${note}`], finalCandidate: null, runBase: rec.o.productionRuns };
     rec.hasPreview = false;
     await save(rec);
@@ -931,6 +942,51 @@ ${rulesBlock(rec.job.studioRules)}`;
     }
   }
 
+  /**
+   * "Request change" (plan slice 6), on a job in progress or delivered. It reuses the gate flow: at a gate it is the
+   * same as sending the work back; on a blocked job it resumes with the note; while a run is drawing the note waits
+   * for the next drawing run; a delivered job goes back to corrections and returns to final review.
+   */
+  async function requestChange(id: string, raw: { note?: unknown; stage?: unknown; save?: unknown }): Promise<ActionResult> {
+    const rec = find(id);
+    if (!rec) return fail(404, 'That job is not there.');
+    const note = cleanNote(raw.note);
+    if (note.length < 3) return fail(400, 'Say what should change.');
+    const stage = raw.stage === undefined || raw.stage === null || raw.stage === '' ? null : raw.stage;
+    if (stage !== null && !(FEEDBACK_STAGES as readonly unknown[]).includes(stage)) return fail(400, 'Unknown stage.');
+    const st = stage as FeedbackStage | null;
+    const record: Record_ = raw.save === true ? { source: 'change', stage: st } : null;
+    const text = st ? `${note} (${STAGE_LABEL[st]})` : note;
+    switch (rec.o.state) {
+      case 'CANCELLED': return fail(409, 'This job was cancelled.');
+      case 'CONCEPT_REVIEW': return rejectConcept(id, text, record);
+      case 'PASS_REVIEW': return rejectPass(id, text, record);
+      case 'FINAL_REVIEW': return rejectFinal(id, text, record);
+      case 'HUMAN_INTERVENTION_REQUIRED': {
+        await gateFeedback(rec, st, note, record);
+        return resume(id, text);
+      }
+      case 'DELIVERED': {
+        const target = st ? CHANGE_STAGE[st] : null;
+        const defect = `Designer change request: ${text}`;
+        const registry = target ? reopenStages(rec.o.registry, rec.o.registry.map((a) => ({ asset: a.id, stage: target, defect }))) : rec.o.registry;
+        move(rec, 'STAGE_CORRECTING', 'designer', `Change requested after delivery: ${text}`);
+        await gateFeedback(rec, st, note, record);
+        rec.o = { ...rec.o, registry, pass: 'done', finalCandidate: null, finalApproval: null, passCandidate: null, corrections: [defect], runBase: rec.o.productionRuns };
+        rec.hasPreview = false;
+        await save(rec);
+        enqueue(rec);
+        return okView(rec);
+      }
+      default: {
+        rec.o = { ...rec.o, pendingChanges: [...(rec.o.pendingChanges ?? []), text].slice(-10) };
+        await gateFeedback(rec, st, note, record);
+        await save(rec);
+        return okView(rec);
+      }
+    }
+  }
+
   /** The limit pause lifted (reset time or the owner's Resume): every job parked by it goes on. Returns their ids. */
   function resumeAfterLimit(): string[] {
     const ids: string[] = [];
@@ -958,7 +1014,7 @@ ${rulesBlock(rec.job.studioRules)}`;
   return {
     ready,
     create,
-    approveConcept, rejectConcept, approvePass, rejectPass, approveFinal, rejectFinal, resume, cancel, resumeAfterLimit,
+    approveConcept, rejectConcept, approvePass, rejectPass, approveFinal, rejectFinal, resume, cancel, resumeAfterLimit, requestChange,
     get: (id: string): JobView | undefined => {
       const rec = find(id);
       return rec ? view(rec) : undefined;

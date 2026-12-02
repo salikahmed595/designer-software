@@ -446,3 +446,4 @@ textarea.field.skill-text { min-height: 150px; font-family: ui-monospace, SFMono
 .diff-line.is-add { background: rgba(46,160,67,.18); }
 .diff-line.is-del { background: rgba(248,81,73,.18); text-decoration: line-through; }
 .diff-mark { width: 1ch; flex: none; opacity: .7; }
+.suggest-check { display: inline-flex; align-items: center; gap: 6px; }

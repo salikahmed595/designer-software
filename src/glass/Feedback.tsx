@@ -7,6 +7,70 @@ const post = <T,>(path: string, body: unknown) => api<T>(path, { method: 'POST',
 const when = (ts: string) => ts.slice(0, 16).replace('T', ' ').replace(/-(\d\d)$/, ':$1');
 
 /**
+ * "Request change" on a job in progress or delivered. The server reuses the gate flow: at a gate it sends the work
+ * back; while a run is drawing the note waits for the next run; a delivered job goes back to corrections and returns
+ * for final review. Optionally the note is also saved as a suggestion for the job's skill.
+ */
+export function RequestChange({ jobId, skill, send }: { jobId: string; skill: string | null; send: (body: { note: string; stage: string | null; save: boolean }) => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState('');
+  const [stage, setStage] = useState('');
+  const [save, setSave] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [sent, setSent] = useState(false);
+  const id = useId();
+
+  if (!open) {
+    return (
+      <div className="suggest">
+        <button type="button" className="btn btn-sm" onClick={() => { setOpen(true); setSent(false); }}>Request change</button>
+        {sent && <span className="muted suggest-saved" role="status">Change request sent.</span>}
+      </div>
+    );
+  }
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await send({ note, stage: stage || null, save });
+      setNote('');
+      setStage('');
+      setSave(false);
+      setOpen(false);
+      setSent(true);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="suggest suggest-open" aria-label={`Request a change to job ${jobId}`} onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+      <label htmlFor={`${id}-note`} className="suggest-label">What should change?</label>
+      <textarea id={`${id}-note`} className="field" rows={3} maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} placeholder="For example: make the eyes a little bigger" />
+      <div className="flex flex-wrap items-center gap-2">
+        <label htmlFor={`${id}-stage`} className="muted">Change at stage</label>
+        <select id={`${id}-stage`} className="field suggest-stage" value={stage} onChange={(e) => setStage(e.target.value)}>
+          <option value="">Wherever it is needed</option>
+          {FEEDBACK_STAGES.map((s) => <option key={s} value={s}>{STAGE_LABEL[s]}</option>)}
+        </select>
+        {skill && (
+          <label className="muted suggest-check">
+            <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} /> Save as suggestion for {skill}
+          </label>
+        )}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className="btn btn-sm btn-primary" disabled={busy}>Send change request</button>
+        <button type="button" className="btn btn-sm" onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+      {error && <p className="job-message is-failed" role="alert">{error}</p>}
+    </form>
+  );
+}
+
+/**
  * A suggestion for one skill (job cards and the Skills screen). It is only saved to production/feedback; it changes
  * nothing until the owner runs "Improve this skill" and approves the result.
  */

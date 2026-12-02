@@ -180,8 +180,8 @@ export function productionBridge(): Plugin {
     paused: () => limits.paused(),
     onLimit: (hit) => limits.pause(hit),
     onFeedback: async (f) => {
-      // a gate note becomes a suggestion for the job's style skill (checked like any other feedback)
-      const c = cleanFeedback({ ...f, stage: (FEEDBACK_STAGES as readonly string[]).includes(f.stage) ? f.stage : null });
+      // a gate note or a saved change request becomes feedback for the job's style skill (checked like any other)
+      const c = cleanFeedback({ ...f, stage: f.stage !== null && (FEEDBACK_STAGES as readonly string[]).includes(f.stage) ? f.stage : null });
       if (c.ok) await appendFeedback(feedbackFile, c.entry);
     },
     lessons: (names) => improver.lessonsFor(names),
@@ -481,7 +481,7 @@ export function productionBridge(): Plugin {
       return send(res, 200, { jobs: list });
     }
 
-    const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|pass\/approve|pass\/reject|final\/approve|final\/reject|resume|cancel)$/.exec(route);
+    const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|pass\/approve|pass\/reject|final\/approve|final\/reject|resume|cancel|change)$/.exec(route);
     const improve = /^(?:skills\/([a-z0-9][a-z0-9-]{0,63})\/(improve|rollback)|proposals\/([a-f0-9]{12})\/(approve|reject))$/.exec(route);
     if (req.method !== 'POST' || (!action && !improve && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models', 'feedback'].includes(route))) return handleFiles(req, res, route);
     // Every POST is JSON. Browsers can't send JSON to another site without asking first, which blocks other websites.
@@ -496,7 +496,7 @@ export function productionBridge(): Plugin {
 
     if (action) {
       if (!orch.has(action[1])) return send(res, 404, { error: 'That job is not there.' });
-      const b = (body ?? {}) as { version?: unknown; feedback?: unknown; sha256?: unknown };
+      const b = (body ?? {}) as { version?: unknown; feedback?: unknown; sha256?: unknown; note?: unknown; stage?: unknown; save?: unknown };
       const [id, what] = [action[1], action[2]];
       const r = what === 'concept/approve' ? await orch.approveConcept(id, b.version)
         : what === 'concept/reject' ? await orch.rejectConcept(id, b.feedback)
@@ -505,6 +505,7 @@ export function productionBridge(): Plugin {
         : what === 'final/approve' ? await orch.approveFinal(id, b.version)
         : what === 'final/reject' ? await orch.rejectFinal(id, b.feedback)
         : what === 'resume' ? await orch.resume(id, b.feedback)
+        : what === 'change' ? await orch.requestChange(id, { note: b.note, stage: b.stage, save: b.save })
         : await orch.cancel(id);
       return r.ok ? send(res, 200, { job: r.job }) : send(res, r.status, { error: r.error });
     }

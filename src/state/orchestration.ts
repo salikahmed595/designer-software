@@ -51,14 +51,15 @@ const EDGES: Record<JobState, Partial<Record<JobState, Actor>>> = {
   FINAL_QA: { FINAL_REVIEW: S, STAGE_CORRECTING: S, [HUMAN]: S },
   FINAL_REVIEW: { EXPORTING: D, STAGE_CORRECTING: D },
   EXPORTING: { DELIVERED: S, [HUMAN]: S },
-  DELIVERED: {},
+  // a delivered job reopens only through the designer's change request (back to corrections, then final review again)
+  DELIVERED: { STAGE_CORRECTING: D },
   CANCELLED: {},
 };
-const TERMINAL = new Set<JobState>(['DELIVERED', 'CANCELLED']);
+const TERMINAL = new Set<JobState>(['CANCELLED']);
 
 export function canTransition(from: JobState, to: JobState, actor: Actor): boolean {
   if (!JOB_STATES.includes(from) || !JOB_STATES.includes(to) || TERMINAL.has(from)) return false;
-  if (to === 'CANCELLED') return actor === D;
+  if (to === 'CANCELLED') return actor === D && from !== 'DELIVERED';
   return EDGES[from][to] === actor;
 }
 
@@ -228,6 +229,8 @@ export interface Orchestration {
   resumeTo: 'CONCEPT_GENERATING' | 'STAGE_CORRECTING' | null;
   /** HUMAN_INTERVENTION_REQUIRED only because the plan's usage limit was hit: the server resumes it when the pause lifts */
   limitPaused?: boolean;
+  /** the designer's change requests made while a run was drawing; they go into the next drawing run */
+  pendingChanges?: string[];
 }
 
 export function newOrchestration(at: number): Orchestration {

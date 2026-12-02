@@ -7,7 +7,7 @@ import { briefIssues } from '../state/quality';
 import { PlanPanel } from './PlanPanel';
 import { OrchestratedJob, type Act } from './Orchestration';
 import { UsagePanel } from './Usage';
-import { SuggestionBox } from './Feedback';
+import { RequestChange, SuggestionBox } from './Feedback';
 import {
   ART_STYLES, HAND_IN, JOB_SHEET, MAX_MORE_REF_BYTES, ORCHESTRATION_SKILL, getArtStyle, handInFileIssue, productionIssues, ratioLabel, skillsFor,
   type BridgeHealth, type HandInKind, type HandmadeMode, type JobView, type LimitPause, type SkillMap, type SkillRole, type SkillUse,
@@ -593,6 +593,12 @@ export function JobsPage({ dispatch, bridge }: PageProps & { bridge: Bridge }) {
                   </div>
                 )}
                 {j.handmade && j.status === 'done' && <HandIn job={j} onHandIn={bridge.handIn} />}
+                {j.orchestration && j.orchestration.state !== 'CANCELLED' && (
+                  <RequestChange jobId={j.id} skill={styleSkill(j)} send={(body) => bridge.act(j.id, 'change', body)} />
+                )}
+                {(j.orchestration?.pendingChanges ?? []).length > 0 && (
+                  <p className="muted">Waiting for the next drawing run: {j.orchestration!.pendingChanges!.join(' · ')}</p>
+                )}
                 {styleSkill(j) && <SuggestionBox skill={styleSkill(j)!} jobId={j.id} />}
                 <p className="job-meta">
                   {j.handmade && <>{HANDMADE_LABEL[j.handmade]} · </>}
