@@ -539,3 +539,42 @@ test('master orchestration gates: reject with feedback, no step out of order, no
   expect((await act(request, r.id, 'concept/approve', { version: 1 })).status(), 'only a thumbnail of the newest round can be picked').toBe(409);
   await noOverflow(page);
 });
+
+// Slice B: designer controls on a real job card (mock runner): settings saved, a note for one asset pinned to the preview.
+test('designer controls: job settings, and a gate note for one asset pinned to the preview', async ({ page, request, isMobile }) => {
+  const brief = `controls ${isMobile ? 'm' : 'd'} ${Date.now()} fox`;
+  const made = await request.post('/api/production/jobs', { data: { styleId: 'chibi', ratio: 'Square', brief, templateId: 'mascot' } });
+  const { job } = (await made.json()) as { job: ApiJob };
+  await waitState(request, job.id, 'CONCEPT_REVIEW');
+  expect((await act(request, job.id, 'concept/approve', { version: 1 })).status()).toBe(200);
+  await waitState(request, job.id, 'PASS_REVIEW');
+  expect((await act(request, job.id, 'settings', { settings: { dpi: 5 } })).status()).toBe(400);
+
+  await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Jobs' }).click();
+  await page.getByRole('button', { name: 'Refresh' }).first().click();
+  const card = page.getByRole('list', { name: 'Jobs' }).getByRole('listitem').filter({ hasText: brief });
+  const panel = card.getByRole('group', { name: 'Job settings' });
+  await panel.getByText('Job settings', { exact: true }).click();
+  await panel.getByLabel(/Locked palette/).fill('#ff6a1a, #111111');
+  await panel.getByLabel(/Redo cap/).fill('3');
+  await panel.getByRole('button', { name: 'Save settings' }).click();
+  await expect(panel.getByRole('status')).toHaveText(/Saved/);
+  const settings = ((await jobOf(request, job.id))!.orchestration as unknown as { settings: { palette: string[]; maxRedos: number } }).settings;
+  expect(settings).toMatchObject({ palette: ['#FF6A1A', '#111111'], maxRedos: 3 });
+  await panel.getByText(/Advanced: model and effort/).click();
+  await expect(panel.getByText(/effort/).first()).toBeVisible();
+
+  const registry = ((await jobOf(request, job.id))!.orchestration as unknown as { registry: Array<{ id: string; name: string }> }).registry;
+  const gate = card.getByRole('region', { name: /Gate 1/ });
+  const img = gate.getByRole('img', { name: /preview/ });
+  const box = (await img.boundingBox())!;
+  await img.click({ position: { x: box.width * 0.3, y: box.height * 0.2 } });
+  await expect(gate.getByText(/Pinned at 30% from the left, 20% from the top/)).toBeVisible();
+  await gate.getByLabel('Which asset?').selectOption(registry[0].id);
+  await gate.getByLabel('What should change in this pass?').fill('Softer edge here');
+  await gate.getByRole('button', { name: 'Request changes' }).click();
+  await waitState(request, job.id, 'PASS_REVIEW');
+  const sent = JSON.parse(await readFile(path.join('test-results', 'production-jobs', job.id, 'production', 'job.json'), 'utf8')) as { corrections: string[] };
+  expect(sent.corrections.join(' ')).toContain(`on asset "${registry[0].name}" (${registry[0].id}): Softer edge here — at 30% from the left and 20% from the top of the preview`);
+  await noOverflow(page);
+});

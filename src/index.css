@@ -488,3 +488,11 @@ textarea.field.skill-text { min-height: 150px; font-family: ui-monospace, SFMono
 .adobe-light[data-light='green'] .adobe-dot { background: #22c55e; }
 .adobe-light[data-light='amber'] .adobe-dot { background: #f59e0b; }
 .adobe-light[data-light='red'] .adobe-dot { background: #ef4444; }
+
+/* slice B: a note pinned to the preview, and the job settings panel */
+.pin-frame { position: relative; display: inline-block; }
+.pin-target { cursor: crosshair; }
+.pin-mark { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 999px; border: 2px solid #fff; background: #ef4444; box-shadow: 0 0 0 1px #0006; pointer-events: none; }
+.job-settings { border: 0; padding: 0; margin: 0.5rem 0; }
+.job-settings summary { cursor: pointer; font-weight: 600; }
+.job-settings-files { display: flex; gap: 0.75rem; margin: 0.4rem 0; }

@@ -10,8 +10,9 @@ import {
 import { ORCHESTRATION_SKILL, type JobView } from '../state/production';
 import { LiveStudio, type LiveAction } from './LiveJob';
 import { appFor, engineOf } from '../state/engines';
+import { GateFeedback, JobSettingsPanel } from './JobControls';
 
-export type JobAction = 'concept/approve' | 'concept/reject' | 'pass/approve' | 'pass/reject' | 'final/approve' | 'final/reject' | 'resume' | 'cancel' | 'change' | LiveAction;
+export type JobAction = 'concept/approve' | 'concept/reject' | 'pass/approve' | 'pass/reject' | 'final/approve' | 'final/reject' | 'resume' | 'cancel' | 'change' | 'settings' | LiveAction;
 export type Act = (id: string, action: JobAction, body?: Record<string, unknown>) => Promise<void>;
 
 const PHASES = ['Brief', 'Concept', 'Production', 'Review', 'Delivery'] as const;
@@ -117,16 +118,20 @@ export function OrchestratedJob({ job, act }: { job: JobView & { orchestration: 
       {o.state === 'PASS_REVIEW' && o.passCandidate && (
         <section className="orch-review" aria-label={passInfo(o.passCandidate.pass).gate}>
           <h4 className="orch-gate">{passInfo(o.passCandidate.pass).gate}</h4>
-          <img className="orch-concept" src={`/api/production/jobs/${job.id}/preview?v=${o.passCandidate.sha256.slice(0, 12)}`} alt={`${passInfo(o.passCandidate.pass).label} preview`} />
           <p className="orch-note">{passInfo(o.passCandidate.pass).label} — native, editable {engine.apps.Illustrator} / {engine.apps.Photoshop} file, every asset checked by the verifier. Approve it to go on, or say what to change and this pass is redone.</p>
           <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void run('pass/approve', { sha256: o.passCandidate?.sha256 })}>Approve and continue</button>
-          <Feedback label="What should change in this pass?" button="Request changes" onSend={(feedback) => run('pass/reject', { feedback })} />
+          <GateFeedback
+            src={`/api/production/jobs/${job.id}/preview?v=${o.passCandidate.sha256.slice(0, 12)}`} alt={`${passInfo(o.passCandidate.pass).label} preview`}
+            assets={o.registry.map((a) => ({ id: a.id, name: a.name }))} onSend={(body) => run('pass/reject', body)}
+          />
         </section>
       )}
 
       {o.concept.locked && !finished && (
         <LiveStudio jobId={job.id} o={o} busy={busy} act={(action, body) => run(action, body)} skill={job.skills.find((s) => s.name !== ORCHESTRATION_SKILL)?.name ?? null} />
       )}
+
+      {!finished && <JobSettingsPanel settings={o.settings} onSave={(settings) => run('settings', { settings })} />}
 
       {o.state === 'HUMAN_INTERVENTION_REQUIRED' && !o.question && (
         <section className="orch-blocker" aria-label="Needs you">

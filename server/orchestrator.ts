@@ -14,6 +14,7 @@
  *   logs/transitions.jsonl, logs/verification.jsonl
  *   exports/, final_report.json    written only after the designer approved one exact version
  */
+import { cleanSettings, pinText, renderSettings } from '../src/state/job-settings';
 import { createHash, randomBytes } from 'node:crypto';
 import { briefForAI } from '../src/state/brief-refine';
 import { existsSync, promises as fs } from 'node:fs';
@@ -582,7 +583,8 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const lessons = deps.lessons ? await deps.lessons(rec.job.skills.map((s) => s.name)).catch(() => '') : '';
     const goal = rec.o.goal ?? goalFromBrief(rec.job);
     const questionsLeft = Math.max(0, MAX_QUESTIONS_PER_PASS - (rec.o.questionsThisPass ?? 0));
-    const prompt = `${renderGoal(goal)}\n\n${askBlock(questionsLeft)}\n\n${lessons ? `${lessons}\n\n` : ''}${buildOrchestratedPrompt({ ...rec.job, reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint, pass })}
+    const settingsBlock = rec.o.settings ? renderSettings(rec.o.settings) : '';
+    const prompt = `${renderGoal(goal)}\n\n${settingsBlock ? `${settingsBlock}\n\n` : ''}${askBlock(questionsLeft)}\n\n${lessons ? `${lessons}\n\n` : ''}${buildOrchestratedPrompt({ ...jobOf(rec), reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint, pass })}
 
 ${rulesBlock(rec.job.studioRules)}`;
     await fs.writeFile(path.join(p.control, `prompt-run-${run}.txt`), prompt);
@@ -600,8 +602,8 @@ ${rulesBlock(rec.job.studioRules)}`;
         rec.send = w;
       },
     };
-    const message = resumeSession ? `${resumeMessage ?? 'Continue the run from where you stopped.'}\n\n${renderGoal(goal)}` : prompt;
-    const result = await deps.runCreator({ jobId: rec.id, job: rec.job, paths: p, prompt: message, files, run, logFile: path.join(p.control, `agent-run-${run}.log`), signal: rec.abort.signal, live, resumeSession });
+    const message = resumeSession ? `${resumeMessage ?? 'Continue the run from where you stopped.'}\n\n${renderGoal(goal)}${settingsBlock ? `\n\n${settingsBlock}` : ''}` : prompt;
+    const result = await deps.runCreator({ jobId: rec.id, job: jobOf(rec), paths: p, prompt: message, files, run, logFile: path.join(p.control, `agent-run-${run}.log`), signal: rec.abort.signal, live, resumeSession });
     rec.abort = null;
     rec.send = null;
     if (cancelled(rec)) return;
@@ -791,7 +793,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
   async function correct(rec: Rec, corrections: string[], run: number, reason?: string): Promise<void> {
     // The budget is per pass and per designer/human restart: runs spent on earlier passes never starve this one.
     const used = run - (rec.o.runBase ?? 0);
-    if (used >= maxRuns) return escalate(rec, `Still not passing after ${used} production run${used === 1 ? '' : 's'} of this pass (run ${run} of the job): ${corrections.slice(0, 3).join(' · ')}`, 'STAGE_CORRECTING');
+    if (used >= (rec.o.settings?.maxRedos ?? maxRuns)) return escalate(rec, `Still not passing after ${used} production run${used === 1 ? '' : 's'} of this pass (run ${run} of the job): ${corrections.slice(0, 3).join(' · ')}`, 'STAGE_CORRECTING');
     move(rec, 'STAGE_CORRECTING', 'server', reason ?? `${corrections.length} finding(s) to correct`);
     rec.o = { ...rec.o, corrections };
     await save(rec);
@@ -964,18 +966,24 @@ Where the designer's goal or answers differ from the approved preview, the goal 
   }
 
   /** Gates 1–3: "changes" — the same pass runs again with the designer's notes, then comes back to the gate. */
-  async function rejectPass(id: string, feedback: unknown, record: Record_ = { source: 'gate' }): Promise<ActionResult> {
+  async function rejectPass(id: string, feedback: unknown, record: Record_ = { source: 'gate' }, scope: { asset?: unknown; pin?: unknown } = {}): Promise<ActionResult> {
     const rec = find(id);
     if (!rec) return fail(404, 'That job is not there.');
     const note = cleanNote(feedback);
     if (note.length < 3) return fail(400, 'Say what should change.');
     const c = rec.o.passCandidate;
     if (rec.o.state !== 'PASS_REVIEW' || !c) return fail(409, 'There is no pass waiting for your review.');
-    const defect = `Designer (${passInfo(c.pass).gate}): ${note}`;
-    const registry = reopenStages(rec.o.registry, rec.o.registry.flatMap((a) => passStages(c.pass).map((stage) => ({ asset: a.id, stage, defect }))));
+    // Slice B: a note can be for one asset and pinned to a spot on the preview; then only that asset is redone.
+    const named = scope.asset != null && scope.asset !== '';
+    const one = named ? rec.o.registry.find((a) => a.id === scope.asset) ?? null : null;
+    if (named && !one) return fail(400, 'That asset is not in this job.');
+    const where = pinText(scope.pin);
+    const said = `${one ? `on asset "${one.name}" (${one.id}): ` : ''}${note}${where ? ` — ${where}` : ''}`;
+    const defect = `Designer (${passInfo(c.pass).gate}) ${said}`;
+    const registry = reopenStages(rec.o.registry, rec.o.registry.filter((a) => !one || a.id === one.id).flatMap((a) => passStages(c.pass).map((stage) => ({ asset: a.id, stage, defect }))));
     move(rec, 'STAGE_CORRECTING', 'designer', `${passInfo(c.pass).gate} — changes requested: ${note}`);
     await gateFeedback(rec, c.pass === 'lineart' ? 'line_art' : c.pass, note, record);
-    rec.o = { ...rec.o, registry, passCandidate: null, corrections: [`Designer: ${note}`], runBase: rec.o.productionRuns };
+    rec.o = { ...rec.o, registry, passCandidate: null, corrections: [`Designer: ${said}`], runBase: rec.o.productionRuns };
     rec.hasPreview = false;
     await save(rec);
     enqueue(rec);
@@ -1123,6 +1131,15 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     return q.value.question;
   }
 
+  /** The job as the agent draws it: the designer's skill override (slice B) replaces the art-style skill. */
+  function jobOf(rec: Rec): Rec["job"] {
+    const skill = rec.o.settings?.skill;
+    if (!skill) return rec.job;
+    const hasStyle = rec.job.skills.some((k) => k.role === 'style');
+    const skills = hasStyle ? rec.job.skills.map((k) => (k.role === 'style' ? { ...k, name: skill } : k)) : [...rec.job.skills, { name: skill, role: 'style' as const }];
+    return { ...rec.job, skills };
+  }
+
   /** Pause: stop the drawing run now; Resume continues the same session. */
   async function pause(id: string): Promise<ActionResult> {
     const rec = find(id);
@@ -1175,6 +1192,21 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     };
     if (raw.saveForSkill === true) await gateFeedback(rec, null, `When unsure about "${q.question}", the designer chose: ${a}`, { source: 'change' });
     await continueJob(rec, '', 'designer');
+    return okView(rec);
+  }
+
+  /** Slice B: the designer's settings for this job; they apply from the next run. */
+  async function setSettings(id: string, raw: unknown): Promise<ActionResult> {
+    const rec = find(id);
+    if (!rec) return fail(404, 'That job is not there.');
+    if (rec.o.state === 'CANCELLED' || rec.o.state === 'DELIVERED') return fail(409, 'This job is finished.');
+    const c = cleanSettings(raw);
+    if (!c.ok) return fail(400, c.error);
+    if (c.value.skill && ((await deps.missingSkills?.([c.value.skill])) ?? []).length > 0) {
+      return fail(409, `The skill "${c.value.skill}" is not installed on this computer. Pick one from the list.`);
+    }
+    rec.o = { ...rec.o, settings: c.value };
+    await save(rec);
     return okView(rec);
   }
 
@@ -1258,7 +1290,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
       return rec ? view(rec) : undefined;
     },
     list: (): JobView[] => [...recs.values()].map(view),
-    pause, appClosed, guide, answer, setGoal, checkpoints, rewind, redoPart,
+    pause, appClosed, guide, answer, setGoal, setSettings, checkpoints, rewind, redoPart,
     /** what the agent of this job is doing now (in memory), or undefined */
     live: (id: string): LiveState | undefined => find(id)?.live,
     /** jobs found on disk whose files could not be read (shown to the designer, never silently dropped) */

@@ -449,3 +449,41 @@ The README promises up to 4 tries per thumbnail. Before this fix, `conceptRound`
 - *Pause when an app closes mid-job, for real.* It would need a real Adobe drawing run, and closing Illustrator would lose the unsaved `artwork.ai*` open in it. It is covered by tests only.
 - *Double-clicking the shortcut with every Adobe app closed.* Illustrator could not be closed safely. The launcher was run as the shortcut runs it, with Photoshop closed.
 - *A successful Photoshop Reconnect end to end.* It is blocked by the COM failure above.
+
+### Slice B: designer controls per job — 2026-12-03
+
+Skipped because they already exist:
+- Pause, Resume, Stop and the live job view (slice C).
+- Locks: on the goal card, slice C.
+- Per-role model, effort and turns editing: "Usage and models".
+
+**What's new:**
+- **Job settings** (`src/state/job-settings.ts`; the "Job settings" panel on the job card):
+  - The fields: an art-style skill override (must be installed), canvas size, DPI, RGB/CMYK, a locked palette, fonts, exact text, deliverables (PSD/AI/EPS/PNG plus extra PNG sizes) and a redo cap.
+  - Every value is checked on the server. Exact text is quoted as lettering, never as an instruction.
+  - Saved settings go into every drawing prompt as a "JOB SETTINGS" block right after the goal card, from the next run.
+  - The skill override swaps the art-style skill for the agent's runs.
+  - The redo cap replaces the studio default of 8 runs per pass.
+- **A gate note for one asset, pinned to a spot:**
+  - At each gate, "Which asset?" picks one asset, or all of them. Clicking the preview pins the note there.
+  - The agent is told the asset and the spot, e.g. `on asset "Fox" (fox): Softer edge here — at 30% from the left and 20% from the top of the preview`.
+  - Only that asset's stages are reopened. The other assets count as approved at that gate, so there is no separate per-asset approve button.
+- **Advanced:** inside Job settings, shows each role's model, effort and turns from `models.json`, with a pointer to Usage and models for changing them.
+
+**VERIFIED:**
+- Tests, RED first:
+  - `job-settings.test.ts` (5).
+  - `orchestrator.test.ts` (4): settings reach the prompt after the goal; the skill override must be installed and is used; the redo cap; a per-asset pinned reject reopens only that asset.
+  - `App.test.tsx` (3): pin and asset, the settings form, Advanced.
+- vitest: 653 passed, 1 skipped (46 files). `tsc -b` and `vite build` are clean.
+- e2e (Playwright, real server code, mock runner): the new test "designer controls" passed on desktop and mobile. It covers:
+  - settings saved through the real form and read back from the API;
+  - a click on the real preview at 30%/20%;
+  - a reject for one asset, whose redo `production/job.json` carried the asset and the spot.
+- Full e2e run: 21 passed, 5 failed.
+  - Four are the known failures from before ("dedicated skills" and "two Refresh buttons", on both viewports).
+  - The fifth is new: desktop "the whole job", failing on a console 404 for `live.jpg`. That is slice C's live view racing its first frame, and it only happens when a real Illustrator window is open on this PC (the mobile run passed). It is listed as a follow-up.
+
+**NOT VERIFIED:**
+- No real (Claude) run used the settings block, a pinned note or the skill override. They were seen in prompts and job files only.
+- Deliverables and canvas are told to the agent; the final structure check does not enforce them yet.

@@ -1565,3 +1565,62 @@ describe('an Adobe app closes mid-job (slice A)', () => {
     await s.orch.idle();
   });
 });
+
+// Slice B: designer controls per job — settings, a per-job redo cap, per-asset feedback pinned to the preview.
+describe('designer controls per job (slice B)', () => {
+  it('job settings are checked, saved, and reach the next drawing prompt after the goal card', async () => {
+    const s = setup();
+    const id = await toConceptReview(s);
+    expect((await s.orch.setSettings(id, { dpi: 5 })).ok).toBe(false);
+    expect((await s.orch.setSettings(id, { palette: ['#ff6a1a', '#111111'], exactText: 'FOX', dpi: 300 })).ok).toBe(true);
+    expect(s.orch.get(id)!.orchestration!.settings).toMatchObject({ palette: ['#FF6A1A', '#111111'], dpi: 300 });
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    const p = s.creatorRuns[0].prompt;
+    expect(p).toContain('Locked palette (use only these colours): #FF6A1A, #111111');
+    expect(p.indexOf('JOB SETTINGS')).toBeGreaterThan(p.indexOf("DESIGNER'S GOAL"));
+  });
+
+  it('a skill override must be installed; once set, the next run draws with it', async () => {
+    const s = setup({ missingSkills: async (names) => names.filter((n) => n === 'not-here') });
+    const id = await toConceptReview(s);
+    expect(await s.orch.setSettings(id, { skill: 'not-here' })).toMatchObject({ ok: false, status: 409 });
+    expect((await s.orch.setSettings(id, { skill: 'vtuber-master' })).ok).toBe(true);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect(s.creatorRuns[0].job.skills.map((k) => k.name)).toContain('vtuber-master');
+    expect(s.creatorRuns[0].job.skills.map((k) => k.name)).not.toContain('2d-pfp');
+  });
+
+  it('the per-job redo cap replaces the studio default', async () => {
+    let n = 0;
+    const s = setup({
+      maxRuns: 8,
+      runVerifier: async (run) => {
+        n++;
+        return { ok: true, verdicts: run.items.map((i) => ({ asset: i.asset, stage: i.stage, pass: false, defects: [`Still wrong, try ${n}`] })) };
+      },
+    });
+    const id = await toConceptReview(s);
+    await s.orch.setSettings(id, { maxRedos: 2 });
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect(s.creatorRuns).toHaveLength(2);
+    expect(s.orch.get(id)!.orchestration!).toMatchObject({ state: 'HUMAN_INTERVENTION_REQUIRED', blocker: expect.stringMatching(/after 2 production runs/) });
+  });
+
+  it('a gate note for one asset, pinned to a spot, reopens only that asset and tells the agent where', async () => {
+    const s = setup();
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect((await s.orch.rejectPass(id, 'Ear tip is too sharp', { source: 'gate' }, { asset: 'nope' })).ok).toBe(false);
+    expect((await s.orch.rejectPass(id, 'Ear tip is too sharp', { source: 'gate' }, { asset: 'fox', pin: { x: 0.3, y: 0.2 } })).ok).toBe(true);
+    await s.orch.idle();
+    const redo = await readJson(path.join(s.creatorRuns[1].paths.production, 'job.json'));
+    const stageStatus = (asset: string) => redo.registry.find((a: { id: string }) => a.id === asset).stages.comp.status;
+    expect(stageStatus('fox')).not.toBe('passed');
+    expect(stageStatus('background')).toBe('passed');
+    expect(redo.corrections.join(' ')).toMatch(/fox.*Ear tip is too sharp.*at 30% from the left and 20% from the top of the preview/);
+  });
+});

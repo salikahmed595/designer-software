@@ -235,6 +235,8 @@ export interface Orchestration {
   pendingChanges?: string[];
   /** slice C: the designer's goal card, prepended to every agent run of the job */
   goal?: GoalCard;
+  /** slice B: the designer's settings for this job (canvas, palette, fonts, text, deliverables, redo cap, skill) */
+  settings?: import('./job-settings').JobSettings;
   /** slice C: the agent's open question (the job waits for the designer's answer) */
   question?: (AgentQuestion & { run: number; at: number }) | null;
   /** questions the agent asked in this pass (capped) */

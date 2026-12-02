@@ -140,6 +140,11 @@ $env:LUMORA_CLAUDE_BIN = "C:\path\to\claude.exe"; npm run dev
 
 The agent only uses **Photoshop 2023 and Illustrator 2022** (never another version). At startup the bridge checks both are installed and registers the `photoshop` / `illustrator` MCP servers with Claude Code if they are missing; if either app is missing, the Jobs screen says what to install.
 
+**Job settings and pinned notes.**
+- Each job card has **Job settings**: skill override, canvas, DPI, RGB/CMYK, locked palette, fonts, exact text, deliverables and a redo cap. They apply from the next drawing run.
+- **Advanced** shows the model and effort of each role.
+- At a gate you can send a note for one asset and pin it to a spot by clicking the preview. Only that asset is redone.
+
 **Status lights and Reconnect.**
 - The header shows a light for each app: green when it is open and answering, amber when it is closed or not answering, red when its connector is not set up. Hover a light for the reason.
 - **Reconnect** checks again and opens a closed app. At startup the studio does this by itself, in the background.

@@ -83,7 +83,7 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
       return json({ pause: null, resumed: [] });
     }
     if (/\/jobs\/[a-z0-9]{12}\/live$/.test(url)) return opts.live ? json(opts.live) : json({ error: 'Not found.' }, 404);
-    const liveAct = /\/jobs\/([a-z0-9]{12})\/(pause|guide|answer|goal|rewind|redo)$/.exec(url);
+    const liveAct = /\/jobs\/([a-z0-9]{12})\/(pause|guide|answer|goal|rewind|redo|settings|pass\/reject)$/.exec(url);
     if (liveAct && init?.method === 'POST') {
       liveCalls.push({ action: liveAct[2], body: JSON.parse(String(init.body)) });
       return json({ job: jobs.find((j) => (j as { id: string }).id === liveAct[1]) });
@@ -1280,5 +1280,64 @@ describe('Adobe status lights in the header (slice A)', () => {
     setup('claude');
     await screen.findByRole('button', { name: /lumora home/i });
     expect(screen.queryByRole('button', { name: /reconnect/i })).toBeNull();
+  });
+});
+
+// Slice B: designer controls on the job card — settings, a note for one asset pinned to the preview, Advanced models.
+describe('designer controls on a job (slice B)', () => {
+  const registry = buildRegistry({ parts: [{ name: 'Fox', app: 'Illustrator', detail: '' }, { name: 'Background', app: 'Photoshop', detail: '' }] }, { text: '' });
+  const base = {
+    id: 'ffffffffffff', createdAt: 3, engine: 'adobe', status: 'running', styleName: 'Cinematic PFP', ratio: 'Square', templateTitle: 'Gaming Avatar', briefExcerpt: 'Fox',
+    runner: 'claude', message: null, hasPreview: true, files: [], layers: null,
+    skills: [{ name: 'universal-artwork-production-agent', role: 'orchestration' }, { name: '2d-pfp', role: 'style' }],
+  };
+  const gateJob = {
+    ...base,
+    orchestration: {
+      ...newOrchestration(1), state: 'PASS_REVIEW', registry, pass: 'comp', passCandidate: { pass: 'comp', sha256: 'b'.repeat(64), createdAt: 1 },
+      concept: { ...newOrchestration(1).concept, locked: { version: 1, sha256: 'a'.repeat(64) } },
+    },
+  };
+  const openCard = async (user: ReturnType<typeof userEvent.setup>) => {
+    await openJobs(user);
+    return within(await screen.findByRole('list', { name: 'Jobs' })).getAllByRole('listitem')[0];
+  };
+
+  it('a gate note can be for one asset and pinned to a spot on the preview', async () => {
+    const { user, liveCalls } = setup('claude', { jobs: [gateJob] });
+    const card = await openCard(user);
+    const gate = await within(card).findByRole('region', { name: /gate 1/i });
+    const img = within(gate).getByRole('img', { name: /preview/i });
+    img.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100, x: 0, y: 0, toJSON: () => ({}) });
+    fireEvent.click(img, { clientX: 60, clientY: 20 });
+    expect(within(gate).getByText(/pinned at 30% from the left, 20% from the top/i)).toBeInTheDocument();
+    await user.selectOptions(within(gate).getByLabelText(/which asset/i), 'fox');
+    await user.type(within(gate).getByLabelText(/what should change in this pass/i), 'Ear tip too sharp');
+    await user.click(within(gate).getByRole('button', { name: /request changes/i }));
+    await waitFor(() => expect(liveCalls).toContainEqual({ action: 'pass/reject', body: { feedback: 'Ear tip too sharp', asset: 'fox', pin: { x: 0.3, y: 0.2 } } }));
+  });
+
+  it('job settings: palette, text, deliverables and the redo cap are saved for the next run', async () => {
+    const { user, liveCalls } = setup('claude', { jobs: [gateJob] });
+    const card = await openCard(user);
+    const panel = await within(card).findByRole('group', { name: /job settings/i });
+    await user.click(within(panel).getByText(/job settings/i));
+    await user.type(within(panel).getByLabelText(/locked palette/i), '#ff6a1a, #111111');
+    await user.type(within(panel).getByLabelText(/exact text/i), 'FOX');
+    await user.click(within(panel).getByLabelText(/^EPS$/));
+    await user.type(within(panel).getByLabelText(/redo cap/i), '3');
+    await user.click(within(panel).getByRole('button', { name: /save settings/i }));
+    await waitFor(() => expect(liveCalls.find((c) => c.action === 'settings')?.body).toMatchObject({
+      settings: { palette: ['#ff6a1a', '#111111'], exactText: 'FOX', maxRedos: 3, deliverables: { psd: true, ai: true, eps: false, png: true, pngSizes: [] } },
+    }));
+  });
+
+  it('Advanced shows the model and effort of each role from models.json', async () => {
+    const { user } = setup('claude', { jobs: [gateJob] });
+    const card = await openCard(user);
+    const panel = await within(card).findByRole('group', { name: /job settings/i });
+    await user.click(within(panel).getByText(/job settings/i));
+    await user.click(within(panel).getByText(/advanced/i));
+    expect(await within(panel).findByText(/opus, effort high/i)).toBeInTheDocument();
   });
 });

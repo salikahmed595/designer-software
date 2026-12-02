@@ -587,7 +587,7 @@ export function productionBridge(): Plugin {
       return send(res, 200, { jobs: list, unreadable: orch.unreadable() });
     }
 
-    const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|pass\/approve|pass\/reject|final\/approve|final\/reject|resume|cancel|change|pause|guide|answer|goal|rewind|redo)$/.exec(route);
+    const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|pass\/approve|pass\/reject|final\/approve|final\/reject|resume|cancel|change|pause|guide|answer|goal|rewind|redo|settings)$/.exec(route);
     const improve = /^(?:skills\/([a-z0-9][a-z0-9-]{0,63})\/(improve|rollback)|proposals\/([a-f0-9]{12})\/(approve|reject))$/.exec(route);
     if (req.method !== 'POST' || (!action && !improve && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models', 'feedback', 'brief-presets', 'brief/analyse', 'brief/write'].includes(route))) return handleFiles(req, res, route);
     // Every POST is JSON. Browsers can't send JSON to another site without asking first, which blocks other websites.
@@ -604,13 +604,13 @@ export function productionBridge(): Plugin {
       if (!orch.has(action[1])) return send(res, 404, { error: 'That job is not there.' });
       const b = (body ?? {}) as {
         version?: unknown; feedback?: unknown; sha256?: unknown; note?: unknown; stage?: unknown; save?: unknown;
-        text?: unknown; answer?: unknown; saveForSkill?: unknown; goal?: unknown; checkpoint?: unknown; asset?: unknown;
+        text?: unknown; answer?: unknown; saveForSkill?: unknown; goal?: unknown; checkpoint?: unknown; asset?: unknown; pin?: unknown; settings?: unknown;
       };
       const [id, what] = [action[1], action[2]];
       const r = what === 'concept/approve' ? await orch.approveConcept(id, b.version)
         : what === 'concept/reject' ? await orch.rejectConcept(id, b.feedback)
         : what === 'pass/approve' ? await orch.approvePass(id, b.sha256)
-        : what === 'pass/reject' ? await orch.rejectPass(id, b.feedback)
+        : what === 'pass/reject' ? await orch.rejectPass(id, b.feedback, undefined, { asset: b.asset, pin: b.pin })
         : what === 'final/approve' ? await orch.approveFinal(id, b.version)
         : what === 'final/reject' ? await orch.rejectFinal(id, b.feedback)
         : what === 'resume' ? await orch.resume(id, b.feedback)
@@ -619,6 +619,7 @@ export function productionBridge(): Plugin {
         : what === 'guide' ? await orch.guide(id, b.text)
         : what === 'answer' ? await orch.answer(id, { answer: b.answer, saveForSkill: b.saveForSkill })
         : what === 'goal' ? await orch.setGoal(id, b.goal)
+        : what === 'settings' ? await orch.setSettings(id, b.settings)
         : what === 'rewind' ? await orch.rewind(id, b.checkpoint, b.note)
         : what === 'redo' ? await orch.redoPart(id, { asset: b.asset, stage: b.stage, note: b.note })
         : await orch.cancel(id);
