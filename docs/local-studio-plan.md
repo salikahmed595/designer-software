@@ -387,3 +387,19 @@ A real probe settled how guidance is delivered:
 - The live view of Photoshop, PhotoCraft and VectorCraft was not tried. VectorCraft runs headless, so it has no window and the card will say "not open".
 - **Dev-mode hazard seen for real:** Lumora runs on the Vite dev server, so editing any server file while a job runs reloads the server. The old in-memory orchestrator keeps its run going, which means two writers on one job. It happened once here and was cleaned up by stopping that run and restarting. Do not edit Lumora's server code while it is drawing; a production build would remove the hazard.
 - **Concept step (not slice C):** any generator error escalates at once instead of retrying (`orchestrator.ts`, `if (!img.ok) return escalate(...)`). The README promises up to 4 attempts per thumbnail. Seen when a brief told the preview to ask a question.
+
+### Thumbnail retries: an unusable preview reply is tried again — 2026-12-03
+The README promises up to 4 tries per thumbnail. Before this fix, `conceptRound` escalated to *needs a human* on the first generator error. This was seen in the slice C real run, when a brief told the preview to ask a question.
+
+**How it works now.**
+- `generateConcept` (`server/agents.ts`) marks a failure as `retry: true` when the model did reply but the reply was unusable: unsafe SVG, a missing asset, or bad JSON.
+- A stop, a usage limit or an account problem is never retried.
+- The orchestrator tries that option again with the reason ("The previous attempt could not be used: …"), up to `MAX_CONCEPT_ATTEMPTS` (4). Each failed attempt is logged in `logs/concept-attempts.jsonl`.
+- An option that still fails is left out. If every option fails, the job goes to *needs a human* with the last reason.
+
+**VERIFIED:**
+- Written RED first: 3 orchestrator tests and 1 agents test.
+- vitest: 622 passed, 1 skipped (44 files).
+- `tsc -b` and `vite build` are clean.
+
+**NOT VERIFIED:** not yet seen in a real preview run.

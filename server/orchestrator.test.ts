@@ -297,6 +297,45 @@ describe('three thumbnails, the designer picks one (flow diagram)', () => {
     expect((await s.orch.approveConcept(id, 2)).ok).toBe(false);
   });
 
+  // Seen in the slice C real run: thumbnail C replied without its assets and the whole job went to a human
+  // after one try, although the README promises up to 4 attempts per thumbnail.
+  it('an unusable preview reply is retried with the reason, up to 4 times, then that option is left out', async () => {
+    const prompts: string[] = [];
+    let call = 0;
+    const s = setup({
+      thumbnails: 3,
+      generateConcept: async (r) => {
+        call++;
+        prompts.push(r.prompt);
+        // option B (calls 2..5) never gives its assets; option C fails once, then works
+        if ((call >= 2 && call <= 5) || call === 6) return { ok: false, error: 'The preview could not be used: "fox" is missing.', retry: true };
+        return mockConcept(r);
+      },
+    });
+    const id = await toConceptReview(s);
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.state).toBe('CONCEPT_REVIEW');
+    expect(o.concept.versions.map((v) => v.option)).toEqual(['A', 'C']);
+    expect(call).toBe(7);
+    expect(prompts[2]).toMatch(/previous attempt could not be used: The preview could not be used: .{0,2}fox.{0,2} is missing/);
+  });
+
+  it('every option unusable: the job asks a human with the last reason', async () => {
+    const s = setup({ thumbnails: 3, generateConcept: async () => ({ ok: false, error: 'The preview agent did not reply with the assets as JSON.', retry: true }) });
+    const id = await toConceptReview(s);
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.state).toBe('HUMAN_INTERVENTION_REQUIRED');
+    expect(o.blocker).toMatch(/did not reply with the assets as JSON/);
+  });
+
+  it('a problem that a retry cannot fix (no Chrome, no account) still asks a human at once', async () => {
+    let call = 0;
+    const s = setup({ thumbnails: 3, generateConcept: async () => { call++; return { ok: false, error: 'could not be rendered (is Chrome installed?)' }; } });
+    const id = await toConceptReview(s);
+    expect(s.orch.get(id)!.orchestration!.state).toBe('HUMAN_INTERVENTION_REQUIRED');
+    expect(call).toBe(1);
+  });
+
   it('changes at the pick make a new round of three that answers the note; older rounds can no longer be picked', async () => {
     const s = setup({ thumbnails: 3 });
     const id = await toConceptReview(s);

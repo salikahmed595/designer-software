@@ -159,6 +159,7 @@ describe('the vector preview (Claude, on the subscription — no paid image API)
     const r = await deps.generateConcept(REQ({ workDir: path.join(tmp, 'preview-work-2') }));
     expect(r).toMatchObject({ ok: false });
     expect(!r.ok && r.error).toMatch(/"fox" was refused: it contains a script/);
+    expect(r).toMatchObject({ retry: true }); // an unusable reply: another attempt may work
   }, 60_000);
 });
 
@@ -211,6 +212,7 @@ describe('usage limit on a real run: reported to the orchestrator, never retried
     const deps = realDeps({ env: {}, claudeBin: fake.bin, appDir: path.join(tmp, 'app'), skillDirs: () => [] });
     const r = await deps.generateConcept(REQ({ workDir: path.join(tmp, 'preview-limit') }));
     expect(r).toMatchObject({ ok: false, limit: { kind: 'session' } });
+    expect(!r.ok && r.retry).toBeFalsy(); // a limit is never retried
   }, 60_000);
 
   it('the drawing agent streams JSON events, so a rate_limit retry that ends the run is seen', async () => {

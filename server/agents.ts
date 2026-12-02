@@ -171,7 +171,9 @@ export function realDeps(o: {
       const reply = result.value;
       if (!reply.ok) {
         const limit = req.signal?.aborted ? null : detectLimit(await fs.readFile(logFile, 'utf8').catch(() => ''), Date.now());
-        return limit ? { ...reply, limit } : reply;
+        if (limit) return { ...reply, limit };
+        // The model replied but the reply was unusable: another attempt may work. A stop or an account problem will not.
+        return { ...reply, retry: !req.signal?.aborted && !result.problem };
       }
       const finalSvg = mergePreview(reply.assets, req.canvas);
       try {

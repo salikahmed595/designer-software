@@ -114,7 +114,8 @@ export type ConceptResult =
     description?: string | null;
     vector?: { finalSvg: string; assets: Array<{ id: string; name: string; svg: string; png: Buffer }> };
   })
-  | (Extract<ConceptImage, { ok: false }> & { limit?: LimitHit | null });
+  /** retry: the reply was unusable (bad JSON, missing or refused assets), so another attempt may work */
+  | (Extract<ConceptImage, { ok: false }> & { limit?: LimitHit | null; retry?: boolean });
 
 export interface OrchestratorDeps {
   jobsDir: string;
@@ -337,6 +338,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     let passed = 0;
     let lastProblems: string[] = [];
     for (const option of options) {
+      let lastError: string | null = null;
       const hint = options.length > 1 ? THUMBNAIL_HINT[option] : null;
       rec.o = { ...rec.o, concept: { ...rec.o.concept, attempts: 0, option } };
       for (;;) {
@@ -347,12 +349,12 @@ export function createOrchestrator(deps: OrchestratorDeps) {
         rec.o = { ...rec.o, concept: { ...rec.o.concept, attempts: attempt } };
         await save(rec);
           const last = rec.o.concept.versions[rec.o.concept.versions.length - 1];
-          const notes = [...(hint ? [hint] : []), ...(feedback ? [feedback] : []), ...(attempt > 1 && last && !last.qa.passed ? [`The previous attempt failed these checks; fix them: ${last.qa.problems.join(' ')}`] : [])];
+          const notes: string[] = [...(hint ? [hint] : []), ...(feedback ? [feedback] : []), ...(attempt > 1 && lastError ? [`The previous attempt could not be used: ${lastError} Reply with every asset this time.`] : attempt > 1 && last && !last.qa.passed ? [`The previous attempt failed these checks; fix them: ${last.qa.problems.join(' ')}`] : [])];
           const size = conceptSize(rec.job.ratio);
           const [cw, ch] = size.split('x').map(Number);
           if (cancelled(rec)) return;
           rec.abort = new AbortController();
-          const img = await deps.generateConcept({
+          const img: ConceptResult = await deps.generateConcept({
             prompt: `${conceptPrompt(rec.o.styleContract!, rec.job, notes)}\n\n${rulesBlock(rec.job.studioRules)}`, size, attempt, jobId: rec.id,
             canvas: { width: cw, height: ch },
             parts: buildRegistry(rec.job.plan, rec.job).map((a) => ({ id: a.id, name: a.name, detail: a.detail })),
@@ -365,7 +367,17 @@ export function createOrchestrator(deps: OrchestratorDeps) {
           }).finally(() => { rec.abort = null; });
           if (cancelled(rec)) return;
           if (!img.ok && img.limit) return pauseForLimit(rec, img.limit, 'CONCEPT_GENERATING');
-          if (!img.ok) return escalate(rec, img.error, 'CONCEPT_GENERATING');
+          if (!img.ok && !img.retry) return escalate(rec, img.error, 'CONCEPT_GENERATING');
+          if (!img.ok) {
+            // An unusable reply counts as a failed attempt (README: up to 4 per thumbnail, then the option is left out).
+            lastError = img.error;
+            lastProblems = [img.error];
+            await fs.appendFile(path.join(rec.paths.logs, 'concept-attempts.jsonl'), `${JSON.stringify({ at: now(), round, option, attempt, error: img.error })}
+`);
+            if (attempt >= MAX_CONCEPT_ATTEMPTS) break;
+            continue;
+          }
+          lastError = null;
 
           const version = rec.o.concept.versions.length + 1;
           const rel = `concepts/reference_only/concept-v${version}.png`;
