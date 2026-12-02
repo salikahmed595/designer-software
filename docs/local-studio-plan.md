@@ -403,3 +403,49 @@ The README promises up to 4 tries per thumbnail. Before this fix, `conceptRound`
 - `tsc -b` and `vite build` are clean.
 
 **NOT VERIFIED:** not yet seen in a real preview run.
+
+### Slice A: Photoshop and Illustrator connected, lit and watched — 2026-12-03
+
+**How it works.** The code is in `server/adobe-live.ts`, wired up in `server/plugin.ts`.
+- **On start:**
+  - A quick registry-only check runs first. While it runs, Adobe jobs wait with "still checking" instead of hanging.
+  - A background Reconnect then follows. It asks each ready app for its info (`<connector> --json app info`). That opens a closed app (the connector opens only its pinned version) and proves an open one really answers.
+  - The launcher starts the studio, so the shortcut gets this too.
+- **Header status lights:** one each for Photoshop and Illustrator, with the reason on hover.
+  - Red: the connector is not ready.
+  - Amber: the app is not open, or did not answer.
+  - Green: open and answering.
+  - The open/closed part is re-read from `tasklist` (read-only) at most every 3 s.
+  - A failed answer stays amber until the next Reconnect, so a light never says green while jobs are refused.
+- **Reconnect button:** re-runs the check and opens a closed app. A cold start that outlasts the first call gets one more try. While the background check runs, the button says "Checking…".
+- **Refusal:** a job for a pair that is not ready is refused when it is created, with the connector's own reason and the next step (Reconnect).
+- **An app closes mid-job:**
+  - While an Adobe job draws, the app watch polls `tasklist` every 3 s. An app seen open and then gone pauses the job: "Paused: Photoshop closed: reopen it and press Resume."
+  - A run that ended while an app was closed is paused, not judged. The stage is not failed, and the session and files are kept.
+  - Resume continues the same session.
+  - PhotoCraft/VectorCraft jobs are not touched.
+
+**Tests, RED first unless noted:**
+- `adobe-live.test.ts` (13): lights, tasklist parsing, Reconnect, retry on a slow cold start, sticky failure, the app watch.
+- `orchestrator.test.ts`: app closed while drawing, run ended while closed, craft job untouched.
+- `readiness.test.ts`: the Reconnect wording.
+- `App.test.tsx`: lights with hover reasons, Reconnect, Checking.
+- Two were written together with their fix rather than first: "an app that will not open blocks Adobe jobs", and "the Reconnect wording is not repeated".
+- vitest: 641 passed, 1 skipped (45 files). `tsc -b` is clean.
+
+**VERIFIED on this PC (Lumora on 127.0.0.1:5173, real connectors):**
+- **Opened on start:** Photoshop was closed and Illustrator open. After the server restarted, the startup check opened Photoshop 2023 (process started 00:32:23, nobody clicked it). The launcher restart at 00:33 then logged "Photoshop: installed, open".
+- **Lights in the running app:** the header showed "Photoshop: connected" and "Illustrator: connected", both green, with hover reasons.
+- **Closing and Reconnect:**
+  - Closing Photoshop turned its light amber ("Photoshop is not open. Press Reconnect to open it.") within the 15 s poll.
+  - Clicking Reconnect opened Photoshop 2023 again.
+- **Found by the real run and fixed:**
+  - The lights went stale: Photoshop showed green after it had exited. They are now re-read from `tasklist`.
+  - An app that was open was never asked anything, so a broken link showed green. It is now asked.
+  - Just after start, the quick check let Adobe jobs through. They now wait for the first full check.
+- **Real problem on this PC, not in Lumora:** Photoshop 2023 refuses COM, whether Lumora opened it or it was opened from its own exe: "Server execution failed", -2146959355. Each try takes about 2 minutes. Lumora now shows Photoshop amber with that reason, and a real job POST for the Adobe pair got 409 with it (no job was made). Illustrator (the 2024 build is the one running) answers and is green. The connector belongs to `adobe-connector/`, which has uncommitted changes from another session; it was not touched here.
+
+**NOT VERIFIED:**
+- *Pause when an app closes mid-job, for real.* It would need a real Adobe drawing run, and closing Illustrator would lose the unsaved `artwork.ai*` open in it. It is covered by tests only.
+- *Double-clicking the shortcut with every Adobe app closed.* Illustrator could not be closed safely. The launcher was run as the shortcut runs it, with Photoshop closed.
+- *A successful Photoshop Reconnect end to end.* It is blocked by the COM failure above.

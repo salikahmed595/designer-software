@@ -11,7 +11,7 @@ import { buildRegistry, newOrchestration } from './state/orchestration';
 import { DEFAULT_BRIEF_PRESETS } from './state/brief-refine';
 
 type Runner = 'claude' | 'off';
-interface StubOptions { engines?: Record<'adobe' | 'craft', { ok: boolean; detail: string }>; jobs?: unknown[]; installed?: string[]; rejectPost?: string; fileError?: string; rejectHandIn?: string; rejectPlan?: string; plan?: DesignPlan; pause?: unknown; usage?: unknown; alwaysRefine?: boolean; rejectAnalyse?: string; jobsDown?: () => boolean; unreadable?: unknown[]; live?: unknown }
+interface StubOptions { engines?: Record<'adobe' | 'craft', { ok: boolean; detail: string }>; jobs?: unknown[]; installed?: string[]; rejectPost?: string; fileError?: string; rejectHandIn?: string; rejectPlan?: string; plan?: DesignPlan; pause?: unknown; usage?: unknown; alwaysRefine?: boolean; rejectAnalyse?: string; jobsDown?: () => boolean; unreadable?: unknown[]; live?: unknown; adobe?: Array<{ app: string; light: string; reason: string }>; reconnecting?: boolean }
 
 const PLAN: DesignPlan = {
   understood: 'A gamer portrait of a wolf wearing a neon headset.',
@@ -50,6 +50,8 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
   const changeCalls: { id: string; body: Record<string, unknown> }[] = [];
   const improveCalls: { url: string; body: unknown }[] = [];
   const liveCalls: { action: string; body: Record<string, unknown> }[] = [];
+  let adobe = opts.adobe;
+  const reconnects: number[] = [];
   const feedback: Record<string, unknown>[] = [];
   let proposal: Record<string, unknown> | null = null;
   const history: Record<string, unknown>[] = [];
@@ -58,7 +60,12 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (runner === 'offline') throw new Error('offline');
     const json = (body: unknown, status = 200) => ({ ok: status < 400, status, json: async () => body }) as Response;
-    if (url.endsWith('/health')) return json({ online: true, subscriptionOnly: true, runner, detail: runner === 'claude' ? 'Connected: a Claude Code agent will draw.' : 'Claude Code was not found on this computer.', ...(opts.engines ? { engines: opts.engines } : {}), pause });
+    if (url.endsWith('/health')) return json({ online: true, subscriptionOnly: true, runner, detail: runner === 'claude' ? 'Connected: a Claude Code agent will draw.' : 'Claude Code was not found on this computer.', ...(opts.engines ? { engines: opts.engines } : {}), ...(adobe ? { adobe } : {}), reconnecting: opts.reconnecting ?? false, pause });
+    if (url.endsWith('/adobe/reconnect') && init?.method === 'POST') {
+      reconnects.push(1);
+      adobe = adobe?.map((l) => ({ ...l, light: 'green', reason: `${l.app} is open and connected.` }));
+      return json({ adobe });
+    }
     if (url.endsWith('/models') && init?.method === 'POST') {
       const body = JSON.parse(String(init.body));
       modelPosts.push(body);
@@ -184,7 +191,7 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
     if (opts.jobsDown?.()) throw new TypeError('Failed to fetch');
     return json({ jobs: structuredClone(jobs), unreadable: opts.unreadable ?? [] }); // a real fetch returns new objects every time
   }));
-  return { posted, skillCalls, handIns, planCalls, refineCalls, presetPosts, resumes, modelPosts, feedbackPosts, improveCalls, changeCalls, liveCalls, currentMap: () => map };
+  return { posted, skillCalls, handIns, planCalls, refineCalls, presetPosts, resumes, modelPosts, feedbackPosts, improveCalls, changeCalls, liveCalls, reconnects, currentMap: () => map };
 }
 
 beforeEach(() => window.localStorage.clear());
@@ -1245,5 +1252,33 @@ describe('live studio on a job in production', () => {
     const card = await openCard(user);
     expect(await within(card).findByText(/illustrator is minimized, so the live view is paused/i)).toBeInTheDocument();
     expect(within(card).queryByRole('img', { name: /window, live/i })).not.toBeInTheDocument();
+  });
+});
+
+describe('Adobe status lights in the header (slice A)', () => {
+  it('shows a light per app with the reason on hover, and Reconnect checks again and updates them', async () => {
+    const { user, reconnects } = setup('claude', { adobe: [
+      { app: 'photoshop', light: 'amber', reason: 'Photoshop is not open. Press Reconnect to open it.' },
+      { app: 'illustrator', light: 'green', reason: 'Illustrator is open and connected.' },
+    ] });
+    const ps = await screen.findByRole('status', { name: /photoshop: not open/i });
+    expect(ps).toHaveAttribute('title', 'Photoshop is not open. Press Reconnect to open it.');
+    expect(ps).toHaveAttribute('data-light', 'amber');
+    expect(screen.getByRole('status', { name: /illustrator: connected/i })).toHaveAttribute('data-light', 'green');
+    await user.click(screen.getByRole('button', { name: /reconnect/i }));
+    expect(reconnects).toHaveLength(1);
+    expect(await screen.findByRole('status', { name: /photoshop: connected/i })).toHaveAttribute('data-light', 'green');
+  });
+
+  it('while the studio checks the apps in the background, the button says so and waits', async () => {
+    setup('claude', { reconnecting: true, adobe: [{ app: 'photoshop', light: 'green', reason: 'Photoshop is open and connected.' }] });
+    const b = await screen.findByRole('button', { name: /checking/i });
+    expect(b).toBeDisabled();
+  });
+
+  it('shows no lights when the bridge sends none (demo runner, older bridge)', async () => {
+    setup('claude');
+    await screen.findByRole('button', { name: /lumora home/i });
+    expect(screen.queryByRole('button', { name: /reconnect/i })).toBeNull();
   });
 });

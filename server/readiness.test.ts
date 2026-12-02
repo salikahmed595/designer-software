@@ -35,6 +35,10 @@ describe('refusing a job whose apps are not connected', () => {
 
   it('treats a job with no apps chosen as an Adobe job', () => {
     expect(engineRefusal('claude', { adobe: no('Illustrator is missing.'), craft: ok('x') }, undefined)).toMatch(/Illustrator is missing/);
+    // slice A: an Adobe problem is fixed with Reconnect in the header, not a restart
+    expect(engineRefusal('claude', { adobe: no('Photoshop did not answer.'), craft: ok('x') }, 'adobe')).toMatch(/Photoshop did not answer\..*press Reconnect at the top/);
+    // a reason that already says to press Reconnect is not repeated
+    expect(engineRefusal('claude', { adobe: no('Stuck. Close the dialog, then press Reconnect.'), craft: ok('x') }, 'adobe')!.match(/Reconnect/g)).toHaveLength(1);
   });
 
   it('never refuses for the demo runner or when the agent is off (the job is saved and waits)', () => {

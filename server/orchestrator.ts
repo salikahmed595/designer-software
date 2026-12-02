@@ -152,6 +152,8 @@ export interface OrchestratorDeps {
   missingSkills?: (names: string[]) => Promise<string[]>;
   /** null when the job's drawing apps are connected, else why not (production then waits for a human) */
   engineReady?: (engine: EngineId) => string | null;
+  /** slice A: the label of an Adobe app that closed during the run (e.g. "Photoshop 2023"), else null */
+  adobeClosed?: () => string | null;
   /** creator runs per job before a human must step in */
   maxRuns?: number;
   /** the studio rules file (rules.md), read when a job is made; null when there is none */
@@ -178,11 +180,14 @@ interface Rec {
   /** slice C, in memory: what the agent is doing, the guidance sent, and the writer into the running session */
   live: LiveState;
   send: ((text: string) => boolean) | null;
-  pausing: boolean;
+  /** why the run is being paused (the designer's Pause, or an Adobe app that closed), else null */
+  pausing: string | null;
   guideSeq: number;
 }
 
 const JOB_ID = /^[a-z0-9]{12}$/;
+const DESIGNER_PAUSE = 'Paused by the designer. Resume continues the same drawing session; you can also rewind or redo a part first.';
+const appClosedNote = (label: string) => `Paused: ${label} closed: reopen it and press Resume. The drawing session and the files so far are kept.`;
 const CANDIDATE_FILES = ['artwork.psd', 'artwork.ai', 'artwork.eps', 'preview.png', ...BREAKDOWN_FILES] as const;
 const CONCEPT_PHASE = new Set<JobState>(['CONCEPT_GENERATING', 'CONCEPT_QA']);
 const RUN_PHASE = new Set<JobState>(['PRODUCTION', 'STAGE_VERIFYING', 'ASSEMBLY', 'FINAL_QA']);
@@ -602,12 +607,14 @@ ${rulesBlock(rec.job.studioRules)}`;
     if (cancelled(rec)) return;
     // Ask when unsure: the agent stopped with a question instead of guessing. A question wins over a Pause pressed after it.
     const asked = await takeQuestion(rec, run);
-    const paused = rec.pausing;
-    rec.pausing = false;
+    // Slice A: an Adobe app that closed during the run pauses the job; the stage is not judged or failed.
+    const closedApp = engineOf(rec.job.engine).id === 'adobe' ? deps.adobeClosed?.() ?? null : null;
+    const paused = rec.pausing ?? (closedApp ? appClosedNote(closedApp) : null);
+    rec.pausing = null;
     if (asked) return escalate(rec, `The drawing agent needs your answer: ${asked}`, 'STAGE_CORRECTING');
     if (paused) {
       rec.o = { ...rec.o, resumeSession: rec.live.session };
-      return escalate(rec, 'Paused by the designer. Resume continues the same drawing session; you can also rewind or redo a part first.', 'STAGE_CORRECTING');
+      return escalate(rec, paused, 'STAGE_CORRECTING');
     }
     rec.account = result.account;
     if (result.limit) return pauseForLimit(rec, result.limit, 'STAGE_CORRECTING');
@@ -846,7 +853,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
         const rec: Rec = {
           id, paths, job, o: { ...saved.orchestration, pass: saved.orchestration.pass ?? 'comp', passCandidate: saved.orchestration.passCandidate ?? null, passApprovals: saved.orchestration.passApprovals ?? [] }, createdAt: saved.createdAt, briefExcerpt: saved.briefExcerpt, runner: saved.runner, account: saved.account ?? null,
           layers: saved.layers ?? null, hasPreview: saved.hasPreview, files: saved.files ?? [], logged: saved.orchestration.history.length, abort: null,
-          live: emptyLive(), send: null, pausing: false, guideSeq: 0,
+          live: emptyLive(), send: null, pausing: null, guideSeq: 0,
         };
         recs.set(id, rec);
         const s = rec.o.state;
@@ -894,7 +901,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     const rec: Rec = {
       id, paths, job: data, o: { ...newOrchestration(createdAt), goal: goalFromBrief(data) }, createdAt, briefExcerpt: job.brief.length > 140 ? `${job.brief.slice(0, 140)}…` : job.brief,
       runner: deps.runnerKind(), account: null, layers: null, hasPreview: false, files: [], logged: 0, abort: null,
-      live: emptyLive(), send: null, pausing: false, guideSeq: 0,
+      live: emptyLive(), send: null, pausing: null, guideSeq: 0,
     };
     recs.set(id, rec);
     move(rec, 'ART_DIRECTION_READY', 'server', 'Brief checked; style contract written from the approved plan', ['brief/job.json', 'plans/style_contract.json']);
@@ -1121,9 +1128,21 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     const rec = find(id);
     if (!rec) return fail(404, 'That job is not there.');
     if (rec.o.state !== 'PRODUCTION' || !rec.abort) return fail(409, 'Nothing is drawing right now.');
-    rec.pausing = true;
+    rec.pausing = DESIGNER_PAUSE;
     rec.abort.abort();
     return okView(rec);
+  }
+
+  /** Slice A: an Adobe app closed. Every Adobe job that is drawing pauses with how to go on. Returns their ids. */
+  function appClosed(label: string): string[] {
+    const ids: string[] = [];
+    for (const rec of recs.values()) {
+      if (rec.o.state !== 'PRODUCTION' || !rec.abort || engineOf(rec.job.engine).id !== 'adobe') continue;
+      rec.pausing = appClosedNote(label);
+      rec.abort.abort();
+      ids.push(rec.id);
+    }
+    return ids;
   }
 
   /** "Tell the agent": into the running session when one is drawing, otherwise into the next run. */
@@ -1239,7 +1258,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
       return rec ? view(rec) : undefined;
     },
     list: (): JobView[] => [...recs.values()].map(view),
-    pause, guide, answer, setGoal, checkpoints, rewind, redoPart,
+    pause, appClosed, guide, answer, setGoal, checkpoints, rewind, redoPart,
     /** what the agent of this job is doing now (in memory), or undefined */
     live: (id: string): LiveState | undefined => find(id)?.live,
     /** jobs found on disk whose files could not be read (shown to the designer, never silently dropped) */

@@ -20,5 +20,8 @@ export function engineRefusal(runner: RunnerKind, engines: EnginesReadiness, eng
   if (runner !== 'claude') return null;
   const e = engineOf(engine);
   const r = engines[e.id];
-  return r.ok ? null : `${ENGINES[e.id].label} is not ready on this computer: ${r.detail} Pick the other drawing apps, or fix this and restart the studio app.`;
+  if (r.ok) return null;
+  // Adobe (slice A): the header's Reconnect checks the apps again and opens a closed one; no restart needed.
+  const fix = /Reconnect/.test(r.detail) ? 'do the step above first' : e.id === 'adobe' ? 'fix this and press Reconnect at the top of the page' : 'fix this and restart the studio app';
+  return `${ENGINES[e.id].label} is not ready on this computer: ${r.detail} Pick the other drawing apps, or ${fix}.`;
 }

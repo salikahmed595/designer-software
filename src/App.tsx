@@ -66,7 +66,7 @@ export default function App() {
   return (
     <div id="top" className="app-shell">
       <a href="#main" className="skip-link">Skip to content</a>
-      <GlassHeader page={state.page} activeJobs={bridge.activeJobs} onHome={() => dispatch({ type: 'goHome' })} onJobs={() => dispatch({ type: 'openJobs' })} onSkills={() => dispatch({ type: 'openSkills' })} subscriptionOnly={bridge.health?.subscriptionOnly === true} />
+      <GlassHeader page={state.page} activeJobs={bridge.activeJobs} onHome={() => dispatch({ type: 'goHome' })} onJobs={() => dispatch({ type: 'openJobs' })} onSkills={() => dispatch({ type: 'openSkills' })} subscriptionOnly={bridge.health?.subscriptionOnly === true} adobe={bridge.health?.adobe} onReconnect={bridge.reconnect} reconnecting={bridge.health?.reconnecting === true} />
 
       <main id="main">
         <div key={`${state.page}-${state.brief.templateId ?? ''}`} className="page-enter">

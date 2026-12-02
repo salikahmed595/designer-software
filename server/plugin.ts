@@ -54,7 +54,8 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Plugin } from 'vite';
 import { agentEnv, runOnLogin, subscriptionPreflight, unusedAccountVars } from './accounts';
-import { ensureAdobe, readRegisteredServers } from './adobe';
+import { readRegisteredServers } from './adobe';
+import { APP_LABEL, createAppWatch, currentLights, reconnectAdobe, runningApps, type AdobeLight, type Reconnected } from './adobe-live';
 import { ensureCraft, readCraftServers } from './craft';
 import { productionAllowedTools } from './gate';
 import { checkLocalRequest } from './local-only';
@@ -98,6 +99,7 @@ const MAX_PLANS_AT_ONCE = 2;
  * instead of several hundred thousand.
  */
 const PLAN_ARGS = ['-p', '--output-format', 'json', '--tools', 'Read', '--allowedTools', 'Read', '--strict-mcp-config', '--disable-slash-commands', '--setting-sources', 'project'];
+const ADOBE_CHECKING = 'Lumora is still checking that Photoshop and Illustrator answer (this can take up to two minutes after the studio starts). Try again in a moment.';
 const JOB_ID = /^[a-z0-9]{12}$/;
 const PLACEHOLDER_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
@@ -195,6 +197,22 @@ export function productionBridge(): Plugin {
   /** each pair of drawing apps, checked on its own: a job drawn in a pair that is not ready is refused */
   let engines: EnginesReadiness = { adobe: { ok: false, detail: 'Not checked yet.' }, craft: { ok: false, detail: 'Not checked yet.' } };
   const mockRunner = process.env.LUMORA_RUNNER === 'mock';
+  /** slice A: a light per Adobe app for the header, the PhotoCraft/VectorCraft result, and an app that closed mid-run */
+  let adobeLights: AdobeLight[] = [];
+  let adobeCheck: Reconnected | null = null;
+  /** the lights against the apps running now (tasklist, read-only), at most once every 3 s */
+  let lightsAt = 0;
+  const freshLights = async (): Promise<AdobeLight[]> => {
+    if (!adobeCheck || runner !== 'claude' || Date.now() - lightsAt < 3000) return adobeLights;
+    lightsAt = Date.now();
+    adobeLights = currentLights(adobeCheck, await runningApps());
+    return adobeLights;
+  };
+  let craftReadiness: { ok: boolean; detail: string } = { ok: false, detail: 'Not checked yet.' };
+  let closedApp: string | null = null;
+  let reconnecting: Promise<void> | null = null;
+  /** true once the startup check found Claude Code and the subscription preflight passed (Reconnect needs both) */
+  let claudeFound = false;
   /** Limit-aware pause: a run stopped by the plan's usage limit pauses the queue; no fallback of any kind. */
   const limits = createPauseGate({
     onResume: () => {
@@ -226,6 +244,11 @@ export function productionBridge(): Plugin {
     claudeJson: () => fs.readFile(path.join(os.homedir(), '.claude.json'), 'utf8').catch(() => ''),
     nodeBin: process.execPath,
     engineReady: (e) => (runner === 'claude' && !engines[e].ok ? engines[e].detail : null),
+    adobeClosed: () => {
+      const label = closedApp;
+      closedApp = null;
+      return label;
+    },
     missingSkills: async (names) => {
       if (runner !== 'claude') return [];
       const have = new Set((await listSkills(skillDirs())).map((x) => x.name));
@@ -282,12 +305,18 @@ export function productionBridge(): Plugin {
       // Claude Code is here: check both pairs of drawing apps — the Photoshop 2023 / Illustrator 2022 connectors
       // and PhotoCraft / VectorCraft. The agent runs when at least one pair is ready; the designer picks per job.
       const claudeJson = await fs.readFile(path.join(os.homedir(), '.claude.json'), 'utf8').catch(() => '');
+      claudeFound = true;
+      // Slice A: a quick check first (opens nothing); closed apps are opened in the background after startup.
       const [adobe, craft] = await Promise.all([
-        ensureAdobe({ claudeBin, roots: [os.homedir(), jobsDir], registered: readRegisteredServers(claudeJson) }),
+        reconnectAdobe({ claudeBin, roots: [os.homedir(), jobsDir], registered: readRegisteredServers(claudeJson), open: false }),
         ensureCraft({ registered: readCraftServers(claudeJson) }),
       ]);
-      const both = combineReadiness(adobe, craft);
-      runner = both.runner;
+      adobeLights = adobe.lights;
+      adobeCheck = adobe;
+      craftReadiness = craft;
+      // Until the background check has asked each app, Adobe jobs wait with a clear reason instead of hanging.
+      const both = combineReadiness(adobe.ok ? { ok: false, detail: ADOBE_CHECKING } : adobe, craft);
+      runner = adobe.ok ? 'claude' : both.runner;
       engines = both.engines;
       // Free, licence-checked assets (icons, fonts, textures, public-domain art). Optional: drawing works without them.
       const assets = await ensureDesignAssets({
@@ -306,7 +335,38 @@ export function productionBridge(): Plugin {
     // Jobs parked by a usage limit before a restart: try them again (they pause again if the limit still holds).
     if (runner !== 'off') orch.resumeAfterLimit();
     orch.kick();
+    // Slice A: open a closed app and make sure each open one really answers (in the background: the page is not held up).
+    if (claudeFound) void reconnect();
   })();
+
+  /** Slice A: check the Adobe connectors again and open a closed app; the header lights and job readiness follow. */
+  function reconnect(): Promise<void> {
+    reconnecting ??= (async () => {
+      const claudeJson = await fs.readFile(path.join(os.homedir(), '.claude.json'), 'utf8').catch(() => '');
+      const adobe = await reconnectAdobe({ claudeBin, roots: [os.homedir(), jobsDir], registered: readRegisteredServers(claudeJson) });
+      adobeLights = adobe.lights;
+      adobeCheck = adobe;
+      lightsAt = Date.now();
+      const both = combineReadiness(adobe, craftReadiness);
+      runner = both.runner;
+      engines = both.engines;
+      orch.kick();
+    })().finally(() => {
+      reconnecting = null;
+    });
+    return reconnecting;
+  }
+
+  /** Slice A: while an Adobe job draws, an app that closes pauses it ("reopen it and press Resume"). */
+  const appWatch = createAppWatch({
+    probe: () => runningApps(),
+    active: () => runner === 'claude' && orch.list().some((j) => j.engine === 'adobe' && j.orchestration?.state === 'PRODUCTION'),
+    onClosed: (app) => {
+      closedApp = APP_LABEL[app];
+      orch.appClosed(APP_LABEL[app]);
+    },
+  });
+  process.once('exit', () => appWatch.stop());
 
   const save = async (job: StoredJob) => {
     const { dir, ...view } = job;
@@ -495,8 +555,14 @@ export function productionBridge(): Plugin {
     const route = url.slice('/api/production/'.length);
 
     if (req.method === 'GET' && route === 'health') {
-      const health: BridgeHealth = { online: true, runner, detail, engines, subscriptionOnly: true, pause: limits.status() };
+      const health: BridgeHealth = { online: true, runner, detail, engines, subscriptionOnly: true, pause: limits.status(), adobe: await freshLights(), reconnecting: reconnecting !== null };
       return send(res, 200, health);
+    }
+    if (req.method === 'POST' && route === 'adobe/reconnect') {
+      if (runner === 'mock') return send(res, 200, { adobe: adobeLights });
+      if (!claudeFound) return send(res, 409, { error: detail });
+      await reconnect();
+      return send(res, 200, { adobe: adobeLights, engines });
     }
     if (req.method === 'GET' && route === 'models') {
       return send(res, 200, await readModels(modelsFile));

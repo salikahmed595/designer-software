@@ -75,6 +75,8 @@ export interface Bridge {
   act: Act;
   /** the usage-limit pause: go on now */
   resumeLimit: () => Promise<void>;
+  /** slice A: check Photoshop and Illustrator again and open a closed one */
+  reconnect: () => Promise<void>;
 }
 
 /** Talks to the local production bridge: health once, jobs on a slow poll while any job is active. */
@@ -110,6 +112,17 @@ export function useProductionBridge(): Bridge {
     };
   }, [refresh]);
 
+  // slice A: the Adobe lights stay current even when no job is running
+  useEffect(() => {
+    const t = setInterval(() => void api<BridgeHealth>('health').then(setHealth, () => undefined), 15_000);
+    return () => clearInterval(t);
+  }, []);
+
+  const reconnect = useCallback(async () => {
+    await api('adobe/reconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    await api<BridgeHealth>('health').then(setHealth, () => undefined);
+  }, []);
+
   const activeJobs = jobs.filter((j) => j.status === 'queued' || j.status === 'running').length;
   useEffect(() => {
     if (activeJobs === 0) return;
@@ -144,7 +157,7 @@ export function useProductionBridge(): Bridge {
     await refresh();
   }, [refresh]);
 
-  return { health, jobs, offline: failures >= OFFLINE_AFTER, unreadable, activeJobs, refresh, send, plan, handIn, act, resumeLimit };
+  return { health, jobs, offline: failures >= OFFLINE_AFTER, unreadable, activeJobs, refresh, send, plan, handIn, act, resumeLimit, reconnect };
 }
 
 /** Shown only when something needs attention; a healthy connection gets a quiet one-line confirmation. */

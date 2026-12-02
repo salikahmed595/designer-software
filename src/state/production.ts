@@ -359,6 +359,10 @@ export interface BridgeHealth {
   engines?: Record<EngineId, { ok: boolean; detail: string }>;
   /** the queue is paused on the plan's usage limit (server/limits.ts); null or absent = running */
   pause?: LimitPause | null;
+  /** slice A: a status light per Adobe app (older bridges send none) */
+  adobe?: Array<{ app: 'photoshop' | 'illustrator'; light: 'green' | 'amber' | 'red'; reason: string }>;
+  /** slice A: a Reconnect is running (it may be opening an app) */
+  reconnecting?: boolean;
 }
 
 /** What the dashboard shows while the queue waits for the usage limit to reset. */

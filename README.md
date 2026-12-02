@@ -140,6 +140,11 @@ $env:LUMORA_CLAUDE_BIN = "C:\path\to\claude.exe"; npm run dev
 
 The agent only uses **Photoshop 2023 and Illustrator 2022** (never another version). At startup the bridge checks both are installed and registers the `photoshop` / `illustrator` MCP servers with Claude Code if they are missing; if either app is missing, the Jobs screen says what to install.
 
+**Status lights and Reconnect.**
+- The header shows a light for each app: green when it is open and answering, amber when it is closed or not answering, red when its connector is not set up. Hover a light for the reason.
+- **Reconnect** checks again and opens a closed app. At startup the studio does this by itself, in the background.
+- If Photoshop or Illustrator closes while a job draws, the job pauses with "reopen it and press Resume". Its files and drawing session are kept.
+
 #### Drawing apps per job: Adobe or PhotoCraft + VectorCraft
 
 On the brief screen the designer picks **Draw with**: Photoshop + Illustrator (Adobe, the default) or PhotoCraft + VectorCraft. Everything else is the same: preview, approvals, three stages, verification and the layered `artwork.psd` + `artwork.ai`. The job's agent gets only the chosen pair's connectors, rooted in that job's `production/` folder, with the window-driving tools (screenshots, pointer, keys, menus) and VectorCraft Image Trace refused. In a plan, "Illustrator" means the vector app and "Photoshop" the painting app, so with the Craft pair they mean VectorCraft and PhotoCraft.

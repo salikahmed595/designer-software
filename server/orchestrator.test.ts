@@ -1490,3 +1490,78 @@ describe('live studio (slice C)', () => {
     expect(items[0].defectsBefore.join(' ')).toMatch(/hands only/);
   });
 });
+
+// Slice A: an Adobe app that closes mid-job pauses the job; the stage is not failed and no files are lost.
+describe('an Adobe app closes mid-job (slice A)', () => {
+  const waitFor = async (f: () => boolean) => {
+    for (let i = 0; i < 200 && !f(); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(f()).toBe(true);
+  };
+  const hang = (s: ReturnType<typeof setup>, signals: AbortSignal[]) => async (run: CreatorRun) => {
+    s.creatorRuns.push(run);
+    run.live?.onLine(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'sess-a' }));
+    if (s.creatorRuns.length === 1) {
+      signals.push(run.signal);
+      await new Promise<void>((r) => run.signal.addEventListener('abort', () => r()));
+      return { exitCode: null, account: null };
+    }
+    return mockCreate(run);
+  };
+
+  it('appClosed pauses the Adobe job that is drawing with "reopen and press Resume"; Resume continues the same session', async () => {
+    const signals: AbortSignal[] = [];
+    let s!: ReturnType<typeof setup>;
+    s = setup({ runCreator: (run) => hang(s, signals)(run) });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await waitFor(() => signals.length === 1);
+    expect(s.orch.appClosed('Photoshop 2023')).toEqual([id]);
+    await s.orch.idle();
+    expect(signals[0].aborted).toBe(true);
+    expect(s.orch.get(id)!.orchestration!).toMatchObject({ state: 'HUMAN_INTERVENTION_REQUIRED', blocker: expect.stringMatching(/Photoshop 2023 closed: reopen it and press Resume/) });
+    expect(s.verifierRuns).toHaveLength(0); // the stage was not judged, so it is not failed
+    expect((await s.orch.resume(id, '')).ok).toBe(true);
+    await s.orch.idle();
+    expect(s.creatorRuns[1].resumeSession).toBe('sess-a');
+    expect(s.orch.get(id)!.orchestration!.state).toBe('PASS_REVIEW');
+  });
+
+  it('a run that ended while an app was closed is paused, not judged', async () => {
+    let closed: string | null = null;
+    let s!: ReturnType<typeof setup>;
+    s = setup({
+      adobeClosed: () => closed,
+      runCreator: async (run) => {
+        s.creatorRuns.push(run);
+        run.live?.onLine(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'sess-b' }));
+        if (s.creatorRuns.length === 1) {
+          closed = 'Illustrator 2022';
+          return { exitCode: 1, account: null };
+        }
+        return mockCreate(run);
+      },
+    });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect(s.orch.get(id)!.orchestration!).toMatchObject({ state: 'HUMAN_INTERVENTION_REQUIRED', blocker: expect.stringMatching(/Illustrator 2022 closed/) });
+    expect(s.verifierRuns).toHaveLength(0);
+    closed = null;
+    await s.orch.resume(id, '');
+    await s.orch.idle();
+    expect(s.creatorRuns[1].resumeSession).toBe('sess-b');
+  });
+
+  it('a job drawn in PhotoCraft / VectorCraft is not paused when an Adobe app closes', async () => {
+    const signals: AbortSignal[] = [];
+    let s!: ReturnType<typeof setup>;
+    s = setup({ runCreator: (run) => hang(s, signals)(run) });
+    const id = await toConceptReview(s, { ...JOB, engine: 'craft' });
+    await s.orch.approveConcept(id, 1);
+    await waitFor(() => signals.length === 1);
+    expect(s.orch.appClosed('Photoshop 2023')).toEqual([]);
+    expect(signals[0].aborted).toBe(false);
+    await s.orch.cancel(id);
+    await s.orch.idle();
+  });
+});
