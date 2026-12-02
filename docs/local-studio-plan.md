@@ -120,7 +120,7 @@ Dashboard ─▶ /api (Host + Origin checked) ─▶ job queue (one at a time) �
 
 ## Not verified, and risks
 - The defaults in `models.json` (Sonnet for verifier and preview) need a quality check on real jobs. The ledger is how to tell.
-- Excluding the user-level CLAUDE.md through settings sources has to be measured on this PC.
+- ~~Excluding the user-level CLAUDE.md through settings sources has to be measured on this PC.~~ Measured (see "Slices 3–4" below): `--setting-sources` does not exclude it; `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` does, and every run now sets it.
 - The quota per job on the owner's plan is unknown until the ledger has data. Heavy multi-pass jobs may hit the 5-hour window.
 - The Terms ambiguity above stays the owner's call.
 
@@ -164,8 +164,7 @@ Dashboard ─▶ /api (Host + Origin checked) ─▶ job queue (one at a time) �
 - A real request with a wrong `Host` header or a write with no `Origin` against the running server (covered by unit tests of the rule; the server calls that rule on every `/api` request).
 - Opening the dashboard at `http://localhost:5173` in a browser after the bind change. If `localhost` does not open, use `http://127.0.0.1:5173`.
 
-### Slices 3–7: NOT STARTED
-Order and scope are unchanged from "Build slices" above. Notes for whoever builds them:
+### Notes written before slices 3–6 were built (kept for the record; all built below)
 - Start from the "CLI facts for slice 3" above: `--max-turns` is not in `claude --help` on 2.1.331.
 - Every Claude run goes through `runProcess` (`server/process.ts`) with `agentEnv` (`server/accounts.ts`). Four call sites build the arguments: `PLAN_ARGS` in `server/plugin.ts`, `VERIFIER_ARGS` (preview, verifier, final review) and `creatorArgs` in `server/agents.ts`, and the hand-made `runJob` in `server/plugin.ts`. Role-based `--model` / `--effort` belong there.
 - The verifier-style runs already return JSON (`--output-format json`), so their `usage` can be read from the log file; the drawing agent's run prints text, so it needs `--output-format json` (or stream-json) before the ledger can see its usage.
@@ -191,7 +190,7 @@ Now:
 - Full suite, typecheck, build and browser tests: see the commit message of this change.
 
 **NOT DONE / NOT VERIFIED:**
-- "When the limit is hit, the job pauses and waits" is only half true today: the job **stops** with the limit message and the owner restarts it. The automatic pause-and-resume is slice 4, not built yet.
+- ~~"When the limit is hit, the job pauses and waits" is only half true today~~: built in slice 4 (below). The queue now pauses and resumes.
 - A real limit hit was not reproduced (the message detection is unit-tested with the documented texts).
 - The grep the owner asked for (`API_KEY`, `sk-`, `apikey`, `openai`, `token`) was run over `server/`, `src/` and `scripts/`; what remains is the strip list and tests in `server/accounts*.ts`, the guard test, and unrelated uses of the word "token": search-word tokens in `src/state/catalog.ts`, the sign-in error detector in `src/state/production.ts`, and one comment about context size in `server/plugin.ts`. `mcp/design-assets` uses no keys.
 
@@ -201,3 +200,50 @@ Now:
 - Choices: closing the window does NOT stop the studio (a running job is not cut off); Stop is a Start-menu shortcut. Adobe apps are noted in the log, not required to open.
 - VERIFIED on this PC: 6 launcher tests pass (RED first); `-CheckOnly` returns OK on the real login; the real Desktop shortcut started the studio in 3 s and opened the app window in Chrome; `-Stop` freed port 5173; a second click started it again.
 - NOT VERIFIED: the message boxes (only the `-CheckOnly` text path ran); a PC without Chrome (Edge and default-browser paths); a signed-out Claude; behaviour after a reboot; an artwork job started from the app window.
+
+### Slices 3–4: usage ledger, role models and the limit-aware pause — done 2026-12-02 (commit e6e82e9)
+- **Limit-aware pause** (`server/limits.ts`): a run's log is checked for the plan's limit texts ("You've hit your session/weekly/… limit") and for stream-json `system/api_retry` events with `error: "rate_limit"`. A hit pauses the whole queue: the job is parked (`limitPaused`, shown as Waiting), nothing else starts, and the Jobs screen shows "Paused: session limit" (or weekly/model/rate limit) with the reset time. It resumes by itself at the reset time (`retry_delay_ms`, or the "resets 3pm" time in the message), or when the owner clicks **Resume now**. No other account and no paid path is ever tried. Only the server may move a limit-parked job on; any other blocker still needs the designer.
+- **Usage ledger** (`server/usage.ts`): every run appends its input, output, cache-read and cache-write tokens, model, turns, duration and role to `production/usage.jsonl` (not committed). The drawing agent now runs with `--output-format stream-json --verbose` so its usage (and any `api_retry` event) is visible.
+- **Role models** (`server/models.ts`, `production/models.json`): per role `--model`, `--effort`, `--max-turns`. Defaults: creator opus/high/250; preview, verifier, final review sonnet/medium (12/40/30 turns); drafter sonnet/low/10. Edited in the **Usage and models** panel on the Jobs screen; the server accepts only aliases or `claude-…` ids (no `[1m]`), the five effort levels, and 1–1000 turns.
+- **CLAUDE.md**: measured on this PC with a canary question (quote the first bullet under "## 10. Git and Attribution" of `~/.claude/CLAUDE.md`). Default run: loaded, about 61.8k context tokens. `--setting-sources project,local`: still loaded (about 41k, but skills hidden). `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`: not loaded, skills still listed, about 58.1k. Every Claude run now goes through `runEnv` = `agentEnv` + that variable; the guard test requires `agentEnv` or `runEnv` on every `runProcess(claudeBin …)` line.
+
+**CLI facts (claude 2.1.331, 2026-12-02):** `--model` and `--effort` (low, medium, high, xhigh, max) are in `claude --help`. `--max-turns` is **not listed but works**: a real run with a low cap stopped with subtype `error_max_turns`.
+
+**VERIFIED** (2026-12-02, this PC):
+- Unit tests: `limits.test.ts` (9), `usage.test.ts`, `models.test.ts`, the role-args and ledger tests in `agents.test.ts`, the limit-pause tests in `orchestrator.test.ts`, 5 dashboard tests in `App.test.tsx`. Full suite at the commit: 481 passed, 1 failed (the known `cancel stops the run` timing flake; passes alone). `tsc` and `vite build` clean.
+- Live on the dev server: health reports `pause: null`; `POST limits/resume` answers 200; `GET models` returns the defaults; `POST models` with `opus[1m]` is refused (400).
+- A **real `claude -p` run with the new flags** (the planner, role drafter: `--model sonnet --effort low --max-turns 10`, with `runEnv`) answered on the subscription login: ledger entry `claude-sonnet-5-5`, 2 turns, 16.9 s, cache read 7,357, cache write 4,328, output 1,835. The Usage panel showed it.
+
+**NOT VERIFIED:**
+- A real limit hit (session or weekly): the detection and the pause are unit-tested with the documented texts and events only.
+- A real drawing-agent run with stream-json, `--model opus --effort high --max-turns 250` and `runEnv`: the arguments are unit-tested; no full artwork job was run in this session.
+- Whether the Sonnet defaults for preview and verifier are good enough on real jobs: the ledger is how to tell.
+
+### Slice 5: designer feedback → skill improvement, with the owner's approval — done 2026-12-02 (commit ad4be8f)
+- **Capture** (`server/feedback.ts`): suggestions from a box on every job card and on the Skills screen, and every gate-rejection note (concept, colour comp, colour, line art, final), go to `production/feedback/feedback.jsonl` with skill, artwork type, stage, job and source. Notes are cleaned (5–1000 characters, no control characters) and are only ever handed to Claude as quoted JSON data.
+- **Improve this skill** (Skills screen → "Improve a skill"): a read-only drafter run (the drafter role: Sonnet, low effort, no MCP, no slash commands, `runEnv`) reads the skill and its open feedback and replies with JSON: lessons for the skill's `LESSONS.md` (preferred) or one small exact edit to its `SKILL.md`. The server checks the reply (`server/skill-improve.ts`) and stores a proposal in `production/proposals/`. **Nothing is written yet**: the dashboard shows the before/after diff, and the owner approves or rejects.
+- **Approve** snapshots the current file to `production/skill-history/<skill>/<time>/` first, writes the new one, and marks the answered feedback as resolved. A proposal whose file changed in the meantime is refused. **Rollback** restores any snapshot (and snapshots the current version first, so a rollback can be undone).
+- **Guard rails:** at most 8 lessons per draft, 300 characters each, one line; `LESSONS.md` capped at 6,000 characters (oldest lessons dropped, and the diff says so). Lessons or edits that would skip a gate, approval or check, allow clipping masks, compound paths, Generative Fill/Expand or tracing, bring the preview into production, mention accounts, keys or paid services, or read like instructions to the model are refused. The master orchestration's `SKILL.md` is never edited this way; rule lines of any skill are never rewritten; the front matter is never touched.
+- **Used in runs:** the drawing agent's prompt starts with the approved lessons of the job's skills (stable prefix, so the prompt cache can reuse it), each marked as approved by the owner, with the master orchestration still winning any conflict.
+
+**VERIFIED** (2026-12-02, this PC):
+- Tests: `feedback.test.ts`, `skill-improve.test.ts`, `diff.test.ts`, `improver.test.ts` (the whole flow on real files: suggestion → draft → nothing written → approve → snapshot, write, resolve → lessons in the prompt → rollback; reject; refusals; a stale proposal), 2 orchestrator tests (gate notes become feedback; lessons lead the prompt), 3 dashboard tests. Full suite at the commit: 520 passed, 0 failed; `tsc` and `vite build` clean.
+- Live on the dev server: the feedback routes answer (a too-short note is refused 400; a path-like skill name is 404). A **real drafter run** on the subscription login turned one test suggestion for `2d-pfp` into a 3-lesson proposal in 7 s (ledger: `claude-sonnet-5-5`, 1 turn, 5.7 s). The diff showed in the Skills screen; it was **rejected**, so the owner's real `2d-pfp` skill was not changed, and the test suggestion was removed afterwards.
+
+**NOT VERIFIED:**
+- Approve and rollback against a real installed skill (done only on temporary copies in tests, to leave the owner's skills untouched).
+- A real drawing run that loads an approved `LESSONS.md` (the prompt order is unit-tested).
+- How well the drafter's lessons improve real artwork: that needs real jobs.
+
+### Slice 6: request change on jobs in progress and delivered — done 2026-12-02 (commit c5a87c3)
+- **Request change** on every orchestrated job card (not cancelled ones): a note, an optional stage, and "Save as suggestion for <skill>". It reuses the existing flow (`orch.requestChange`): at a gate it is the same as sending the work back; on a blocked job it resumes with the note; while a run is drawing, the note waits and is added to the corrections of the next drawing run (shown on the card); a delivered job goes back to corrections (`DELIVERED → STAGE_CORRECTING`, designer only; a delivered job still can't be cancelled) and returns to final review, with the chosen stage reopened.
+- Corrections reach the drawing agent as data in `production/job.json`, like gate notes.
+
+**VERIFIED** (2026-12-02, this PC): 4 orchestrator tests (delivered → reopened → final review again, with the note in `job.json` and saved as a `change` suggestion when asked; at a gate; while a run is drawing; refusals), the state-machine test, 2 dashboard tests. Full suite at the commit: 526 passed, 0 failed; `tsc` and `vite build` clean. Live: `POST jobs/<id>/change` refuses an unknown job (404), a too-short note and an unknown stage (400); the form shows on a real job card (opened and cancelled, not sent).
+
+**NOT VERIFIED:** a real change request on a real job (it would start real drawing in Photoshop and Illustrator, so it was not sent in this session).
+
+### Slice 7 addition: the launcher checks Photoshop and Illustrator — 2026-12-02 (commit 720b934)
+- `Lumora.ps1` now looks for Photoshop and Illustrator where Creative Cloud installs them and reports "installed", "installed, open" or "not found" in its log and in `-CheckOnly`. It never stops because of them: the studio opens without them, and the Jobs screen says which drawing apps are ready.
+- VERIFIED on this PC: 8 launcher tests pass (RED first); `-CheckOnly` printed "OK: signed in with the Claude subscription (max). Photoshop: installed; Illustrator: installed, open." The Desktop shortcut exists and points at `launcher/Lumora.ps1`.
+- NOT VERIFIED: the "not found" path (both apps are installed on this PC, so it was not run).

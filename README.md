@@ -132,9 +132,24 @@ PhotoCraft and VectorCraft must be registered with Claude Code as MCP servers na
 
 #### One account: this PC's Claude login
 
-Every run uses the `claude` login on this computer and nothing else. There are no backup accounts and no fallback (owner decision, 2026-12-02). If the plan's usage limit is hit, the job stops with that message and waits; start it again from the Jobs screen when the limit resets. The old `LUMORA_CLAUDE_TOKEN_n` and `LUMORA_ANTHROPIC_API_KEY` variables are ignored, never passed to a run, and named on the Jobs screen if they are still set.
+Every run uses the `claude` login on this computer and nothing else. There are no backup accounts and no fallback (owner decision, 2026-12-02). If the plan's usage limit is hit (session, weekly, model or rate limit), the queue pauses: the job waits, nothing else starts, and the Jobs screen says "Paused: session limit" with the reset time. It goes on by itself when the limit resets, or when you click **Resume now**. The old `LUMORA_CLAUDE_TOKEN_n` and `LUMORA_ANTHROPIC_API_KEY` variables are ignored, never passed to a run, and named on the Jobs screen if they are still set.
 
 Other switches: `LUMORA_RUNNER=mock` (placeholder result — used by the tests), `LUMORA_RUNNER=off` (save jobs only), `LUMORA_JOBS_DIR` (where job folders go; it must be inside the Adobe tool servers' allowed folders).
+
+#### Usage and models
+
+The **Usage and models** panel on the Jobs screen shows what the runs used (tokens written and read, the share read from the prompt cache, Claude time), per role. Every run is logged in `production/usage.jsonl`. **Edit models** sets, per role, the model, the effort and the turn cap, saved in `production/models.json`. Defaults: the drawing agent uses Opus at high effort; preview, verifier and final review use Sonnet at medium; the drafter (plans and skill lessons) uses Sonnet at low. Runs do not load your personal `~/.claude/CLAUDE.md` (`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`), which saves about 3,700 tokens of context per run (measured: 61.8k → 58.1k).
+
+#### Designer feedback improves the skills (only with your approval)
+
+- **Suggest an improvement** on any job card or on the Skills screen, for the skill that drew it. Notes you give when you send work back at a gate are saved the same way. All of it goes to `production/feedback/feedback.jsonl`.
+- On the Skills screen, **Improve a skill** → pick the skill → **Improve this skill**. Claude (read-only, Sonnet) turns the open suggestions into short lessons for that skill's `LESSONS.md`, or one small edit. You see the exact before/after; **nothing is written until you click Approve**. Reject drops it.
+- Every approved change is saved first under `production/skill-history/<skill>/`, and **Roll back** restores any earlier version.
+- Jobs that use a skill read its approved lessons first. `LESSONS.md` is capped at 6,000 characters. Lessons that would weaken the master orchestration (skip a gate, allow clipping masks, trace the preview, use another account…) are refused, and the master orchestration's own `SKILL.md` is never edited this way.
+
+#### Request change
+
+**Request change** on a job card sends a note (and, if you like, the stage it is about) to the job. At a gate it sends the work back; while Claude is drawing, the note goes into the next drawing run; on a delivered job, the job goes back to corrections and comes back to you for final approval. Tick **Save as suggestion** to also keep the note for the skill.
 
 ### Safety
 
@@ -169,7 +184,9 @@ Run live on 2026-11-25 (not in the automated tests): the startup check found bot
 - `src/glass/Thumb.tsx` — one drawn thumbnail per artwork type and per art style.
 - `src/glass/pages.tsx` (step 1), `src/glass/Produce.tsx` (steps 2 and 3), `src/glass/ui.tsx`, `src/index.css`.
 - `server/plugin.ts` — the local production bridge.
-- `launcher/Lumora.ps1`, `launcher/Create-Shortcut.ps1` — the one-click desktop launcher and the script that makes its shortcuts.
+- `launcher/Lumora.ps1`, `launcher/Create-Shortcut.ps1` — the one-click desktop launcher (checks the Claude login, refuses while a key or token is set, reports whether Photoshop and Illustrator are installed, starts the studio on 127.0.0.1:5173 and opens it) and the script that makes its shortcuts.
+- `server/limits.ts` — usage-limit detection and the queue pause; `server/usage.ts` — the usage ledger; `server/models.ts` — per-role model, effort and turn cap.
+- `server/feedback.ts`, `server/skill-improve.ts`, `server/improver.ts`, `src/glass/Feedback.tsx` — designer feedback, the drafted skill lessons, approval, snapshots and rollback; Request change.
 - `server/accounts.ts` — which Claude subscription a run uses, the credential stripping and the billing preflight.
 - `docs/local-studio-plan.md` — the plan for the local, subscription-only studio (decisions, slices, what is not verified).
 - `src/state/orchestration.ts` — the master orchestration's rules: states, who may make each change, concept QA, the asset registry and stage verdicts.
