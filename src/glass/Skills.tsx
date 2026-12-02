@@ -6,6 +6,7 @@ import {
 } from '../state/production';
 import { TEMPLATES } from '../state/catalog';
 import { api } from './Produce';
+import { SkillImprove } from './Feedback';
 import type { PageProps } from './pages';
 
 /* ---------- talking to the bridge ---------- */
@@ -319,6 +320,7 @@ export function SkillsPage({ dispatch, skills }: PageProps & { skills: SkillsApi
       </div>
 
       <AddSkill skills={skills} notify={notify} />
+      <SkillImprove installed={installed} />
 
       <div className="skills-search">
         <input

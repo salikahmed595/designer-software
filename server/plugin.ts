@@ -55,6 +55,8 @@ import { appendUsage, parseRunUsage, readUsage, summarizeUsage } from './usage';
 import { mockConcept, mockCreate, mockReviewFinal, mockStructure, mockVerify } from './mock-runner';
 import { maxStageCorrections } from '../src/state/quality';
 import { createOrchestrator } from './orchestrator';
+import { createImprover } from './improver';
+import { FEEDBACK_STAGES, appendFeedback, cleanFeedback } from './feedback';
 import { illustratorCliFor, structureChecker } from './structure';
 import { readStudioRules } from './rules';
 import { forbidsAi } from '../src/state/orchestration';
@@ -130,6 +132,27 @@ export function productionBridge(): Plugin {
     const u = parseRunUsage(await fs.readFile(logFile, 'utf8').catch(() => ''));
     if (u) await appendUsage(usageFile, { at: Date.now(), role, jobId, run: null, ...u }).catch(() => undefined);
   };
+  /** Designer feedback, the owner's pending skill proposals and the snapshots behind every approved change. */
+  const feedbackFile = path.resolve(process.env.LUMORA_FEEDBACK_FILE ?? 'production/feedback/feedback.jsonl');
+  const improver = createImprover({
+    feedbackFile,
+    proposalsDir: path.resolve(process.env.LUMORA_PROPOSALS_DIR ?? 'production/proposals'),
+    historyRoot: path.resolve(process.env.LUMORA_SKILL_HISTORY_DIR ?? 'production/skill-history'),
+    skillDirs,
+    // Read-only, lean drafter run (the skill text and the feedback are in the prompt): no MCP, no slash commands.
+    draft: async (prompt, workDir) => {
+      if (runner === 'mock') return JSON.stringify({ type: 'result', is_error: false, result: '{"kind":"lessons","lessons":["Mock lesson: keep outlines even."],"reason":"mock","feedbackIds":[]}' });
+      if (runner === 'off') return JSON.stringify({ type: 'result', is_error: true, result: detail });
+      if (limits.paused()) return JSON.stringify({ type: 'result', is_error: true, result: `Paused: ${limits.status()?.label ?? 'usage limit'}.` });
+      const logFile = path.join(workDir, 'drafter.log');
+      await runProcess(claudeBin, [...PLAN_ARGS, ...roleArgs((await models()).drafter)], workDir, prompt, PLAN_TIMEOUT_MS, logFile, runEnv(process.env));
+      await recordUsage('drafter', logFile, null);
+      const output = await fs.readFile(logFile, 'utf8').catch(() => '');
+      const hit = detectLimit(output, Date.now());
+      if (hit) limits.pause(hit);
+      return output;
+    },
+  });
   const jobs = new Map<string, StoredJob>();
   const queue: string[] = [];
   let busy = false;
@@ -156,6 +179,12 @@ export function productionBridge(): Plugin {
     canRun: () => runner !== 'off',
     paused: () => limits.paused(),
     onLimit: (hit) => limits.pause(hit),
+    onFeedback: async (f) => {
+      // a gate note becomes a suggestion for the job's style skill (checked like any other feedback)
+      const c = cleanFeedback({ ...f, stage: (FEEDBACK_STAGES as readonly string[]).includes(f.stage) ? f.stage : null });
+      if (c.ok) await appendFeedback(feedbackFile, c.entry);
+    },
+    lessons: (names) => improver.lessonsFor(names),
     runnerKind: () => runner,
     claudeJson: () => fs.readFile(path.join(os.homedir(), '.claude.json'), 'utf8').catch(() => ''),
     nodeBin: process.execPath,
@@ -439,6 +468,11 @@ export function productionBridge(): Plugin {
       const all = await readUsage(usageFile);
       return send(res, 200, { summary: summarizeUsage(all), recent: all.slice(-30).reverse() });
     }
+    const skillFeedback = /^skills\/([a-z0-9][a-z0-9-]{0,63})\/feedback$/.exec(route);
+    if (req.method === 'GET' && skillFeedback) {
+      const view = await improver.overview(skillFeedback[1]);
+      return view ? send(res, 200, view) : send(res, 404, { error: 'That skill is not installed.' });
+    }
     if (req.method === 'GET' && route === 'skills') {
       return send(res, 200, await skillsState());
     }
@@ -448,7 +482,8 @@ export function productionBridge(): Plugin {
     }
 
     const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|pass\/approve|pass\/reject|final\/approve|final\/reject|resume|cancel)$/.exec(route);
-    if (req.method !== 'POST' || (!action && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models'].includes(route))) return handleFiles(req, res, route);
+    const improve = /^(?:skills\/([a-z0-9][a-z0-9-]{0,63})\/(improve|rollback)|proposals\/([a-f0-9]{12})\/(approve|reject))$/.exec(route);
+    if (req.method !== 'POST' || (!action && !improve && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models', 'feedback'].includes(route))) return handleFiles(req, res, route);
     // Every POST is JSON. Browsers can't send JSON to another site without asking first, which blocks other websites.
     if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: 'Send JSON.' });
     let body: unknown;
@@ -472,6 +507,19 @@ export function productionBridge(): Plugin {
         : what === 'resume' ? await orch.resume(id, b.feedback)
         : await orch.cancel(id);
       return r.ok ? send(res, 200, { job: r.job }) : send(res, r.status, { error: r.error });
+    }
+
+    if (route === 'feedback') {
+      const r = await improver.addFeedback(body);
+      return r.ok ? send(res, 201, { entry: r.entry }) : send(res, r.status, { error: r.error });
+    }
+    if (improve) {
+      const [, skill, skillAct, proposalId, proposalAct] = improve;
+      const r = skillAct === 'improve' ? await improver.improve(skill)
+        : skillAct === 'rollback' ? await improver.rollback(skill, String((body as { ts?: unknown } | null)?.ts ?? ''))
+        : proposalAct === 'approve' ? await improver.approve(proposalId)
+        : await improver.reject(proposalId);
+      return r.ok ? send(res, 200, r) : send(res, r.status, { error: r.error });
     }
 
     if (route === 'models') {

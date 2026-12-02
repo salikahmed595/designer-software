@@ -122,6 +122,10 @@ export interface OrchestratorDeps {
   paused?: () => boolean;
   /** a run stopped on the usage limit: pause the queue (./limits.ts). There is no fallback of any kind */
   onLimit?: (hit: LimitHit) => void;
+  /** a designer's gate-rejection note, saved as skill feedback (production/feedback); never learned from without the owner */
+  onFeedback?: (f: { skill: string; artworkType: string | null; stage: string; note: string; jobId: string; source: 'gate' }) => void | Promise<void>;
+  /** the owner-approved LESSONS.md block for these skills ('' when none); it goes first in the drawing prompt */
+  lessons?: (skills: string[]) => Promise<string>;
   /** folder of designer-approved professional references: <dir>/<style id>/ and <dir>/<artwork type id>/ (images) */
   referencesDir?: string;
   /** corrections per stage before a human is asked (default 6) */
@@ -244,6 +248,17 @@ export function createOrchestrator(deps: OrchestratorDeps) {
   }
 
   const cancelled = (rec: Rec) => rec.o.state === 'CANCELLED';
+
+  /** Gate notes are feedback for the job's style skill (the first skill that is not the master orchestration). */
+  async function gateFeedback(rec: Rec, stage: string, note: string): Promise<void> {
+    const skill = rec.job.skills.find((s) => s.name !== 'universal-artwork-production-agent')?.name;
+    if (!skill || !deps.onFeedback) return;
+    try {
+      await deps.onFeedback({ skill, artworkType: typeof rec.job.templateId === 'string' ? rec.job.templateId : null, stage, note, jobId: rec.id, source: 'gate' });
+    } catch {
+      /* feedback is a side record: it never blocks the job */
+    }
+  }
 
   /* ---------- the view the browser gets ---------- */
 
@@ -516,7 +531,8 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     await writeJson(files.mcp, productionMcpConfig(await deps.claudeJson(), p, engine.id));
     await writeJson(guardFile, guardConfig(p, jobsDir, engine.id));
     await writeJson(files.settings, productionSettings(p, { node: deps.nodeBin, configFile: guardFile }, engine.id));
-    const prompt = `${buildOrchestratedPrompt({ ...rec.job, reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint, pass })}
+    const lessons = deps.lessons ? await deps.lessons(rec.job.skills.map((s) => s.name)).catch(() => '') : '';
+    const prompt = `${lessons ? `${lessons}\n\n` : ''}${buildOrchestratedPrompt({ ...rec.job, reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint, pass })}
 
 ${rulesBlock(rec.job.studioRules)}`;
     await fs.writeFile(path.join(p.control, `prompt-run-${run}.txt`), prompt);
@@ -818,6 +834,7 @@ ${rulesBlock(rec.job.studioRules)}`;
     if (note.length < 3) return fail(400, 'Say what should change in the concept.');
     if (rec.o.state !== 'CONCEPT_REVIEW') return fail(409, 'There is no concept waiting for review.');
     move(rec, 'CONCEPT_GENERATING', 'designer', `Concept rejected: ${note}`);
+    await gateFeedback(rec, 'concept', note);
     rec.o = { ...rec.o, concept: { ...rec.o.concept, attempts: 0 } };
     await save(rec);
     track(() => conceptRound(rec, note), rec);
@@ -852,6 +869,7 @@ ${rulesBlock(rec.job.studioRules)}`;
     const defect = `Designer (${passInfo(c.pass).gate}): ${note}`;
     const registry = reopenStages(rec.o.registry, rec.o.registry.flatMap((a) => passStages(c.pass).map((stage) => ({ asset: a.id, stage, defect }))));
     move(rec, 'STAGE_CORRECTING', 'designer', `${passInfo(c.pass).gate} — changes requested: ${note}`);
+    await gateFeedback(rec, c.pass === 'lineart' ? 'line_art' : c.pass, note);
     rec.o = { ...rec.o, registry, passCandidate: null, corrections: [`Designer: ${note}`], runBase: rec.o.productionRuns };
     rec.hasPreview = false;
     await save(rec);
@@ -878,6 +896,7 @@ ${rulesBlock(rec.job.studioRules)}`;
     if (note.length < 3) return fail(400, 'Say what should change.');
     if (rec.o.state !== 'FINAL_REVIEW') return fail(409, 'There is no final artwork waiting for review.');
     move(rec, 'STAGE_CORRECTING', 'designer', `Final artwork rejected: ${note}`);
+    await gateFeedback(rec, 'final', note);
     rec.o = { ...rec.o, corrections: [`Designer: ${note}`], finalCandidate: null, runBase: rec.o.productionRuns };
     rec.hasPreview = false;
     await save(rec);

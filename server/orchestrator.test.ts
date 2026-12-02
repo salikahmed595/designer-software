@@ -1009,3 +1009,31 @@ describe('limit-aware pause (subscription only: the job waits, it never switches
     expect(state(s.orch, id)).toBe('HUMAN_INTERVENTION_REQUIRED');
   });
 });
+
+describe('designer feedback from the gates, and approved lessons in the drawing prompt', () => {
+  it('a gate rejection note is also saved as feedback for the job’s style skill, with the stage', async () => {
+    const notes: unknown[] = [];
+    const s = setup({ onFeedback: (f) => { notes.push(f); } });
+    const id = await toConceptReview(s);
+    expect((await s.orch.rejectConcept(id, 'The fox looks too young')).ok).toBe(true);
+    await s.orch.idle();
+    await s.orch.approveConcept(id, s.orch.get(id)!.orchestration!.concept.versions.at(-1)!.version);
+    await s.orch.idle();
+    expect((await s.orch.rejectPass(id, 'Colours too muddy in the fur')).ok).toBe(true);
+    await s.orch.idle();
+    expect(notes).toEqual([
+      { skill: '2d-pfp', artworkType: 'pfp', stage: 'concept', note: 'The fox looks too young', jobId: id, source: 'gate' },
+      { skill: '2d-pfp', artworkType: 'pfp', stage: 'comp', note: 'Colours too muddy in the fur', jobId: id, source: 'gate' },
+    ]);
+  });
+
+  it('the job’s approved lessons go first in the drawing agent’s prompt', async () => {
+    const asked: string[][] = [];
+    const s = setup({ lessons: async (names) => { asked.push(names); return 'Designer lessons for "2d-pfp": - four fingers'; } });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect(asked[0]).toEqual(['universal-artwork-production-agent', '2d-pfp']);
+    expect(s.creatorRuns[0].prompt.startsWith('Designer lessons for "2d-pfp": - four fingers')).toBe(true);
+  });
+});

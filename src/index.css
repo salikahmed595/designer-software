@@ -427,3 +427,22 @@ textarea.field.skill-text { min-height: 150px; font-family: ui-monospace, SFMono
 .usage-role select, .usage-role input { background: rgba(255, 255, 255, 0.06); border: 1px solid var(--glass-border); border-radius: 8px; padding: 4px 8px; color: inherit; }
 .usage-role input { width: 90px; }
 .usage-models > .btn { align-self: flex-start; }
+
+/* designer feedback → skill improvement (slice 3) */
+.suggest { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.suggest-open { flex-direction: column; align-items: stretch; }
+.suggest-label { font-weight: 600; font-size: 14px; }
+.suggest-stage { width: auto; }
+.suggest-saved { font-size: 13px; }
+.improve-panel { margin-top: 18px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
+.improve-h3 { font-weight: 700; font-size: 15px; margin-top: 6px; }
+.feedback-list, .history-list { display: flex; flex-direction: column; gap: 6px; }
+.feedback-list li, .history-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2, rgba(127,127,127,.08)); }
+.feedback-list li.is-resolved { opacity: .6; }
+.feedback-meta { font-size: 12px; }
+.proposal { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 12px; border: 1px solid var(--border, rgba(127,127,127,.3)); }
+.diff { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; max-height: 340px; overflow: auto; border-radius: 8px; background: rgba(0,0,0,.18); padding: 6px 0; }
+.diff-line { display: flex; gap: 8px; padding: 0 10px; white-space: pre-wrap; }
+.diff-line.is-add { background: rgba(46,160,67,.18); }
+.diff-line.is-del { background: rgba(248,81,73,.18); text-decoration: line-through; }
+.diff-mark { width: 1ch; flex: none; opacity: .7; }

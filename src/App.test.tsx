@@ -41,6 +41,11 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
     verifier: { model: 'sonnet', effort: 'medium', maxTurns: 40 }, finalReview: { model: 'sonnet', effort: 'medium', maxTurns: 30 }, drafter: { model: 'sonnet', effort: 'low', maxTurns: 10 },
   };
   const modelPosts: unknown[] = [];
+  const feedbackPosts: Record<string, unknown>[] = [];
+  const improveCalls: { url: string; body: unknown }[] = [];
+  const feedback: Record<string, unknown>[] = [];
+  let proposal: Record<string, unknown> | null = null;
+  const history: Record<string, unknown>[] = [];
   const installed: InstalledSkill[] = (opts.installed ?? ALL_INSTALLED).map((name) => ({ name, description: `About ${name}` }));
   const state = () => ({ map, installed, fileError: opts.fileError ?? null });
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -62,6 +67,33 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
       resumes.push(JSON.parse(String(init.body)));
       pause = null;
       return json({ pause: null, resumed: [] });
+    }
+    if (url.endsWith('/feedback') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body));
+      feedbackPosts.push(body);
+      if (String(body.note ?? '').trim().length < 5) return json({ error: 'Write what should be better (a few words at least).' }, 400);
+      const entry = { id: `f${String(feedback.length).padStart(11, '0')}`, at: 1_764_633_600_000 + feedback.length, resolvedBy: null, artworkType: null, stage: null, jobId: null, source: 'suggestion', ...body };
+      feedback.unshift(entry);
+      return json({ entry }, 201);
+    }
+    const fbView = /\/skills\/([a-z0-9-]+)\/feedback$/.exec(url);
+    if (fbView) return json({ skill: fbView[1], feedback: feedback.filter((f) => f.skill === fbView[1]), proposal, history, lessons: '' });
+    const improveUrl = /\/(skills\/[a-z0-9-]+\/(improve|rollback)|proposals\/[a-f0-9]+\/(approve|reject))$/.exec(url);
+    if (improveUrl && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body));
+      improveCalls.push({ url: improveUrl[1], body });
+      if (improveUrl[2] === 'improve') {
+        proposal = { id: 'abcdefabcdef', skill: '2d-pfp', at: 1, file: 'LESSONS.md', before: '', after: '# Lessons\n- Hands: four short rounded fingers.\n', reason: 'two notes about hands', feedbackIds: feedback.map((f) => f.id), dropped: 0 };
+        return json({ ok: true, proposal });
+      }
+      if (improveUrl[3] === 'approve') {
+        proposal = null;
+        for (const f of feedback) f.resolvedBy = 'abcdefabcdef';
+        history.unshift({ ts: '2026-12-02T10-00-00-000Z', file: 'LESSONS.md', reason: 'two notes about hands', existed: false });
+        return json({ ok: true, snapshot: '2026-12-02T10-00-00-000Z' });
+      }
+      if (improveUrl[3] === 'reject') { proposal = null; return json({ ok: true }); }
+      return json({ ok: true, snapshot: '2026-12-02T10-05-00-000Z' });
     }
     if (url.endsWith('/skills')) return json(state());
     if (url.endsWith('/skills/assign') && init?.method === 'POST') {
@@ -110,7 +142,7 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
     }
     return json({ jobs: structuredClone(jobs) }); // a real fetch returns new objects every time
   }));
-  return { posted, skillCalls, handIns, planCalls, resumes, modelPosts, currentMap: () => map };
+  return { posted, skillCalls, handIns, planCalls, resumes, modelPosts, feedbackPosts, improveCalls, currentMap: () => map };
 }
 
 beforeEach(() => window.localStorage.clear());
@@ -864,5 +896,62 @@ describe('usage panel and role models on the Jobs screen', () => {
     await user.click(within(panel).getByRole('button', { name: 'Save models' }));
     expect(await within(panel).findByRole('alert')).toHaveTextContent(/turn cap/);
     expect(within(panel).getByRole('button', { name: 'Save models' })).toBeInTheDocument();
+  });
+});
+
+describe('designer feedback improves a skill, only with the owner’s approval', () => {
+  const doneJob = {
+    id: 'bbbbbbbbbbbb', createdAt: 2, status: 'done', styleName: 'Cinematic PFP', ratio: 'Square', templateTitle: 'Gaming Avatar', briefExcerpt: 'Wolf',
+    runner: 'claude', message: 'Made it.', hasPreview: false, files: ['artwork.psd'], layers: 12,
+    skills: [{ name: 'universal-artwork-production-agent', role: 'orchestration' }, { name: '2d-pfp', role: 'style' }],
+  };
+  const openSkillsTab = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(within(screen.getByRole('navigation', { name: 'Primary' })).getByRole('button', { name: 'Skills' }));
+    const panel = await screen.findByRole('region', { name: /improve a skill/i });
+    await user.selectOptions(within(panel).getByLabelText(/skill to improve/i), '2d-pfp');
+    return panel;
+  };
+
+  it('a job card takes a suggestion for the skill that drew it', async () => {
+    const { user, feedbackPosts } = setup('claude', { jobs: [doneJob] });
+    await openJobs(user);
+    const job = within(await screen.findByRole('list', { name: 'Jobs' })).getByRole('listitem');
+    await user.click(within(job).getByRole('button', { name: /suggest an improvement/i }));
+    await user.type(within(job).getByLabelText(/suggestion for 2d-pfp/i), 'Hands look like sausages');
+    await user.selectOptions(within(job).getByLabelText(/^stage/i), 'line_art');
+    await user.click(within(job).getByRole('button', { name: /save suggestion/i }));
+    expect(feedbackPosts).toEqual([{ skill: '2d-pfp', note: 'Hands look like sausages', stage: 'line_art', jobId: 'bbbbbbbbbbbb', source: 'suggestion' }]);
+    expect(await within(job).findByText(/saved for 2d-pfp/i)).toBeInTheDocument();
+  });
+
+  it('on the Skills screen: feedback, Improve this skill shows the before/after; Approve applies it; Rollback is offered', async () => {
+    const { user, improveCalls } = setup();
+    const panel = await openSkillsTab(user);
+    await user.click(within(panel).getByRole('button', { name: /suggest an improvement/i }));
+    await user.type(within(panel).getByLabelText(/suggestion for 2d-pfp/i), 'Hands look like sausages');
+    await user.click(within(panel).getByRole('button', { name: /save suggestion/i }));
+    expect(await within(panel).findByText('Hands look like sausages')).toBeInTheDocument();
+
+    await user.click(within(panel).getByRole('button', { name: /improve this skill/i }));
+    const diff = await within(panel).findByRole('region', { name: /proposed change/i });
+    expect(within(diff).getByText(/LESSONS\.md/)).toBeInTheDocument();
+    expect(within(diff).getByText('- Hands: four short rounded fingers.').closest('[data-op]')).toHaveAttribute('data-op', 'add');
+    expect(within(diff).getByText(/nothing is written until you approve/i)).toBeInTheDocument();
+
+    await user.click(within(diff).getByRole('button', { name: /approve/i }));
+    expect(improveCalls.map((c) => c.url)).toEqual(['skills/2d-pfp/improve', 'proposals/abcdefabcdef/approve']);
+    const hist = await within(panel).findByRole('list', { name: /earlier versions/i });
+    await user.click(within(hist).getByRole('button', { name: /roll back/i }));
+    await waitFor(() => expect(improveCalls[2]).toEqual({ url: 'skills/2d-pfp/rollback', body: { ts: '2026-12-02T10-00-00-000Z' } }));
+  });
+
+  it('Reject drops the proposal and writes nothing', async () => {
+    const { user, improveCalls } = setup();
+    const panel = await openSkillsTab(user);
+    await user.click(within(panel).getByRole('button', { name: /improve this skill/i }));
+    const diff = await within(panel).findByRole('region', { name: /proposed change/i });
+    await user.click(within(diff).getByRole('button', { name: /reject/i }));
+    await waitFor(() => expect(within(panel).queryByRole('region', { name: /proposed change/i })).not.toBeInTheDocument());
+    expect(improveCalls.map((c) => c.url)).toEqual(['skills/2d-pfp/improve', 'proposals/abcdefabcdef/reject']);
   });
 });

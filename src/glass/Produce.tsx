@@ -7,8 +7,9 @@ import { briefIssues } from '../state/quality';
 import { PlanPanel } from './PlanPanel';
 import { OrchestratedJob, type Act } from './Orchestration';
 import { UsagePanel } from './Usage';
+import { SuggestionBox } from './Feedback';
 import {
-  ART_STYLES, HAND_IN, JOB_SHEET, MAX_MORE_REF_BYTES, getArtStyle, handInFileIssue, productionIssues, ratioLabel, skillsFor,
+  ART_STYLES, HAND_IN, JOB_SHEET, MAX_MORE_REF_BYTES, ORCHESTRATION_SKILL, getArtStyle, handInFileIssue, productionIssues, ratioLabel, skillsFor,
   type BridgeHealth, type HandInKind, type HandmadeMode, type JobView, type LimitPause, type SkillMap, type SkillRole, type SkillUse,
 } from '../state/production';
 import { IconCheck, IconClose, IconPlus } from '../components/icons';
@@ -533,6 +534,9 @@ function LimitNote({ pause, onResume }: { pause: LimitPause; onResume: () => Pro
   );
 }
 
+/** The skill a suggestion on this job is for: the first one that is not the master orchestration. */
+const styleSkill = (j: JobView): string | null => jobSkills(j).find((s) => s.name !== ORCHESTRATION_SKILL)?.name ?? null;
+
 export function JobsPage({ dispatch, bridge }: PageProps & { bridge: Bridge }) {
   const { jobs, health, refresh } = bridge;
   return (
@@ -589,6 +593,7 @@ export function JobsPage({ dispatch, bridge }: PageProps & { bridge: Bridge }) {
                   </div>
                 )}
                 {j.handmade && j.status === 'done' && <HandIn job={j} onHandIn={bridge.handIn} />}
+                {styleSkill(j) && <SuggestionBox skill={styleSkill(j)!} jobId={j.id} />}
                 <p className="job-meta">
                   {j.handmade && <>{HANDMADE_LABEL[j.handmade]} · </>}
                   {jobSkills(j).length > 0 && <>{j.handmade && j.handmade !== 'draw' ? 'Checklist from' : 'Drawn with'} {jobSkills(j).map((s, k) => <span key={s.name}>{k > 0 && ' + '}<code>{s.name}</code></span>)} · </>}
