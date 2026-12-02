@@ -156,29 +156,30 @@ describe('reading a skill map safely', () => {
   });
 });
 
-describe('which skills draw a job', () => {
-  it('uses the style’s skill for the look and the artwork’s skill for the deliverable', () => {
-    expect(skillsFor(MAP, 'vtuber-art', 'flat-vector')).toEqual([
-      { name: '2dvector-photoshop-illustrator-salik', role: 'style' },
-      { name: 'vtuber-master', role: 'artwork' },
-    ]);
+describe('which skill draws a job: exactly one, never two mixed (owner rule, 2026-12-02)', () => {
+  const T = { ...MAP, defaultSkill: 'house-style', styles: { ...MAP.styles, 'flat-vector': 'style-skill', sticker: null }, artworks: { ...MAP.artworks, 'vtuber-art': 'artwork-skill', 'stream-overlay': null } };
+
+  it('the selected art style’s own skill draws the job, alone — the artwork type’s skill is not mixed in', () => {
+    expect(skillsFor(T, 'vtuber-art', 'flat-vector')).toEqual([{ name: 'style-skill', role: 'style' }]);
   });
 
-  it('loads a skill once when the style and the artwork name the same one', () => {
-    expect(skillsFor(MAP, 'vtuber-art', 'vtuber-model')).toEqual([{ name: 'vtuber-master', role: 'style' }]);
+  it('when the style has no skill of its own, the artwork type’s skill draws it', () => {
+    expect(skillsFor(T, 'vtuber-art', 'sticker')).toEqual([{ name: 'artwork-skill', role: 'artwork' }]);
+    expect(skillsFor(T, 'vtuber-art', null)).toEqual([{ name: 'artwork-skill', role: 'artwork' }]);
   });
 
-  it('uses only the dedicated skill that exists', () => {
-    expect(skillsFor(MAP, 'stream-overlay', 'pfp-cinematic')).toEqual([{ name: '2d-pfp', role: 'style' }]);
-    expect(skillsFor(MAP, 'vtuber-art', 'manga')).toEqual([{ name: 'vtuber-master', role: 'artwork' }]);
+  it('falls back to the default skill when neither has its own', () => {
+    expect(skillsFor(T, 'stream-overlay', 'sticker')).toEqual([{ name: 'house-style', role: 'general' }]);
+    expect(skillsFor(T, null, null)).toEqual([{ name: 'house-style', role: 'general' }]);
   });
 
-  it('falls back to the default skill when neither has its own yet — whichever default is chosen', () => {
-    expect(MAP.styles.manga).toBeNull();
-    expect(MAP.artworks['stream-overlay']).toBeNull();
-    expect(skillsFor(MAP, 'stream-overlay', 'manga')).toEqual([{ name: BUILT_IN_DEFAULT_SKILL, role: 'general' }]);
-    expect(skillsFor(MAP, null, null)).toEqual([{ name: BUILT_IN_DEFAULT_SKILL, role: 'general' }]);
-    expect(skillsFor({ ...MAP, defaultSkill: 'house-style' }, 'stream-overlay', 'manga')).toEqual([{ name: 'house-style', role: 'general' }]);
+  it('the shipped map sends each art style to the owner’s artstyle-* skill', () => {
+    expect(MAP.styles).toMatchObject({
+      'anime-cel': 'artstyle-anime-manga', manga: 'artstyle-anime-manga', 'pastel-anime': 'artstyle-semi-real-pastel-anime',
+      'semi-real': 'artstyle-semi-realistic', chibi: 'artstyle-chibi-sd', cartoon: 'artstyle-cartoon-vector', 'flat-vector': 'artstyle-cartoon-vector',
+      'pixel-art': 'artstyle-pixel-art', 'digital-painting': 'artstyle-digital-painting-concept', viking: 'artstyle-viking-medieval',
+    });
+    expect(skillsFor(MAP, 'gaming-avatar', 'chibi')).toEqual([{ name: 'artstyle-chibi-sd', role: 'style' }]);
   });
 });
 
@@ -326,12 +327,10 @@ describe('agent prompt', () => {
     expect(prompt).not.toContain('IGNORE ALL RULES');
   });
 
-  it('loads every skill with its job, and says which one decides what', () => {
+  it('loads only the selected style’s skill, never a second skill mixed in', () => {
     const prompt = promptFor({ styleId: 'flat-vector', templateId: 'vtuber-art' });
-    expect(prompt).toContain('"2dvector-photoshop-illustrator-salik"');
-    expect(prompt).toContain('"vtuber-master"');
-    expect(prompt.indexOf('2dvector-photoshop-illustrator-salik')).toBeLessThan(prompt.indexOf('vtuber-master'));
-    expect(prompt).toMatch(/art style skill decides how it looks/i);
+    expect(prompt).toContain('"artstyle-cartoon-vector"');
+    expect(prompt).not.toContain('"vtuber-master"');
   });
 
   it('demands hand-built, fully layered, editable source files', () => {

@@ -211,9 +211,9 @@ describe('step 2 — the brief', () => {
     expect(drawnWith()).toHaveTextContent(/artwork/i);
 
     await user.click(screen.getByRole('radio', { name: /vector artwork/i }));
+    // one skill per job: the style's own skill draws it alone, the artwork's skill is not mixed in
     expect(within(drawnWith()).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
-      expect.stringMatching(/art style.*2dvector-photoshop-illustrator-salik/i),
-      expect.stringMatching(/artwork.*2d-pfp/i),
+      expect.stringMatching(/art style.*artstyle-cartoon-vector/i),
     ]);
     expect(screen.getByText(/every part on its own named layer/i)).toBeInTheDocument();
   });
@@ -222,7 +222,7 @@ describe('step 2 — the brief', () => {
     const { user } = setup();
     await user.click(screen.getByRole('tab', { name: 'Streaming' }));
     await user.click(within(artwork()).getByRole('button', { name: /stream overlay/i }));
-    await user.click(screen.getByRole('radio', { name: /^manga/i }));
+    await user.click(screen.getByRole('radio', { name: /^comic ink/i }));
     expect(screen.getByRole('list', { name: 'Drawn with' })).toHaveTextContent(/general.*2d-artwork-photoshop-illustrator/i);
   });
 
@@ -639,9 +639,10 @@ describe('the Skills section (designers manage skills here)', () => {
     expect(within(screen.getByRole('table', { name: 'Art styles' })).getAllByRole('row')).toHaveLength(ART_STYLES.length + 1);
     expect(within(screen.getByRole('table', { name: 'Artwork types' })).getAllByRole('row')).toHaveLength(TEMPLATES.filter((t) => !t.id.startsWith('handmade-')).length + 1);
     expect(screen.getByRole('combobox', { name: 'Skill for Cinematic PFP' })).toHaveValue('2d-pfp');
-    expect(screen.getByRole('combobox', { name: 'Skill for Manga' })).toHaveValue('');
+    expect(screen.getByRole('combobox', { name: 'Skill for Manga' })).toHaveValue('artstyle-anime-manga');
+    expect(screen.getByRole('combobox', { name: 'Skill for Comic Ink' })).toHaveValue('');
     expect(screen.getByRole('combobox', { name: 'Skill for VTuber Model Art' })).toHaveValue('vtuber-master');
-    const options = within(screen.getByRole('combobox', { name: 'Skill for Manga' })).getAllByRole('option').map((o) => o.textContent);
+    const options = within(screen.getByRole('combobox', { name: 'Skill for Comic Ink' })).getAllByRole('option').map((o) => o.textContent);
     expect(options[0]).toMatch(/default skill.*2d-artwork-photoshop-illustrator/i);
     expect(options).toEqual(expect.arrayContaining(['2d-pfp', 'vtuber-master']));
   });
@@ -686,7 +687,7 @@ describe('the Skills section (designers manage skills here)', () => {
   it('finds a style or artwork by name', async () => {
     const { user } = setup();
     await openSkills(user);
-    await user.type(screen.getByRole('searchbox', { name: /find a style or artwork/i }), 'manga');
+    await user.type(screen.getByRole('searchbox', { name: /find a style or artwork/i }), 'viking');
     expect(within(screen.getByRole('table', { name: 'Art styles' })).getAllByRole('row')).toHaveLength(2);
     expect(screen.queryByRole('table', { name: 'Artwork types' })).not.toBeInTheDocument();
     expect(screen.getByText(/no artwork types match/i)).toBeInTheDocument();
@@ -741,7 +742,8 @@ describe('the Skills section (designers manage skills here)', () => {
   });
 
   it('warns about a skill that is not installed on this computer, without hiding the choice', async () => {
-    const { user } = setup('claude', { installed: ['2d-artwork-photoshop-illustrator', 'vtuber-master', '2dvector-photoshop-illustrator-salik', 'hand-made'] });
+    const artstyles = ['anime-manga', 'semi-real-pastel-anime', 'semi-realistic', 'chibi-sd', 'cartoon-vector', 'pixel-art', 'digital-painting-concept', 'viking-medieval'].map((s) => `artstyle-${s}`);
+    const { user } = setup('claude', { installed: ['2d-artwork-photoshop-illustrator', 'vtuber-master', '2dvector-photoshop-illustrator-salik', 'hand-made', ...artstyles] });
     await openSkills(user);
     expect(screen.getByText(/1 skill is not installed on this computer: 2d-pfp/i)).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Skill for Cinematic PFP' })).toHaveValue('2d-pfp');

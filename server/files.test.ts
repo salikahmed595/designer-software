@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, mkdir, readFile, readdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, writeFile, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { defaultSkillMap } from '../src/state/production';
@@ -74,6 +74,21 @@ describe('installed skills', () => {
     expect(found.map((s) => s.name)).toEqual(['anime-art', 'broken', 'manga-effects', 'vtuber-master']);
     expect(found.find((s) => s.name === 'manga-effects')?.description).toBe('How to draw manga-effects.');
     expect(found.find((s) => s.name === 'broken')?.description).toBe('');
+  });
+
+  it('finds a skill that is a folder link (junction) to the owner’s own skills folder', async () => {
+    const own = await mkdtemp(path.join(os.tmpdir(), 'lumora-own-skills-'));
+    const linkHome = await mkdtemp(path.join(os.tmpdir(), 'lumora-skills-links-'));
+    try {
+      await mkdir(path.join(own, 'artstyle-chibi-sd'), { recursive: true });
+      await writeFile(path.join(own, 'artstyle-chibi-sd', 'SKILL.md'), skillFile('artstyle-chibi-sd'));
+      await symlink(path.join(own, 'artstyle-chibi-sd'), path.join(linkHome, 'artstyle-chibi-sd'), 'junction');
+      expect((await listSkills([linkHome])).map((s) => s.name)).toEqual(['artstyle-chibi-sd']);
+      expect(await readSkillText([linkHome], 'artstyle-chibi-sd')).toBe(skillFile('artstyle-chibi-sd'));
+    } finally {
+      await rm(linkHome, { recursive: true, force: true });
+      await rm(own, { recursive: true, force: true });
+    }
   });
 
   it('reads one skill’s full text from the first place that has it (for the hand-made job sheet)', async () => {

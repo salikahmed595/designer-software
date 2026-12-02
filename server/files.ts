@@ -149,7 +149,8 @@ export async function listSkills(dirs: string[]): Promise<{ name: string; descri
   for (const dir of dirs) {
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
-      if (!entry.isDirectory() || found.has(entry.name)) continue;
+      // a folder link (junction/symlink) to the owner's own skills folder counts too; readStart checks it holds a SKILL.md
+      if (!(entry.isDirectory() || entry.isSymbolicLink()) || found.has(entry.name)) continue;
       const text = await readStart(path.join(dir, entry.name, 'SKILL.md'));
       if (text !== null) found.set(entry.name, descriptionOf(text));
     }

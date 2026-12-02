@@ -97,12 +97,13 @@ export function skillsFor(map: SkillMap, templateId: string | null | undefined, 
     const own = map.artworks[templateId];
     return own && own !== HAND_MADE_SKILL ? [{ name: own, role: 'artwork' }] : [{ name: map.defaultSkill, role: 'general' }];
   }
-  const uses: SkillUse[] = [];
+  // Exactly one skill draws a job, never two mixed (owner rule, 2026-12-02): the selected art style's own skill,
+  // else the artwork type's skill, else the default skill.
   const style = styleId ? map.styles[styleId] : null;
+  if (style) return [{ name: style, role: 'style' }];
   const artwork = templateId ? map.artworks[templateId] : null;
-  if (style) uses.push({ name: style, role: 'style' });
-  if (artwork && artwork !== style) uses.push({ name: artwork, role: 'artwork' });
-  return uses.length > 0 ? uses : [{ name: map.defaultSkill, role: 'general' }];
+  if (artwork) return [{ name: artwork, role: 'artwork' }];
+  return [{ name: map.defaultSkill, role: 'general' }];
 }
 
 /** fallback = the skill used when the slot is empty (the default skill). */
