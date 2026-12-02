@@ -20,6 +20,15 @@ Every card shows an illustration from `thumbnails/` (56 SVG files: 40 artwork ty
 
 ## Run
 
+**One click (Windows):** double-click **Lumora** on the Desktop. It checks this PC, starts the studio on `127.0.0.1:5173` with no console window, and opens it in its own app window. Closing the window leaves the studio running, so a job in progress is not cut off; clicking Lumora again reopens the window. **Stop Lumora** is in the Start menu (Lumora folder).
+
+- Make the shortcuts once (and again if this folder is moved): `powershell -ExecutionPolicy Bypass -File launcher\Create-Shortcut.ps1`
+- The launcher (`launcher/Lumora.ps1`) refuses to start, with a message, while `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN` is set, or when `claude` is not signed in with a Claude subscription. It never sets or passes a key.
+- Logs: `%LOCALAPPDATA%\Lumora\launcher.log` (checks) and `lumora.log` (the studio).
+- It is a shortcut to a script, not a packaged `.exe`: Node.js, Claude Code and this folder must stay installed. It runs the dev server, so edits to the code show up live.
+
+From a terminal:
+
 ```
 npm install
 npm run dev        # http://localhost:5173  (also starts the production bridge)
@@ -160,6 +169,7 @@ Run live on 2026-11-25 (not in the automated tests): the startup check found bot
 - `src/glass/Thumb.tsx` — one drawn thumbnail per artwork type and per art style.
 - `src/glass/pages.tsx` (step 1), `src/glass/Produce.tsx` (steps 2 and 3), `src/glass/ui.tsx`, `src/index.css`.
 - `server/plugin.ts` — the local production bridge.
+- `launcher/Lumora.ps1`, `launcher/Create-Shortcut.ps1` — the one-click desktop launcher and the script that makes its shortcuts.
 - `server/accounts.ts` — which Claude subscription a run uses, the credential stripping and the billing preflight.
 - `docs/local-studio-plan.md` — the plan for the local, subscription-only studio (decisions, slices, what is not verified).
 - `src/state/orchestration.ts` — the master orchestration's rules: states, who may make each change, concept QA, the asset registry and stage verdicts.

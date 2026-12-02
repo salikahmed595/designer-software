@@ -194,3 +194,10 @@ Now:
 - "When the limit is hit, the job pauses and waits" is only half true today: the job **stops** with the limit message and the owner restarts it. The automatic pause-and-resume is slice 4, not built yet.
 - A real limit hit was not reproduced (the message detection is unit-tested with the documented texts).
 - The grep the owner asked for (`API_KEY`, `sk-`, `apikey`, `openai`, `token`) was run over `server/`, `src/` and `scripts/`; what remains is the strip list and tests in `server/accounts*.ts`, the guard test, and unrelated uses of the word "token": search-word tokens in `src/state/catalog.ts`, the sign-in error detector in `src/state/production.ts`, and one comment about context size in `server/plugin.ts`. `mcp/design-assets` uses no keys.
+
+### Slice 7 done: desktop launcher (2026-12-02, built in the slices 1-2 session at the owner's direct request)
+
+- `launcher/Lumora.ps1` (start, `-Stop`, `-CheckOnly`) and `launcher/Create-Shortcut.ps1` (Desktop + Start menu shortcuts, drawn icon). Tests: `server/launcher.test.ts` (6).
+- Choices: closing the window does NOT stop the studio (a running job is not cut off); Stop is a Start-menu shortcut. Adobe apps are noted in the log, not required to open.
+- VERIFIED on this PC: 6 launcher tests pass (RED first); `-CheckOnly` returns OK on the real login; the real Desktop shortcut started the studio in 3 s and opened the app window in Chrome; `-Stop` freed port 5173; a second click started it again.
+- NOT VERIFIED: the message boxes (only the `-CheckOnly` text path ran); a PC without Chrome (Edge and default-browser paths); a signed-out Claude; behaviour after a reboot; an artwork job started from the app window.
