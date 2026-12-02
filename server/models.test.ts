@@ -10,7 +10,9 @@ afterEach(() => fs.rm(tmp, { recursive: true, force: true }));
 
 describe('role models (production/models.json)', () => {
   it('ships the owner’s defaults: creator opus/high; preview, verifier, final review sonnet/medium; drafter sonnet/low', () => {
-    expect(ROLES).toEqual(['creator', 'preview', 'verifier', 'finalReview', 'drafter']);
+    expect(ROLES).toEqual(['creator', 'preview', 'verifier', 'finalReview', 'drafter', 'refiner']);
+    expect(DEFAULT_MODELS.refiner).toMatchObject({ model: 'sonnet', effort: 'medium' });
+    expect(DEFAULT_MODELS.refiner.maxTurns).toBeLessThanOrEqual(10);
     expect(DEFAULT_MODELS.creator).toMatchObject({ model: 'opus', effort: 'high' });
     for (const r of ['preview', 'verifier', 'finalReview'] as const) expect(DEFAULT_MODELS[r]).toMatchObject({ model: 'sonnet', effort: 'medium' });
     expect(DEFAULT_MODELS.drafter).toMatchObject({ model: 'sonnet', effort: 'low' });

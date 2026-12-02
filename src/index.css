@@ -447,3 +447,26 @@ textarea.field.skill-text { min-height: 150px; font-family: ui-monospace, SFMono
 .diff-line.is-del { background: rgba(248,81,73,.18); text-decoration: line-through; }
 .diff-mark { width: 1ch; flex: none; opacity: .7; }
 .suggest-check { display: inline-flex; align-items: center; gap: 6px; }
+
+/* brief refiner (brief step) and the brief checklists (Skills screen) */
+.refine-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.refine-questions { margin-top: 10px; }
+.refine-list { display: grid; gap: 14px; margin: 12px 0 0; padding-left: 20px; }
+.refine-q { display: grid; gap: 8px; }
+.refine-q-text { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-weight: 650; }
+.refine-why { font-size: 13px; }
+.refine-suggestions { display: flex; flex-wrap: wrap; gap: 6px; }
+.refine-suggestions .chip { min-height: 36px; padding: 0 14px; font-size: 14px; }
+.refine-q .btn.is-on { border-color: var(--accent); }
+.refine-text { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; line-height: 1.5; margin-top: 8px; }
+.refine-result { margin-top: 16px; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 99px; background: var(--accent); color: var(--accent-on); font-size: 11px; font-weight: 700; }
+.badge.is-quiet { background: rgba(255, 255, 255, 0.1); color: var(--text-secondary); }
+.brief-checklists { display: grid; gap: 10px; }
+.brief-checklist summary { cursor: pointer; font-weight: 650; padding: 6px 0; }
+.brief-checklist textarea { margin: 6px 0; }
+.refine-toggle { display: inline-flex; align-items: center; gap: 8px; font-weight: 650; }
+/* long suggestions and assumptions wrap instead of widening the brief column */
+.brief-steps > * { min-width: 0; }
+.refine-panel .chip, .refine-q .btn { white-space: normal; text-align: left; height: auto; min-height: 36px; padding-top: 6px; padding-bottom: 6px; line-height: 1.35; }
+.refine-q .btn { justify-self: start; }

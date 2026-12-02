@@ -47,6 +47,8 @@ export default defineConfig({
       LUMORA_JOBS_DIR: 'test-results/production-jobs',
       LUMORA_SKILLS_FILE: path.join(e2eDir, 'skills.json'),
       LUMORA_SKILLS_INSTALL_DIR: path.join(e2eDir, 'skills'),
+      // never the real checklists: no file here = the shipped defaults ("always refine" on)
+      LUMORA_BRIEF_PRESETS_FILE: path.join(e2eDir, 'brief-presets.json'),
     },
     timeout: 60_000,
   },

@@ -89,7 +89,8 @@ test('the whole job: choose artwork → brief → send → finished in Jobs', as
   await thumbsHaveSize(page, '.style-card [data-thumb]', 60);
   await noOverflow(page);
 
-  await page.getByRole('button', { name: /plan with claude/i }).click();
+  // "Always refine before planning" is on by default: the first click asks Claude to read the brief.
+  await page.getByRole('button', { name: /refine brief with claude/i }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'Choose an art style.' })).toBeVisible();
   await expect(page.getByRole('alert').filter({ hasText: 'Write the client brief.' })).toBeVisible();
 
@@ -99,7 +100,7 @@ test('the whole job: choose artwork → brief → send → finished in Jobs', as
   await page.getByLabel(/mascot name/i).fill('Blaze');
   await page.getByLabel('Upload reference image').setInputFiles({ name: 'client-ref.png', mimeType: 'image/png', buffer: PNG });
   await expect(page.getByText('client-ref.png')).toBeVisible();
-  await page.getByRole('button', { name: /plan with claude/i }).click();
+  await page.getByRole('button', { name: /refine brief with claude/i }).click();
   await expect(page.getByRole('alert').filter({ hasText: /reference image should be used/i }).first()).toBeVisible();
   await page.getByRole('radio', { name: 'Character reference' }).click();
   // A second reference with its own role (the background the client showed).
@@ -120,6 +121,18 @@ test('the whole job: choose artwork → brief → send → finished in Jobs', as
   await expect(page.getByRole('radio', { name: /^Chibi/ })).toHaveAttribute('aria-checked', 'true');
   await page.getByLabel('Upload reference image').setInputFiles({ name: 'client-ref.png', mimeType: 'image/png', buffer: PNG });
   await page.getByRole('radio', { name: 'Character reference' }).click();
+
+  // The brief refiner (demo runner: one fixed question, a fixed tagged brief): answer, write, edit, use.
+  await page.getByRole('button', { name: /refine brief with claude/i }).click();
+  const qs = page.getByRole('region', { name: /clarifying questions/i });
+  await qs.getByRole('button', { name: 'The face', exact: true }).click();
+  await qs.getByRole('button', { name: /^write the brief$/i }).click();
+  const refinedBox = page.getByLabel(/refined brief/i);
+  await expect(refinedBox).toHaveValue(/Mock assumed detail \[ASSUMED\]/);
+  await refinedBox.fill(`${await refinedBox.inputValue()}\n- Teal scarf [answer]`);
+  await page.getByRole('button', { name: /use this brief/i }).click();
+  await expect(page.getByRole('list', { name: 'Checklist' })).toContainText(/refined brief\s*in use/i);
+  await noOverflow(page);
 
   // Claude plans first (the demo runner returns a fixed plan); nothing is drawn until the designer approves it.
   await page.getByRole('button', { name: /plan with claude/i }).click();
@@ -202,14 +215,18 @@ test('the whole job: choose artwork → brief → send → finished in Jobs', as
   const gatesRecord = JSON.parse(await readFile(path.join('test-results', 'production-jobs', jobId!, 'final_report.json'), 'utf8')) as { gates: Array<{ pass: string }> };
   expect(gatesRecord.gates.map((g) => g.pass)).toEqual(['comp', 'color', 'lineart']);
   await expect(job).toContainText('universal-artwork-production-agent');
-  await expect(job).toContainText('2d-artwork-photoshop-illustrator');
+  await expect(job).toContainText('artstyle-chibi-sd'); // one skill per art style (Chibi → artstyle-chibi-sd)
 
   // The approved (edited) plan is saved with the job and handed to the drawing agent — without the concept.
   const jobDir = path.join('test-results', 'production-jobs', jobId!);
-  const savedJob = JSON.parse(await readFile(path.join(jobDir, 'brief', 'job.json'), 'utf8')) as { plan: { concept: string } | null };
+  const savedJob = JSON.parse(await readFile(path.join(jobDir, 'brief', 'job.json'), 'utf8')) as { plan: { concept: string } | null; brief: string; refinedBrief: string | null };
   expect(savedJob.plan?.concept).toBe(concept);
+  // both briefs are kept side by side; the agent's sheet carries both
+  expect(savedJob.brief).toBe(brief);
+  expect(savedJob.refinedBrief).toMatch(/Mock assumed detail \[ASSUMED\][\s\S]*Teal scarf \[answer\]$/);
   const sheet = await readFile(path.join(jobDir, 'production', 'job.json'), 'utf8');
   expect((JSON.parse(sheet) as { plan: { concept: string } }).plan.concept).toBe(concept);
+  expect(JSON.parse(sheet)).toMatchObject({ clientBrief: brief, refinedBrief: expect.stringContaining('Teal scarf') });
   expect(sheet).not.toMatch(/reference_only|concept-v\d/);
   expect(await readFile(path.join(jobDir, 'control', 'prompt-run-1.txt'), 'utf8')).toMatch(/universal-artwork-production-agent/);
   const report = JSON.parse(await readFile(path.join(jobDir, 'final_report.json'), 'utf8')) as { concept: { version: number }; aiDisclosure: string };

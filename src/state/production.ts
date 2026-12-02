@@ -13,6 +13,7 @@ import { PLAN_LIMITS, parsePlan, type DesignPlan } from './plan';
 import { passStages, type Orchestration, type Pass } from './orchestration';
 import { engineOf, parseEngine, type Engine, type EngineId } from './engines';
 import { CRAFT_RULES } from './quality';
+import { MAX_REFINED } from './brief-refine';
 
 export { ART_STYLES, type ArtStyle };
 
@@ -266,6 +267,8 @@ export interface ProductionJob {
   plan: DesignPlan | null;
   /** which apps draw it (the designer's pick); missing on jobs saved before engines existed = Adobe */
   engine?: EngineId;
+  /** the brief written with the designer (brief refiner): the planner and the agents read it first; `brief` keeps the client's own words */
+  refinedBrief?: string | null;
 }
 
 /** Layered source files a designer can download and edit. */
@@ -458,13 +461,20 @@ export function validateJobRequest(map: SkillMap, raw: unknown): Validation {
   const engine = parseEngine(r.engine);
   if (!engine.ok) errors.push(engine.error);
 
+  let refinedBrief: string | null = null;
+  if (r.refinedBrief !== null && r.refinedBrief !== undefined) {
+    if (typeof r.refinedBrief !== 'string') errors.push('The refined brief must be text.');
+    else if (r.refinedBrief.trim().length > MAX_REFINED) errors.push(`The refined brief must be ${MAX_REFINED} characters or fewer.`);
+    else refinedBrief = r.refinedBrief.trim() || null;
+  }
+
   if (errors.length > 0 || !style || !ratio || !engine.ok) return { ok: false, errors };
   return {
     ok: true,
     job: {
       styleId: style.id, styleName: style.name, skills: skillsFor(map, template?.id, style.id), ratio, canvas: canvasFor(ratio), brief,
       templateId: template?.id ?? null, templateTitle: template?.title ?? null, madeIn: template?.madeIn ?? null, text, reference, moreReferences, handmade: null, plan,
-      engine: engine.engine,
+      engine: engine.engine, refinedBrief,
     },
   };
 }

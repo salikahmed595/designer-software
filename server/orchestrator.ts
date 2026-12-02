@@ -15,6 +15,7 @@
  *   exports/, final_report.json    written only after the designer approved one exact version
  */
 import { createHash, randomBytes } from 'node:crypto';
+import { briefForAI } from '../src/state/brief-refine';
 import { existsSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
@@ -529,7 +530,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     await writeJson(path.join(p.production, 'job.json'), {
       artwork: rec.job.templateTitle, artStyle: { name: rec.job.styleName, description: style?.description ?? '' }, madeIn: rec.job.madeIn,
       drawingApps: engine.apps,
-      size: rec.job.canvas, text: rec.job.text, clientBrief: rec.job.brief, plan: rec.job.plan, styleContract: rec.o.styleContract,
+      size: rec.job.canvas, text: rec.job.text, clientBrief: rec.job.brief, refinedBrief: rec.job.refinedBrief ?? null, plan: rec.job.plan, styleContract: rec.o.styleContract,
       conceptDescription: lockedVersion.description ?? null, registry: rec.o.registry, corrections: rec.o.corrections, run,
       pass, passStages: passStages(pass),
       clientReference: referenceFile ? { file: referenceFile, role: rec.job.reference?.role ?? null } : null,
@@ -567,7 +568,7 @@ ${rulesBlock(rec.job.studioRules)}`;
     })));
     rec.abort = new AbortController();
     const verdict = items.length > 0
-      ? await deps.runVerifier({ jobId: rec.id, paths: p, items, contract: rec.o.styleContract, brief: rec.job.brief, run, signal: rec.abort.signal, concept: path.join(p.root, lockedVersion.file), rules: rec.job.studioRules ?? null })
+      ? await deps.runVerifier({ jobId: rec.id, paths: p, items, contract: rec.o.styleContract, brief: briefForAI(rec.job), run, signal: rec.abort.signal, concept: path.join(p.root, lockedVersion.file), rules: rec.job.studioRules ?? null })
       : { ok: true as const, verdicts: [] };
     rec.abort = null;
     if (cancelled(rec)) return;
@@ -704,7 +705,7 @@ ${rulesBlock(rec.job.studioRules)}`;
     rec.abort = new AbortController();
     const result = await deps.reviewFinal({
       jobId: rec.id, paths: p, run, signal: rec.abort.signal, preview: path.join(p.output, 'preview.png'), details, size,
-      text: rec.job.text, brief: rec.job.brief, contract: rec.o.styleContract,
+      text: rec.job.text, brief: briefForAI(rec.job), contract: rec.o.styleContract,
       assets: rec.o.registry.map((a) => ({ id: a.id, name: a.name, app: appFor(engine.id, a.app), detail: a.detail })),
       concept: path.join(p.root, conceptFile), references: await referenceFiles(rec.job), rules: rec.job.studioRules ?? null,
     });

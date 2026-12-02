@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BriefChecklists } from './RefinePanel';
 import { getCategory, type CategoryId } from '../state/catalog';
 import {
   ART_STYLES, HAND_MADE_SKILL, MAX_SKILL_FILE_CHARS, parseSkillFile, referencedSkills, skillSlots, skillStatus,
@@ -320,6 +321,7 @@ export function SkillsPage({ dispatch, skills }: PageProps & { skills: SkillsApi
       </div>
 
       <AddSkill skills={skills} notify={notify} />
+      <BriefChecklists />
       <SkillImprove installed={installed} />
 
       <div className="skills-search">

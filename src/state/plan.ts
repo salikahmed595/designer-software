@@ -109,6 +109,7 @@ export function planBriefData(job: ProductionJob, extra: { note?: string | null;
     size: job.canvas ? `${job.canvas.width} x ${job.canvas.height} px` : 'the standard size for this artwork type',
     text: job.text,
     clientBrief: job.brief,
+    refinedBrief: job.refinedBrief ?? null,
     reference: job.reference ? { file: `reference.${job.reference.ext}`, role: job.reference.role } : null,
     designerNote: extra.note?.trim() ? extra.note.trim().slice(0, PLAN_LIMITS.note) : null,
     previousPlan: extra.previous ?? null,
@@ -134,7 +135,7 @@ export function buildPlanPrompt(job: ProductionJob, planDir: string): string {
   return [
     'You are the art director of a 2D design studio. A designer has a client job. Before anyone draws, work out exactly what the client wants and how to make it. Do not draw anything and do not create any files.',
     '',
-    `1. Read ${dir}/brief.json. It holds the artwork type, the art style, the size, the text to include, the client's brief, and possibly a note from the designer ("designerNote") with a previous plan to revise ("previousPlan").`,
+    `1. Read ${dir}/brief.json. It holds the artwork type, the art style, the size, the text to include, the client's brief, and possibly a note from the designer ("designerNote") with a previous plan to revise ("previousPlan").${job.refinedBrief ? ' It also holds "refinedBrief": the brief the designer wrote out with the client\'s answers; follow it first (details tagged [ASSUMED] are not confirmed, so keep them easy to change), and use "clientBrief" for the client\'s own words.' : ''}`,
     job.reference ? `2. Look at the reference image ${dir}/reference.${job.reference.ext} (its role is in brief.json).` : '2. There is no reference image.',
     '3. Plan ONE finished artwork in the chosen art style. If a designer note is given, revise the previous plan to follow it and keep everything else.',
     `   ${APP_RULE[job.madeIn ?? 'Illustrator + Photoshop']}`,

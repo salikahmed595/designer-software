@@ -18,6 +18,8 @@ export const DEFAULT_MODELS: Models = {
   verifier: { model: 'sonnet', effort: 'medium', maxTurns: 40 },
   finalReview: { model: 'sonnet', effort: 'medium', maxTurns: 30 },
   drafter: { model: 'sonnet', effort: 'low', maxTurns: 10 },
+  // brief refiner: reads the brief and the references, asks questions, writes the brief (read-only, small)
+  refiner: { model: 'sonnet', effort: 'medium', maxTurns: 8 },
 };
 
 const ALIASES = new Set<string>(MODEL_ALIASES);

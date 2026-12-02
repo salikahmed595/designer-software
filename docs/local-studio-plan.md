@@ -247,3 +247,38 @@ Now:
 - `Lumora.ps1` now looks for Photoshop and Illustrator where Creative Cloud installs them and reports "installed", "installed, open" or "not found" in its log and in `-CheckOnly`. It never stops because of them: the studio opens without them, and the Jobs screen says which drawing apps are ready.
 - VERIFIED on this PC: 8 launcher tests pass (RED first); `-CheckOnly` printed "OK: signed in with the Claude subscription (max). Photoshop: installed; Illustrator: installed, open." The Desktop shortcut exists and points at `launcher/Lumora.ps1`.
 - NOT VERIFIED: the "not found" path (both apps are installed on this PC, so it was not run).
+
+### Brief refiner: questions, answers, a tagged brief — 2026-12-02
+- **Checklists.** `production/brief-presets.json` holds one checklist per category: character, emotes, logo, thumbnail, overlay. Every AI artwork type is in exactly one. The defaults ship in `src/state/brief-refine.ts`. They are validated (ids, 1–25 fields, labels up to 80 characters, known artwork types, none in two checklists) and edited on the Skills screen. The **Always refine before planning** switch is on by default.
+- **Analyse.** One read-only run: the new `refiner` role (Sonnet/medium/8 turns), `--tools Read --strict-mcp-config --disable-slash-commands`, a fresh folder holding only `brief.json` and the references, logged in the usage ledger. It returns strict JSON (`understood`, `questions[]` with id, question, why, 2–4 suggestions, blocking, and `assumptions[]`), which is checked and capped at 15 questions. It asks only where the brief is unclear, conflicts, or misses a checklist field.
+- **Answer.** The designer picks a suggestion, types an answer, or skips to the assumption. **Copy questions for the client** gives the blocking questions as a plain message. Answers are kept on this device (local storage) and resumed.
+- **Write.** A second run writes the brief by checklist field. Every detail is tagged client / reference / answer / ASSUMED; unknown fields and sources are refused. Unanswered blocking questions warn first, with **Continue with assumptions**. The designer edits the brief, then clicks **Use this brief**.
+- **Job.** `ProductionJob.refinedBrief` sits beside `brief`, which keeps the client's words; both are stored in `brief/job.json` and `production/job.json`. The planner, the concept prompt, the verifier and the final review read `briefForAI(job)`: the refined brief first, then the client's words.
+- **Safety.** The client's text and images are data. A bad reply shows the error and keeps the original brief, and the run folder is kept for its log. There is no paid path and no fallback.
+
+**VERIFIED** (2026-12-02, this PC):
+- Unit and integration tests, all written before the code except where noted:
+  - 15 tests in `brief-refine.test.ts`: preset validation, question and brief JSON parsing, the prompts, `briefForAI`, the checklist text editor;
+  - 9 in `brief-refine-job.test.ts`: the job stores both briefs, planner and concept prompt, flow state and save/resume;
+  - 5 in `server/refiner.test.ts`: presets file, analyse/write runs, bad reply;
+  - 1 orchestrator test: both briefs in `brief/job.json` and `production/job.json`, the refined brief in the preview, verifier and final review. This one was written after the orchestrator change, so it was not seen failing first;
+  - `models.test.ts` covers the refiner role;
+  - 7 dashboard tests: the full refine journey, the blocking warning, copy for the client, a bad reply, resume after reload, refine off, and the checklist editor.
+- Full suite: 565 passed, 1 skipped. `tsc -b` clean.
+- E2E (mock runner, desktop and mobile): the whole-job journey now goes through the refiner (answer, write, edit, use, plan, deliver), and both briefs are checked in `brief/job.json` and `production/job.json`. Both projects pass.
+- Real runs in the running app (`claude -p`, subscription login) on "anime girl pfp, pink", Gaming Avatar, Semi-Realistic Pastel Anime:
+  - **Analyse:** 21 s, 2 turns, Sonnet, logged as `refiner`. It asked 10 questions, 3 of them blocking: identity/personality; appearance (hair, eyes, skin, age); where the pink goes and which shades. The 7 nice-to-know questions covered outfit and headset, framing and expression, background, mood and lighting, platform and size, text, and things to avoid.
+  - **Write** (one answer picked, two blocking questions left to assumptions after the warning): a 10-section brief, with the answered appearance tagged `[answer]` and every choice the client did not make tagged `[ASSUMED]`.
+  - "Use this brief" set the checklist to "Refined brief: In use" and survived in local storage.
+  - A horizontal overflow (244 px, long suggestions) was found in the running app and fixed: the brief column now wraps them.
+
+**NOT VERIFIED / limits:**
+- Planning and drawing a real job from a refined brief (a real plan run and an Adobe job were not started; this is covered by the tests and the mock e2e).
+- One quality limit was seen in the real run: the style's own description ("gentle realistic shading") was tagged `[client]` once. The tags are Claude's judgement, so the designer should read them before clicking **Use this brief**.
+- The e2e test edits made here:
+  - the whole-job journey goes through the refiner;
+  - an older assertion expecting `2d-artwork-photoshop-illustrator` on a Chibi job now expects `artstyle-chibi-sd` (one skill per style).
+- Two other e2e tests still fail in the same way as before this slice:
+  - "dedicated skills" expects two skills per job;
+  - "master orchestration gates" sees two "Refresh" buttons.
+  They were left for a separate fix.

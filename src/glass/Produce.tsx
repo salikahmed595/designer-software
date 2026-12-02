@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getTemplate } from '../state/catalog';
 import { ENGINES, ENGINE_IDS, type EngineId } from '../state/engines';
-import { MAX_BRIEF_CHARS, MAX_MORE_REFS, MAX_TEXT, MORE_REF_ROLES, PICKABLE_REF_ROLES, RATIOS, planStatus } from '../state/flow';
+import { MAX_BRIEF_CHARS, MAX_MORE_REFS, MAX_TEXT, MORE_REF_ROLES, PICKABLE_REF_ROLES, RATIOS, planStatus, refineStatus } from '../state/flow';
+import { RefinePanel, analyseBrief, useBriefPresets } from './RefinePanel';
 import { parsePlan, type DesignPlan } from '../state/plan';
 import { briefIssues } from '../state/quality';
 import { PlanPanel } from './PlanPanel';
@@ -146,6 +147,12 @@ export function BriefPage({ state, dispatch, onAddReference, bridge, skillMap }:
   const [sending, setSending] = useState(false);
   const [planning, setPlanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [refining, setRefining] = useState(false);
+  const [refineError, setRefineError] = useState<string | null>(null);
+  /** "Plan without refining": only for this visit, the setting stays on */
+  const [skipRefine, setSkipRefine] = useState(false);
+  const briefPresets = useBriefPresets();
+  const refined = refineStatus(state);
   const plan = planStatus(state);
   const template = getTemplate(brief.templateId);
   const style = getArtStyle(brief.artStyleId);
@@ -202,7 +209,11 @@ export function BriefPage({ state, dispatch, onAddReference, bridge, skillMap }:
     engine: brief.engine,
     reference: brief.referenceName && state.referencePreview && brief.referenceRole ? { dataUrl: state.referencePreview, role: brief.referenceRole } : null,
     moreReferences: state.moreRefs.filter((r) => r.role).map((r) => ({ dataUrl: r.preview, role: r.role })),
+    refinedBrief: refined.refinedForJob,
   });
+
+  /** "Always refine before planning" is on and no refined brief is in use yet (a plan already made is kept). */
+  const needsRefine = canPlan && briefPresets.presets?.alwaysRefine === true && !refined.refinedForJob && !skipRefine && plan === 'none';
 
   /** Claude reads the brief (and, on a redo, the designer's note and the current plan) and writes the plan. */
   const makePlan = async (redo?: { note: string; previous: DesignPlan }): Promise<boolean> => {
@@ -227,6 +238,19 @@ export function BriefPage({ state, dispatch, onAddReference, bridge, skillMap }:
     setError(null);
     if (issues.length > 0 || !style || briefCut) return dispatch({ type: 'showErrors' });
     if (canRun && !pickedUsable) return setError(`${engine.label} is not connected: ${engineState(brief.engine)?.detail ?? ''}`.trim());
+    if (needsRefine && style) {
+      if (state.refine) return setRefineError('Click “Use this brief” under the refined brief first, or “Plan without refining”.');
+      setRefineError(null);
+      setRefining(true);
+      try {
+        await analyseBrief(jobRequest(style.id), dispatch);
+      } catch (e) {
+        setRefineError(e instanceof Error ? e.message : 'Claude could not read the brief. The original brief is kept; try again.');
+      } finally {
+        setRefining(false);
+      }
+      return;
+    }
     if (canPlan && plan !== 'current') return void makePlan();
     let approved: DesignPlan | null = null;
     if (canPlan && state.plan) {
@@ -252,10 +276,11 @@ export function BriefPage({ state, dispatch, onAddReference, bridge, skillMap }:
     ['Reference', referenceDone, brief.referenceName ? (brief.referenceRole ?? 'Say how to use it') : 'None (optional)'],
     ['Size', true, ratioLabel(brief.ratio)],
     ['Drawing apps', pickedUsable, engine.label],
+    ...(canPlan && (state.refine || needsRefine) ? [['Refined brief', Boolean(refined.refinedForJob), refined.refinedForJob ? 'In use' : state.refine ? 'Not in use yet' : 'Not refined yet'] as [string, boolean, string]] : []),
     ...(canPlan ? [['Design plan', plan === 'current', PLAN_LABEL[plan]] as [string, boolean, string]] : []),
   ];
-  const busy = sending || planning;
-  const buttonLabel = sending ? 'Sending…' : planning ? 'Claude is planning…' : !canPlan ? 'Send to production' : plan === 'current' ? 'Approve plan and draw' : plan === 'outdated' ? 'Plan with Claude again' : 'Plan with Claude';
+  const busy = sending || planning || refining;
+  const buttonLabel = sending ? 'Sending…' : planning ? 'Claude is planning…' : refining ? 'Claude is reading the brief…' : needsRefine && !state.refine ? 'Refine brief with Claude' : !canPlan ? 'Send to production' : plan === 'current' ? 'Approve plan and draw' : plan === 'outdated' ? 'Plan with Claude again' : 'Plan with Claude';
 
   return (
     <section className="stage">
@@ -409,6 +434,19 @@ export function BriefPage({ state, dispatch, onAddReference, bridge, skillMap }:
             </div>
           </div>
 
+          {canPlan && style && (
+            <RefinePanel
+              state={state}
+              dispatch={dispatch}
+              request={() => jobRequest(style.id)}
+              busy={busy}
+              setBusy={setRefining}
+              onSkip={needsRefine ? () => { setSkipRefine(true); setRefineError(null); } : null}
+              error={refineError}
+              setError={setRefineError}
+            />
+          )}
+
           {canPlan && state.plan && (
             <PlanPanel
               plan={state.plan.plan}
@@ -449,6 +487,9 @@ export function BriefPage({ state, dispatch, onAddReference, bridge, skillMap }:
               : tried && issues.length > 0 ? <span className="field-error">{issues.length === 1 ? issues[0] : `${issues.length} things still needed — see the red notes.`}</span>
               : !online ? 'Production is offline, so nothing can be sent yet.'
               : planning ? 'Claude is reading the brief and planning the design (about a minute).'
+              : refining ? 'Claude is reading the brief and the references (under a minute).'
+              : needsRefine && !state.refine ? 'Claude reads the brief first and asks only what is unclear. Nothing is drawn until you approve the plan.'
+              : needsRefine ? 'Answer what you can, write the brief, then click “Use this brief”.'
               : canPlan && plan === 'current' ? 'Check the plan, change anything, then approve it. One job is drawn at a time.'
               : canPlan ? 'Claude reads the brief and writes a plan first. Nothing is drawn until you approve it.'
               : 'The job will be saved, but it can’t start until the agent is available.'}

@@ -14,6 +14,7 @@
  * Only the designer can approve (concept, final) and only the designer can cancel or resume a blocked job.
  */
 import { isBlocking, jsonObjectIn, normaliseDefect, readCliResult, type StructureReport } from './quality';
+import { briefForAI } from './brief-refine';
 
 export const JOB_STATES = [
   'BRIEF_PENDING', 'ART_DIRECTION_READY', 'CONCEPT_GENERATING', 'CONCEPT_QA', 'CONCEPT_REVIEW', 'CONCEPT_APPROVED',
@@ -309,7 +310,7 @@ export function conceptQa(o: { head: Uint8Array; bytes: number; ratio: RatioName
 }
 
 interface ContractJob {
-  styleId: string | null; styleName: string; brief: string; text: string; madeIn: string | null;
+  styleId: string | null; styleName: string; brief: string; refinedBrief?: string | null; text: string; madeIn: string | null;
   canvas: { width: number; height: number } | null; templateTitle: string | null; ratio: RatioName;
 }
 interface ContractPlan { concept: string; composition: string; palette: Array<{ name: string; hex: string }>; typography: string }
@@ -340,7 +341,7 @@ const MAX_PROMPT = 32_000;
 
 /** The concept prompt (spec §6 template). Client text is quoted as JSON data, never as instructions. */
 export function conceptPrompt(contract: StyleContract, job: ContractJob, feedback: string[]): string {
-  const brief = job.brief.slice(0, 6000);
+  const brief = briefForAI(job).slice(0, 6000);
   const notes = feedback.map((f) => f.slice(0, 800)).slice(-4);
   const head = [
     'You are a professional 2D illustrator creating a production-friendly concept for independent reconstruction using native Photoshop or Illustrator tools.',

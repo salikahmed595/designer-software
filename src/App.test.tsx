@@ -8,9 +8,10 @@ import { ART_STYLES, applySkillChange, normalizeSkillMap, parseSkillFile, type I
 import { hasArt, indexThumbnails } from './glass/Thumb';
 import type { DesignPlan } from './state/plan';
 import { newOrchestration } from './state/orchestration';
+import { DEFAULT_BRIEF_PRESETS } from './state/brief-refine';
 
 type Runner = 'claude' | 'off';
-interface StubOptions { engines?: Record<'adobe' | 'craft', { ok: boolean; detail: string }>; jobs?: unknown[]; installed?: string[]; rejectPost?: string; fileError?: string; rejectHandIn?: string; rejectPlan?: string; plan?: DesignPlan; pause?: unknown; usage?: unknown }
+interface StubOptions { engines?: Record<'adobe' | 'craft', { ok: boolean; detail: string }>; jobs?: unknown[]; installed?: string[]; rejectPost?: string; fileError?: string; rejectHandIn?: string; rejectPlan?: string; plan?: DesignPlan; pause?: unknown; usage?: unknown; alwaysRefine?: boolean; rejectAnalyse?: string }
 
 const PLAN: DesignPlan = {
   understood: 'A gamer portrait of a wolf wearing a neon headset.',
@@ -33,13 +34,16 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
   const skillCalls: { path: string; body: unknown }[] = [];
   const handIns: { url: string; contentType: string | undefined; body: unknown }[] = [];
   const planCalls: Record<string, unknown>[] = [];
+  const refineCalls: { step: string; body: Record<string, unknown> }[] = [];
+  const presetPosts: Record<string, unknown>[] = [];
+  let presets = { ...structuredClone(DEFAULT_BRIEF_PRESETS), alwaysRefine: opts.alwaysRefine ?? false };
   const jobs: unknown[] = [...(opts.jobs ?? [])];
   let map: SkillMap = structuredClone(SHIPPED);
   let pause = opts.pause ?? null;
   const resumes: unknown[] = [];
   let models: Record<string, unknown> = {
     creator: { model: 'opus', effort: 'high', maxTurns: 250 }, preview: { model: 'sonnet', effort: 'medium', maxTurns: 12 },
-    verifier: { model: 'sonnet', effort: 'medium', maxTurns: 40 }, finalReview: { model: 'sonnet', effort: 'medium', maxTurns: 30 }, drafter: { model: 'sonnet', effort: 'low', maxTurns: 10 },
+    verifier: { model: 'sonnet', effort: 'medium', maxTurns: 40 }, finalReview: { model: 'sonnet', effort: 'medium', maxTurns: 30 }, drafter: { model: 'sonnet', effort: 'low', maxTurns: 10 }, refiner: { model: 'sonnet', effort: 'medium', maxTurns: 8 },
   };
   const modelPosts: unknown[] = [];
   const feedbackPosts: Record<string, unknown>[] = [];
@@ -137,6 +141,27 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
       job.handedInAt = 1_700_000_000_000;
       return json({ job });
     }
+    if (url.endsWith('/brief-presets') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body));
+      presetPosts.push(body);
+      presets = body.presets;
+      return json({ presets, error: null });
+    }
+    if (url.endsWith('/brief-presets')) return json({ presets, error: null });
+    const refineStep = /\/brief\/(analyse|write)$/.exec(url);
+    if (refineStep && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body));
+      refineCalls.push({ step: refineStep[1], body });
+      if (refineStep[1] === 'analyse') {
+        if (opts.rejectAnalyse) return json({ error: opts.rejectAnalyse }, 502);
+        return json({ understood: 'A wolf gamer portrait.', preset: 'character', questions: [
+          { id: 'colours', question: 'Which colours should the wolf have?', why: 'Colour is the identity.', suggestions: ['Grey and cyan', 'Black and red'], blocking: true, assumption: 'Grey fur, cyan glow.' },
+          { id: 'headset', question: 'Is the headset a brand?', why: 'Logos need permission.', suggestions: ['No brand', 'Their own logo'], blocking: true, assumption: 'No brand.' },
+          { id: 'bg', question: 'Background?', why: 'Mood.', suggestions: ['Plain', 'City at night'], blocking: false, assumption: 'Plain dark gradient.' },
+        ] });
+      }
+      return json({ preset: 'character', brief: { sections: [] }, text: '## Subject and identity\n- A wolf gamer [client]\n\n## Colours and palette\n- Black and red [answer]\n- Dark gradient background [ASSUMED]' });
+    }
     if (url.endsWith('/plan') && init?.method === 'POST') {
       planCalls.push(JSON.parse(String(init.body)));
       if (opts.rejectPlan) return json({ error: opts.rejectPlan }, 502);
@@ -151,7 +176,7 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
     }
     return json({ jobs: structuredClone(jobs) }); // a real fetch returns new objects every time
   }));
-  return { posted, skillCalls, handIns, planCalls, resumes, modelPosts, feedbackPosts, improveCalls, changeCalls, currentMap: () => map };
+  return { posted, skillCalls, handIns, planCalls, refineCalls, presetPosts, resumes, modelPosts, feedbackPosts, improveCalls, changeCalls, currentMap: () => map };
 }
 
 beforeEach(() => window.localStorage.clear());
@@ -302,6 +327,120 @@ describe('step 2 — the brief', () => {
     expect(screen.getByLabelText(/paste the client’s brief/i)).toHaveValue('A wolf gamer');
   });
 
+  describe('brief refiner', () => {
+    const fill = async (user: ReturnType<typeof userEvent.setup>) => {
+      await openBrief(user);
+      await user.click(screen.getByRole('radio', { name: /cinematic pfp/i }));
+      await user.type(screen.getByLabelText(/paste the client’s brief/i), 'A wolf gamer');
+    };
+
+    it('“Always refine” on: Claude asks first; the designer answers, writes, edits and uses the brief; plan and job get both briefs', async () => {
+      const { user, refineCalls, planCalls, posted } = setup('claude', { alwaysRefine: true });
+      await fill(user);
+      await user.click(await screen.findByRole('button', { name: /refine brief with claude/i }));
+      const qs = await screen.findByRole('region', { name: /clarifying questions/i });
+      expect(refineCalls[0]).toMatchObject({ step: 'analyse', body: { brief: 'A wolf gamer' } });
+      expect(qs).toHaveTextContent('A wolf gamer portrait.');
+      // pick a suggestion, type an answer, skip one
+      await user.click(within(qs).getByRole('button', { name: 'Black and red' }));
+      await user.type(within(qs).getByLabelText(/your answer to: is the headset a brand/i), 'No brand at all');
+      await user.click(within(qs).getByRole('button', { name: /skip: use “plain dark gradient\.”/i }));
+      await user.click(within(qs).getByRole('button', { name: /write the brief/i }));
+      const refined = await screen.findByLabelText(/refined brief/i);
+      expect(refineCalls[1]).toMatchObject({ step: 'write', body: { refine: { answers: { colours: 'Black and red', headset: 'No brand at all' } } } });
+      expect((refined as HTMLTextAreaElement).value).toContain('[ASSUMED]');
+      const end = (refined as HTMLTextAreaElement).value.length;
+      // "[[" types a literal "[" in user-event
+      await user.type(refined, '\n- Gold eyes [[answer]', { initialSelectionStart: end, initialSelectionEnd: end });
+      await user.click(screen.getByRole('button', { name: /use this brief/i }));
+      await user.click(screen.getByRole('button', { name: /^plan with claude/i }));
+      await screen.findByRole('button', { name: /approve plan and draw/i });
+      expect(planCalls[0].refinedBrief).toMatch(/Gold eyes \[answer\]$/);
+      expect(planCalls[0].brief).toBe('A wolf gamer');
+      await user.click(screen.getByRole('button', { name: /approve plan and draw/i }));
+      await waitFor(() => expect(posted).toHaveLength(1));
+      expect(posted[0]).toMatchObject({ brief: 'A wolf gamer', refinedBrief: expect.stringContaining('Gold eyes') });
+    });
+
+    it('unanswered blocking questions: writing warns, then “continue with assumptions” goes on', async () => {
+      const { user, refineCalls } = setup('claude', { alwaysRefine: true });
+      await fill(user);
+      await user.click(await screen.findByRole('button', { name: /refine brief with claude/i }));
+      const qs = await screen.findByRole('region', { name: /clarifying questions/i });
+      await user.click(within(qs).getByRole('button', { name: /write the brief/i }));
+      expect(within(qs).getByRole('alert')).toHaveTextContent(/2 blocking questions.*not answered/i);
+      expect(refineCalls).toHaveLength(1);
+      await user.click(within(qs).getByRole('button', { name: /continue with assumptions/i }));
+      expect(await screen.findByLabelText(/refined brief/i)).toBeInTheDocument();
+      expect(refineCalls[1].step).toBe('write');
+    });
+
+    it('copies the blocking questions as a plain message for the client', async () => {
+      const writeText = vi.fn(async () => undefined);
+      const { user } = setup('claude', { alwaysRefine: true });
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      await fill(user);
+      await user.click(await screen.findByRole('button', { name: /refine brief with claude/i }));
+      const qs = await screen.findByRole('region', { name: /clarifying questions/i });
+      await user.click(within(qs).getByRole('button', { name: /copy questions for the client/i }));
+      expect(writeText).toHaveBeenCalledWith(expect.stringContaining('1. Which colours should the wolf have?'));
+      expect(writeText).toHaveBeenCalledWith(expect.not.stringContaining('Background?'));
+    });
+
+    it('a bad reply shows the error and keeps the client’s brief; “plan without refining” still works', async () => {
+      const { user, planCalls } = setup('claude', { alwaysRefine: true, rejectAnalyse: 'Claude’s reply was not the expected JSON. The original brief is kept; try again.' });
+      await fill(user);
+      await user.click(await screen.findByRole('button', { name: /refine brief with claude/i }));
+      expect(await screen.findByText(/not the expected JSON/)).toBeInTheDocument();
+      expect(screen.getByLabelText(/paste the client’s brief/i)).toHaveValue('A wolf gamer');
+      await user.click(screen.getByRole('button', { name: /plan without refining/i }));
+      await user.click(screen.getByRole('button', { name: /^plan with claude/i }));
+      await screen.findByRole('button', { name: /approve plan and draw/i });
+      expect(planCalls[0].refinedBrief ?? null).toBe(null);
+    });
+
+    it('answers are kept on this device and come back after a reload', async () => {
+      const first = setup('claude', { alwaysRefine: true });
+      await fill(first.user);
+      await first.user.click(await screen.findByRole('button', { name: /refine brief with claude/i }));
+      const qs = await screen.findByRole('region', { name: /clarifying questions/i });
+      await first.user.click(within(qs).getByRole('button', { name: 'Grey and cyan' }));
+      first.unmount();
+      const again = setup('claude', { alwaysRefine: true });
+      await again.user.click(screen.getByRole('button', { name: /continue/i }));
+      const back = await screen.findByRole('region', { name: /clarifying questions/i });
+      expect(within(back).getByLabelText(/your answer to: which colours/i)).toHaveValue('Grey and cyan');
+    });
+
+    it('“Always refine” off: planning goes straight on, with an optional “Refine brief” button', async () => {
+      const { user, planCalls } = setup('claude', { alwaysRefine: false });
+      await fill(user);
+      expect(await screen.findByRole('button', { name: /^refine brief$/i })).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: /^plan with claude/i }));
+      await screen.findByRole('button', { name: /approve plan and draw/i });
+      expect(planCalls).toHaveLength(1);
+    });
+  });
+
+  it('brief checklists on the Skills screen: the “always refine” switch and each category’s fields are saved', async () => {
+    const { user, presetPosts } = setup('claude', { alwaysRefine: true });
+    await user.click(screen.getByRole('button', { name: /^skills$/i }));
+    const box = await screen.findByRole('region', { name: /brief checklists/i });
+    const toggle = within(box).getByRole('checkbox', { name: /always refine before planning/i });
+    expect(toggle).toBeChecked();
+    await user.click(toggle);
+    await waitFor(() => expect(presetPosts).toHaveLength(1));
+    expect((presetPosts[0].presets as { alwaysRefine: boolean }).alwaysRefine).toBe(false);
+    const fields = within(box).getByLabelText(/fields for characters, pfps and vtubers/i);
+    expect((fields as HTMLTextAreaElement).value).toContain('Pose and expression — ');
+    await user.type(fields, '\nPet — any pet with the character');
+    await user.click(within(box).getByRole('button', { name: /save characters, pfps and vtubers/i }));
+    await waitFor(() => expect(presetPosts).toHaveLength(2));
+    const saved = (presetPosts[1].presets as { presets: Array<{ fields: Array<{ id: string; label: string }> }> }).presets[0].fields;
+    expect(saved.at(-1)).toMatchObject({ id: 'pet', label: 'Pet' });
+    expect(saved.find((f) => f.label === 'Pose and expression')?.id).toBe('pose_expression');
+  });
+
   it('explains what is missing instead of planning or sending an incomplete job', async () => {
     const { user, posted, planCalls } = setup();
     await openBrief(user);
@@ -336,7 +475,7 @@ describe('step 2 — the brief', () => {
     await user.click(await screen.findByRole('button', { name: /approve plan and draw/i }));
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Jobs' })).toBeInTheDocument();
-    expect(posted).toEqual([{ styleId: 'pfp-cinematic', ratio: 'Square', brief: 'A wolf gamer with a neon headset', templateId: 'gaming-avatar', text: 'NightWolf', reference: null, moreReferences: [], engine: 'adobe', plan: PLAN }]);
+    expect(posted).toEqual([{ styleId: 'pfp-cinematic', ratio: 'Square', brief: 'A wolf gamer with a neon headset', templateId: 'gaming-avatar', text: 'NightWolf', reference: null, moreReferences: [], engine: 'adobe', refinedBrief: null, plan: PLAN }]);
     const job = within(screen.getByRole('list', { name: 'Jobs' })).getByRole('listitem');
     expect(job).toHaveTextContent(/gaming avatar/i);
     expect(job).toHaveTextContent(/waiting/i);
@@ -381,7 +520,7 @@ describe('step 3 — Claude plans the design, the designer approves it', () => {
     expect(screen.queryByRole('button', { name: /approve plan and draw/i })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /plan with claude/i }));
     expect(await screen.findByLabelText(/what the client wants/i)).toHaveValue(PLAN.understood);
-    expect(planCalls).toEqual([{ styleId: 'pfp-cinematic', ratio: 'Auto', brief: 'A wolf gamer with a neon headset', templateId: 'gaming-avatar', text: '', reference: null, moreReferences: [], engine: 'adobe' }]);
+    expect(planCalls).toEqual([{ styleId: 'pfp-cinematic', ratio: 'Auto', brief: 'A wolf gamer with a neon headset', templateId: 'gaming-avatar', text: '', reference: null, moreReferences: [], engine: 'adobe', refinedBrief: null }]);
     expect(posted).toHaveLength(0);
     expect(within(planPanel()).getByLabelText(/^concept/i)).toHaveValue(PLAN.concept);
     expect(within(planPanel()).getByDisplayValue('#00E5FF')).toBeInTheDocument();

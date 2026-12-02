@@ -27,6 +27,9 @@
  *   GET  /api/production/models | POST {models}         per-role --model / --effort / --max-turns (production/models.json)
  *   GET  /api/production/usage                         the usage ledger summary (production/usage.jsonl)
  *   POST /api/production/limits/resume                 {}             the usage-limit pause: go on now (health shows the pause)
+ *   GET  /api/production/brief-presets | POST {presets}  the brief checklists per artwork category (production/brief-presets.json)
+ *   POST /api/production/brief/analyse   {job request}             the brief refiner: Claude asks clarifying questions (read-only run)
+ *   POST /api/production/brief/write     {job request, refine}     the brief refiner: Claude writes the tagged brief from the answers
  * A brief that forbids AI (or aiPermission "forbidden") goes to the hand-made route: no concept, no agent.
  *
  * Runner (env LUMORA_RUNNER): "claude" starts a Claude Code agent that may use only the Photoshop and
@@ -58,6 +61,8 @@ import { createOrchestrator } from './orchestrator';
 import { createImprover } from './improver';
 import { FEEDBACK_STAGES, appendFeedback, cleanFeedback } from './feedback';
 import { illustratorCliFor, structureChecker } from './structure';
+import { createRefiner } from './refiner';
+import type { Role } from './models';
 import { readStudioRules } from './rules';
 import { forbidsAi } from '../src/state/orchestration';
 import { ensureDesignAssets } from './assets';
@@ -128,7 +133,7 @@ export function productionBridge(): Plugin {
   const modelsFile = path.resolve(process.env.LUMORA_MODELS_FILE ?? 'production/models.json');
   const usageFile = path.resolve(process.env.LUMORA_USAGE_FILE ?? 'production/usage.jsonl');
   const models = async () => (await readModels(modelsFile)).models;
-  const recordUsage = async (role: 'creator' | 'drafter', logFile: string, jobId: string | null) => {
+  const recordUsage = async (role: Role, logFile: string, jobId: string | null) => {
     const u = parseRunUsage(await fs.readFile(logFile, 'utf8').catch(() => ''));
     if (u) await appendUsage(usageFile, { at: Date.now(), role, jobId, run: null, ...u }).catch(() => undefined);
   };
@@ -147,6 +152,23 @@ export function productionBridge(): Plugin {
       const logFile = path.join(workDir, 'drafter.log');
       await runProcess(claudeBin, [...PLAN_ARGS, ...roleArgs((await models()).drafter)], workDir, prompt, PLAN_TIMEOUT_MS, logFile, runEnv(process.env));
       await recordUsage('drafter', logFile, null);
+      const output = await fs.readFile(logFile, 'utf8').catch(() => '');
+      const hit = detectLimit(output, Date.now());
+      if (hit) limits.pause(hit);
+      return output;
+    },
+  });
+  /** The brief refiner: read-only runs (Read only, no MCP, capped turns), logged in the usage ledger as "refiner". */
+  const refiner = createRefiner({
+    presetsFile: path.resolve(process.env.LUMORA_BRIEF_PRESETS_FILE ?? 'production/brief-presets.json'),
+    workRoot: path.join(jobsDir, '.refine'),
+    run: async (prompt, dir) => {
+      if (runner === 'mock') return mockRefineReply(prompt);
+      if (runner === 'off') return JSON.stringify({ type: 'result', is_error: true, result: detail });
+      if (limits.paused()) return JSON.stringify({ type: 'result', is_error: true, result: `Paused: ${limits.status()?.label ?? 'usage limit'}.` });
+      const logFile = path.join(dir, 'refiner.log');
+      await runProcess(claudeBin, [...PLAN_ARGS, ...roleArgs((await models()).refiner)], dir, prompt, PLAN_TIMEOUT_MS, logFile, runEnv(process.env));
+      await recordUsage('refiner', logFile, null);
       const output = await fs.readFile(logFile, 'utf8').catch(() => '');
       const hit = detectLimit(output, Date.now());
       if (hit) limits.pause(hit);
@@ -464,6 +486,9 @@ export function productionBridge(): Plugin {
     if (req.method === 'GET' && route === 'models') {
       return send(res, 200, await readModels(modelsFile));
     }
+    if (req.method === 'GET' && route === 'brief-presets') {
+      return send(res, 200, await refiner.presets());
+    }
     if (req.method === 'GET' && route === 'usage') {
       const all = await readUsage(usageFile);
       return send(res, 200, { summary: summarizeUsage(all), recent: all.slice(-30).reverse() });
@@ -483,7 +508,7 @@ export function productionBridge(): Plugin {
 
     const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|pass\/approve|pass\/reject|final\/approve|final\/reject|resume|cancel|change)$/.exec(route);
     const improve = /^(?:skills\/([a-z0-9][a-z0-9-]{0,63})\/(improve|rollback)|proposals\/([a-f0-9]{12})\/(approve|reject))$/.exec(route);
-    if (req.method !== 'POST' || (!action && !improve && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models', 'feedback'].includes(route))) return handleFiles(req, res, route);
+    if (req.method !== 'POST' || (!action && !improve && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models', 'feedback', 'brief-presets', 'brief/analyse', 'brief/write'].includes(route))) return handleFiles(req, res, route);
     // Every POST is JSON. Browsers can't send JSON to another site without asking first, which blocks other websites.
     if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: 'Send JSON.' });
     let body: unknown;
@@ -528,6 +553,25 @@ export function productionBridge(): Plugin {
       if (!checked.ok) return send(res, 400, { error: checked.error });
       await writeModels(modelsFile, checked.models);
       return send(res, 200, await readModels(modelsFile));
+    }
+
+    if (route === 'brief-presets') {
+      const r = await refiner.savePresets((body as { presets?: unknown } | null)?.presets);
+      return r.ok ? send(res, 200, { presets: r.presets, error: null }) : send(res, 400, { error: r.error });
+    }
+
+    if (route === 'brief/analyse' || route === 'brief/write') {
+      if (runner === 'off') return send(res, 503, { error: `Claude can’t read the brief right now. ${detail}` });
+      const asked = validatePlanRequest((await skillsState()).map, body);
+      if (!asked.ok) return send(res, 400, { error: asked.errors.join(' ') });
+      if (planning >= MAX_PLANS_AT_ONCE) return send(res, 429, { error: 'Claude is already busy with two briefs or plans. Try again in a minute.' });
+      planning += 1;
+      try {
+        const r = route === 'brief/analyse' ? await refiner.analyse(asked.job) : await refiner.write(asked.job, (body as { refine?: unknown }).refine);
+        return r.ok ? send(res, 200, r.value) : send(res, 502, { error: r.error });
+      } finally {
+        planning -= 1;
+      }
     }
 
     if (route === 'limits/resume') {
@@ -729,4 +773,16 @@ export function productionBridge(): Plugin {
       server.middlewares.use(middleware);
     },
   };
+}
+
+/** Mock runner: a fixed, valid refiner reply (tests and demos; no Claude run). */
+function mockRefineReply(prompt: string): string {
+  const result = prompt.includes('Step 1 of 2')
+    ? {
+        understood: 'Mock: the brief as read.',
+        questions: [{ id: 'mock_detail', question: 'Mock question: which detail matters most?', why: 'Mock.', suggestions: ['The face', 'The outfit'], blocking: true }],
+        assumptions: [{ questionId: 'mock_detail', assumption: 'The face.' }],
+      }
+    : { sections: [{ field: 'subject', items: [{ text: 'Mock subject from the brief', source: 'client' }, { text: 'Mock assumed detail', source: 'assumed' }] }] };
+  return JSON.stringify({ type: 'result', is_error: false, result: JSON.stringify(result) });
 }

@@ -122,6 +122,25 @@ describe('brief → concept → designer review', () => {
     expect(reviewRuns[0].rules).toBe(RULES);
   });
 
+  it('keeps the client’s brief and the refined brief side by side; the preview, the agent and the reviewers get the refined one', async () => {
+    const REFINED = '## Appearance\n- Orange fur, silver armour [answer]\n- Green eyes [ASSUMED]';
+    const s = setup();
+    const id = await toConceptReview(s, { ...JOB, refinedBrief: REFINED });
+    const root = path.join(tmp, 'jobs', id);
+    const stored = await readJson(path.join(root, 'brief', 'job.json'));
+    expect(stored.brief).toBe('A fox knight PFP');
+    expect(stored.refinedBrief).toBe(REFINED);
+    expect(s.conceptCalls[0].prompt).toContain('Orange fur, silver armour');
+    expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
+    await s.orch.idle();
+    await gates(s, id);
+    const agentJob = await readJson(path.join(root, 'production', 'job.json'));
+    expect(agentJob).toMatchObject({ clientBrief: 'A fox knight PFP', refinedBrief: REFINED });
+    expect(s.verifierRuns[0].brief).toContain('Green eyes [ASSUMED]');
+    expect(reviewRuns[0].brief).toContain('Green eyes [ASSUMED]');
+    expect(reviewRuns[0].brief).toContain('A fox knight PFP');
+  });
+
   it('keeps every extra reference with its role and hands them to the drawing agent', async () => {
     const png = Buffer.from('iVBORw0KGgo=', 'base64').toString('base64');
     const s = setup();

@@ -23,5 +23,10 @@
     "model": "sonnet",
     "effort": "low",
     "maxTurns": 10
+  },
+  "refiner": {
+    "model": "sonnet",
+    "effort": "medium",
+    "maxTurns": 8
   }
 }
