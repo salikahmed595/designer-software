@@ -226,6 +226,8 @@ export interface Orchestration {
   /** HUMAN_INTERVENTION_REQUIRED: why, and where resuming goes */
   blocker: string | null;
   resumeTo: 'CONCEPT_GENERATING' | 'STAGE_CORRECTING' | null;
+  /** HUMAN_INTERVENTION_REQUIRED only because the plan's usage limit was hit: the server resumes it when the pause lifts */
+  limitPaused?: boolean;
 }
 
 export function newOrchestration(at: number): Orchestration {
@@ -241,7 +243,9 @@ export type TransitionResult = { ok: true; orchestration: Orchestration } | { ok
 
 /** The only way a job changes state. Returns a new record; the old one is untouched. */
 export function transition(o: Orchestration, to: JobState, how: { actor: Actor; reason: string; at: number; evidence?: string[] }): TransitionResult {
-  if (!canTransition(o.state, to, how.actor)) {
+  // A job paused only by the usage limit may be resumed by the server (when the limit resets); any other blocker needs a person.
+  const limitResume = o.state === HUMAN && o.limitPaused === true && how.actor === S && (to === 'CONCEPT_GENERATING' || to === 'STAGE_CORRECTING');
+  if (!limitResume && !canTransition(o.state, to, how.actor)) {
     return { ok: false, error: `A ${how.actor} cannot move this job from ${o.state} to ${String(to)}.` };
   }
   return {

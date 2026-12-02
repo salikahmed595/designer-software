@@ -20,6 +20,9 @@ import { engineOf } from '../src/state/engines';
 import { runProcess } from './process';
 import { mergePreview, previewPrompt, readPreviewReply } from './preview';
 import { rasterizeSvgs } from './raster';
+import { detectLimit } from './limits';
+import { DEFAULT_MODELS, roleArgs, type Models, type Role } from './models';
+import { appendUsage, parseRunUsage } from './usage';
 import type { CreatorRun, FinalReviewRun, OrchestratorDeps, VerifierRun } from './orchestrator';
 
 type Env = Record<string, string | undefined>;
@@ -102,11 +105,45 @@ export function finalReviewPrompt(run: FinalReviewRun): string {
 }
 
 /** The drawing agent's command line: only the connectors of the apps this job is drawn in. */
-export const creatorArgs = (acct: AgentAccount, run: Pick<CreatorRun, 'files' | 'job'>): string[] =>
-  productionArgs(acct, run.files, engineOf(run.job.engine).id);
+export const creatorArgs = (acct: AgentAccount, run: Pick<CreatorRun, 'files' | 'job'>): string[] => [
+  ...productionArgs(acct, run.files, engineOf(run.job.engine).id),
+  // stream-json: the log carries the api_retry events (limit-aware pause) and the final usage (usage ledger).
+  '--output-format', 'stream-json', '--verbose',
+];
 
-export function realDeps(o: { env: Env; claudeBin: string; appDir: string; skillDirs: () => string[] }): Pick<OrchestratorDeps, 'generateConcept' | 'runCreator' | 'runVerifier' | 'reviewFinal'> {
+/** A failed read-only run: add the usage limit when that is what stopped it. */
+function withLimit<T extends { ok: boolean }>(reply: T, output: string, signal: AbortSignal): T {
+  if (reply.ok || signal.aborted) return reply;
+  const limit = detectLimit(output, Date.now());
+  return limit ? { ...reply, limit } : reply;
+}
+
+/**
+ * A run's environment: the server's minus every credential (agentEnv), plus CLAUDE_CODE_DISABLE_CLAUDE_MDS so the
+ * owner's large user-level ~/.claude/CLAUDE.md (and the repo's CLAUDE.md files) stay out of production runs.
+ * Measured on this PC (claude 2.1.331, 2026-12-02): with it the CLAUDE.md canary is gone, the skills are still
+ * listed, and the drawing agent's starting context fell from ~61.8k to ~58.1k tokens. `--setting-sources` did not
+ * remove CLAUDE.md and hid the skills, so it is not used for the drawing agent.
+ */
+export function runEnv(env: Env): Env {
+  return { ...agentEnv(env), CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' };
+}
+
+export function realDeps(o: {
+  env: Env; claudeBin: string; appDir: string; skillDirs: () => string[];
+  /** production/models.json (role → --model / --effort / --max-turns); defaults when absent */
+  models?: () => Promise<Models>;
+  /** production/usage.jsonl; no ledger when absent */
+  usageFile?: string;
+}): Pick<OrchestratorDeps, 'generateConcept' | 'runCreator' | 'runVerifier' | 'reviewFinal'> {
   const { env, claudeBin } = o;
+  const argsFor = async (role: Role): Promise<string[]> => roleArgs((o.models ? await o.models().catch(() => DEFAULT_MODELS) : DEFAULT_MODELS)[role]);
+  /** One line in the usage ledger for a finished run (nothing when the log has no result, e.g. it never started). */
+  const record = async (role: Role, logFile: string, jobId: string | null, run: number | null) => {
+    if (!o.usageFile) return;
+    const u = parseRunUsage(await fs.readFile(logFile, 'utf8').catch(() => ''));
+    if (u) await appendUsage(o.usageFile, { at: Date.now(), role, jobId, run, ...u }).catch(() => undefined);
+  };
   return {
     async generateConcept(req) {
       // The vector preview: a read-only Claude run (it can Read the client references, nothing else), JSON out.
@@ -117,13 +154,17 @@ export function realDeps(o: { env: Env; claudeBin: string; appDir: string; skill
       const prompt = previewPrompt({ direction: req.prompt, size: req.canvas, parts: req.parts, references: req.references });
       await fs.writeFile(path.join(req.workDir, 'prompt.txt'), prompt);
       const result = await runOnLogin(async () => {
-        await runProcess(claudeBin, VERIFIER_ARGS, req.workDir, prompt, PREVIEW_TIMEOUT_MS, logFile, agentEnv(env));
+        await runProcess(claudeBin, [...VERIFIER_ARGS, ...(await argsFor('preview'))], req.workDir, prompt, PREVIEW_TIMEOUT_MS, logFile, runEnv(env));
+        await record('preview', logFile, req.jobId, req.attempt);
         const output = await fs.readFile(logFile, 'utf8').catch(() => '');
         const reply = readPreviewReply(output, req.parts, req.canvas);
         return { problem: reply.ok ? null : accountProblem(output.slice(-4000)), value: reply };
       });
       const reply = result.value;
-      if (!reply.ok) return reply;
+      if (!reply.ok) {
+        const limit = detectLimit(await fs.readFile(logFile, 'utf8').catch(() => ''), Date.now());
+        return limit ? { ...reply, limit } : reply;
+      }
       const finalSvg = mergePreview(reply.assets, req.canvas);
       try {
         const [png, ...assetPngs] = await rasterizeSvgs([{ svg: finalSvg }, ...reply.assets.map((a) => ({ svg: a.svg, transparent: true }))], req.canvas);
@@ -138,13 +179,15 @@ export function realDeps(o: { env: Env; claudeBin: string; appDir: string; skill
 
     async runCreator(run) {
       const result = await runOnLogin(async (acct) => {
-        const code = await runProcess(claudeBin, creatorArgs(acct, run), run.paths.production, run.prompt, CREATOR_TIMEOUT_MS, run.logFile, agentEnv(env), run.signal);
+        const code = await runProcess(claudeBin, [...creatorArgs(acct, run), ...(await argsFor('creator'))], run.paths.production, run.prompt, CREATOR_TIMEOUT_MS, run.logFile, runEnv(env), run.signal);
+        await record('creator', run.logFile, run.jobId, run.run);
         if (run.signal.aborted) return { problem: null, value: code };
         const wrote = await fs.stat(path.join(run.paths.production, 'stages')).then(() => true, () => false);
         const log = wrote ? '' : await fs.readFile(run.logFile, 'utf8').catch(() => '');
         return { problem: wrote ? null : accountProblem(log.slice(-4000)), value: code };
       });
-      return { exitCode: result.value, account: result.account.label };
+      const limit = run.signal.aborted ? null : detectLimit(await fs.readFile(run.logFile, 'utf8').catch(() => ''), Date.now());
+      return { exitCode: result.value, account: result.account.label, limit };
     },
 
     async runVerifier(run) {
@@ -156,10 +199,11 @@ export function realDeps(o: { env: Env; claudeBin: string; appDir: string; skill
       const prompt = verifierPrompt(run);
       await fs.writeFile(path.join(dir, 'prompt.txt'), prompt);
       const result = await runOnLogin(async () => {
-        await runProcess(claudeBin, VERIFIER_ARGS, dir, prompt, VERIFIER_TIMEOUT_MS, logFile, agentEnv(env), run.signal);
+        await runProcess(claudeBin, [...VERIFIER_ARGS, ...(await argsFor('verifier'))], dir, prompt, VERIFIER_TIMEOUT_MS, logFile, runEnv(env), run.signal);
+        await record('verifier', logFile, run.jobId, run.run);
         const output = await fs.readFile(logFile, 'utf8').catch(() => '');
         const reply = readVerifierReply(output);
-        return { problem: reply.ok || run.signal.aborted ? null : accountProblem(output.slice(-4000)), value: reply };
+        return { problem: reply.ok || run.signal.aborted ? null : accountProblem(output.slice(-4000)), value: withLimit(reply, output, run.signal) };
       });
       return result.value;
     },
@@ -173,10 +217,11 @@ export function realDeps(o: { env: Env; claudeBin: string; appDir: string; skill
       const prompt = finalReviewPrompt(run);
       await fs.writeFile(path.join(dir, 'prompt.txt'), prompt);
       const result = await runOnLogin(async () => {
-        await runProcess(claudeBin, VERIFIER_ARGS, dir, prompt, VERIFIER_TIMEOUT_MS, logFile, agentEnv(env), run.signal);
+        await runProcess(claudeBin, [...VERIFIER_ARGS, ...(await argsFor('finalReview'))], dir, prompt, VERIFIER_TIMEOUT_MS, logFile, runEnv(env), run.signal);
+        await record('finalReview', logFile, run.jobId, run.run);
         const output = await fs.readFile(logFile, 'utf8').catch(() => '');
         const reply = readFinalReviewReply(output);
-        return { problem: reply.ok || run.signal.aborted ? null : accountProblem(output.slice(-4000)), value: reply };
+        return { problem: reply.ok || run.signal.aborted ? null : accountProblem(output.slice(-4000)), value: withLimit(reply, output, run.signal) };
       });
       return result.value;
     },

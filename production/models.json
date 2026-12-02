@@ -1,0 +1,27 @@
+{
+  "creator": {
+    "model": "opus",
+    "effort": "high",
+    "maxTurns": 250
+  },
+  "preview": {
+    "model": "sonnet",
+    "effort": "medium",
+    "maxTurns": 12
+  },
+  "verifier": {
+    "model": "sonnet",
+    "effort": "medium",
+    "maxTurns": 40
+  },
+  "finalReview": {
+    "model": "sonnet",
+    "effort": "medium",
+    "maxTurns": 30
+  },
+  "drafter": {
+    "model": "sonnet",
+    "effort": "low",
+    "maxTurns": 10
+  }
+}

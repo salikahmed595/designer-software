@@ -24,6 +24,9 @@
  *   POST /api/production/jobs/:id/pass/reject          {feedback}     Gates 1–3: redo this pass with the notes
  *   POST /api/production/jobs/:id/resume               {feedback?}    continue a job that needs a human
  *   POST /api/production/jobs/:id/cancel               {}             stop the job (and its agent)
+ *   GET  /api/production/models | POST {models}         per-role --model / --effort / --max-turns (production/models.json)
+ *   GET  /api/production/usage                         the usage ledger summary (production/usage.jsonl)
+ *   POST /api/production/limits/resume                 {}             the usage-limit pause: go on now (health shows the pause)
  * A brief that forbids AI (or aiPermission "forbidden") goes to the hand-made route: no concept, no agent.
  *
  * Runner (env LUMORA_RUNNER): "claude" starts a Claude Code agent that may use only the Photoshop and
@@ -45,7 +48,10 @@ import { checkLocalRequest } from './local-only';
 import { combineReadiness, engineRefusal, type EnginesReadiness } from './readiness';
 import { engineOf } from '../src/state/engines';
 import { runProcess } from './process';
-import { realDeps } from './agents';
+import { createPauseGate, detectLimit } from './limits';
+import { realDeps, runEnv } from './agents';
+import { readModels, roleArgs, validateModels, writeModels } from './models';
+import { appendUsage, parseRunUsage, readUsage, summarizeUsage } from './usage';
 import { mockConcept, mockCreate, mockReviewFinal, mockStructure, mockVerify } from './mock-runner';
 import { maxStageCorrections } from '../src/state/quality';
 import { createOrchestrator } from './orchestrator';
@@ -116,6 +122,14 @@ export function productionBridge(): Plugin {
   /** Which skill draws what — written by the Skills screen. */
   const skillsFile = path.resolve(process.env.LUMORA_SKILLS_FILE ?? 'production/skills.json');
   const claudeBin = process.env.LUMORA_CLAUDE_BIN?.trim() || 'claude';
+  /** per-role model, effort and turn cap (edited on the Jobs screen) and the usage ledger */
+  const modelsFile = path.resolve(process.env.LUMORA_MODELS_FILE ?? 'production/models.json');
+  const usageFile = path.resolve(process.env.LUMORA_USAGE_FILE ?? 'production/usage.jsonl');
+  const models = async () => (await readModels(modelsFile)).models;
+  const recordUsage = async (role: 'creator' | 'drafter', logFile: string, jobId: string | null) => {
+    const u = parseRunUsage(await fs.readFile(logFile, 'utf8').catch(() => ''));
+    if (u) await appendUsage(usageFile, { at: Date.now(), role, jobId, run: null, ...u }).catch(() => undefined);
+  };
   const jobs = new Map<string, StoredJob>();
   const queue: string[] = [];
   let busy = false;
@@ -125,6 +139,13 @@ export function productionBridge(): Plugin {
   /** each pair of drawing apps, checked on its own: a job drawn in a pair that is not ready is refused */
   let engines: EnginesReadiness = { adobe: { ok: false, detail: 'Not checked yet.' }, craft: { ok: false, detail: 'Not checked yet.' } };
   const mockRunner = process.env.LUMORA_RUNNER === 'mock';
+  /** Limit-aware pause: a run stopped by the plan's usage limit pauses the queue; no fallback of any kind. */
+  const limits = createPauseGate({
+    onResume: () => {
+      orch.resumeAfterLimit();
+      void pump();
+    },
+  });
 
   /** AI-assisted jobs: the master orchestration decides every step, from files and verdicts. */
   const orch = createOrchestrator({
@@ -133,6 +154,8 @@ export function productionBridge(): Plugin {
     studioRules: () => readStudioRules(path.resolve(process.env.LUMORA_RULES_FILE ?? 'production/rules.md')),
     maxStageCorrections: maxStageCorrections(process.env),
     canRun: () => runner !== 'off',
+    paused: () => limits.paused(),
+    onLimit: (hit) => limits.pause(hit),
     runnerKind: () => runner,
     claudeJson: () => fs.readFile(path.join(os.homedir(), '.claude.json'), 'utf8').catch(() => ''),
     nodeBin: process.execPath,
@@ -148,7 +171,7 @@ export function productionBridge(): Plugin {
         checkStructure: async (r) => mockStructure(orch.get(r.jobId)?.orchestration?.registry.map((a) => a.name) ?? []),
       }
       : {
-        ...realDeps({ env: process.env, claudeBin, appDir: process.cwd(), skillDirs }),
+        ...realDeps({ env: process.env, claudeBin, appDir: process.cwd(), skillDirs, models, usageFile }),
         // Flow diagram step 10: the real Illustrator opens artwork.ai and reports its structure.
         checkStructure: async (r) => {
           const cli = illustratorCliFor(process.env, await fs.readFile(path.join(os.homedir(), '.claude.json'), 'utf8').catch(() => ''));
@@ -214,6 +237,8 @@ export function productionBridge(): Plugin {
       detail = 'The drawing agent is not set up on this computer yet, so jobs are saved but cannot start. Ask your studio admin — the setup steps are in the README.';
     }
     await orch.ready;
+    // Jobs parked by a usage limit before a restart: try them again (they pause again if the limit still holds).
+    if (runner !== 'off') orch.resumeAfterLimit();
     orch.kick();
   })();
 
@@ -241,7 +266,7 @@ export function productionBridge(): Plugin {
     const out = path.join(job.dir, 'output');
     await fs.mkdir(out, { recursive: true });
     // The agent can draw in the job's apps and read/write files — no shell, no network tools.
-    const args = ['-p', '--allowedTools', productionAllowedTools(engineOf(job.engine).id)];
+    const args = ['-p', '--allowedTools', productionAllowedTools(engineOf(job.engine).id), '--output-format', 'stream-json', '--verbose', ...roleArgs((await models()).creator)];
     const logFile = path.join(job.dir, 'agent.log');
     let exitCode: number | null;
     let account: string | null = null;
@@ -251,13 +276,22 @@ export function productionBridge(): Plugin {
       const prompt = await fs.readFile(path.join(job.dir, 'prompt.txt'), 'utf8');
       const run = await runOnLogin(async (acct) => {
         await update(job.id, { account: acct.label });
-        const code = await runProcess(claudeBin, args, job.dir, prompt, AGENT_TIMEOUT_MS, logFile, agentEnv(process.env));
+        const code = await runProcess(claudeBin, args, job.dir, prompt, AGENT_TIMEOUT_MS, logFile, runEnv(process.env));
+        await recordUsage('creator', logFile, job.id);
         const drew = await exists(path.join(out, 'preview.png'));
         const log = drew ? '' : await fs.readFile(logFile, 'utf8').catch(() => '');
         return { problem: drew ? null : accountProblem(log.slice(-4000)), value: code };
       });
       exitCode = run.value;
       account = run.account.label;
+      // Stopped by the usage limit: back to the front of the queue, which pauses until the limit resets.
+      const hit = (await exists(path.join(out, 'preview.png'))) ? null : detectLimit(await fs.readFile(logFile, 'utf8').catch(() => ''), Date.now());
+      if (hit) {
+        limits.pause(hit);
+        queue.unshift(job.id);
+        await update(job.id, { status: 'queued', message: `Paused: ${limits.status()?.label ?? 'usage limit'}. It starts again when the limit resets.`, account });
+        return;
+      }
     }
 
     let notes: string | null = null;
@@ -299,7 +333,7 @@ export function productionBridge(): Plugin {
 
   /** One job at a time: Photoshop and Illustrator are single shared apps. */
   async function pump(): Promise<void> {
-    if (busy || runner === 'off') return;
+    if (busy || runner === 'off' || limits.paused()) return;
     const id = queue.shift();
     const job = id ? jobs.get(id) : undefined;
     if (!job) return;
@@ -334,10 +368,13 @@ export function productionBridge(): Plugin {
     const logFile = path.join(dir, 'planner.log');
     const prompt = buildPlanPrompt(job, dir);
     const run = await runOnLogin(async () => {
-      await runProcess(claudeBin, PLAN_ARGS, dir, prompt, PLAN_TIMEOUT_MS, logFile, agentEnv(process.env));
+      await runProcess(claudeBin, [...PLAN_ARGS, ...roleArgs((await models()).drafter)], dir, prompt, PLAN_TIMEOUT_MS, logFile, runEnv(process.env));
+      await recordUsage('drafter', logFile, null);
       const output = await fs.readFile(logFile, 'utf8').catch(() => '');
       const reply = readPlanReply(output);
-      return { problem: reply.ok ? null : accountProblem(output.slice(-4000)), value: reply };
+      const hit = reply.ok ? null : detectLimit(output, Date.now());
+      if (hit) limits.pause(hit);
+      return { problem: reply.ok ? null : accountProblem(output.slice(-4000)), value: hit ? { ok: false as const, error: `Paused: Claude’s ${limits.status()?.label ?? 'usage limit'} was reached, so it can’t plan right now. ${hit.message}` } : reply };
     });
     if (run.value.ok) await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
     return run.value;
@@ -392,8 +429,15 @@ export function productionBridge(): Plugin {
     const route = url.slice('/api/production/'.length);
 
     if (req.method === 'GET' && route === 'health') {
-      const health: BridgeHealth = { online: true, runner, detail, engines, subscriptionOnly: true };
+      const health: BridgeHealth = { online: true, runner, detail, engines, subscriptionOnly: true, pause: limits.status() };
       return send(res, 200, health);
+    }
+    if (req.method === 'GET' && route === 'models') {
+      return send(res, 200, await readModels(modelsFile));
+    }
+    if (req.method === 'GET' && route === 'usage') {
+      const all = await readUsage(usageFile);
+      return send(res, 200, { summary: summarizeUsage(all), recent: all.slice(-30).reverse() });
     }
     if (req.method === 'GET' && route === 'skills') {
       return send(res, 200, await skillsState());
@@ -404,7 +448,7 @@ export function productionBridge(): Plugin {
     }
 
     const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|pass\/approve|pass\/reject|final\/approve|final\/reject|resume|cancel)$/.exec(route);
-    if (req.method !== 'POST' || (!action && !['jobs', 'plan', 'skills/assign', 'skills/add'].includes(route))) return handleFiles(req, res, route);
+    if (req.method !== 'POST' || (!action && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models'].includes(route))) return handleFiles(req, res, route);
     // Every POST is JSON. Browsers can't send JSON to another site without asking first, which blocks other websites.
     if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: 'Send JSON.' });
     let body: unknown;
@@ -428,6 +472,22 @@ export function productionBridge(): Plugin {
         : what === 'resume' ? await orch.resume(id, b.feedback)
         : await orch.cancel(id);
       return r.ok ? send(res, 200, { job: r.job }) : send(res, r.status, { error: r.error });
+    }
+
+    if (route === 'models') {
+      const checked = validateModels((body as { models?: unknown } | null)?.models);
+      if (!checked.ok) return send(res, 400, { error: checked.error });
+      await writeModels(modelsFile, checked.models);
+      return send(res, 200, await readModels(modelsFile));
+    }
+
+    if (route === 'limits/resume') {
+      // The owner's Resume: lift the pause (or, after a restart, pick up parked jobs) and start the queue.
+      if (!limits.resume()) {
+        orch.resumeAfterLimit();
+        void pump();
+      }
+      return send(res, 200, { pause: limits.status() });
     }
 
     if (route === 'skills/assign') {

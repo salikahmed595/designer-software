@@ -414,3 +414,16 @@ textarea.field.skill-text { min-height: 150px; font-family: ui-monospace, SFMono
 /* Subscription-only badge in the header */
 .sub-pill { margin-right: auto; margin-left: 4px; color: var(--accent); border-color: rgba(156, 251, 89, 0.3); background: rgba(156, 251, 89, 0.08); cursor: help; }
 @media (max-width: 720px) { .sub-pill { display: none; } }
+.bridge-note.limit-note { flex-direction: column; align-items: flex-start; }
+.usage-panel { margin-top: 24px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
+.usage-line { font-size: 14px; color: var(--text-secondary); }
+.usage-table { width: 100%; font-size: 14px; border-collapse: collapse; }
+.usage-table th, .usage-table td { text-align: left; padding: 4px 8px 4px 0; }
+.usage-failed { color: #ffb4a8; }
+.usage-model-list { font-size: 14px; display: grid; gap: 2px; }
+.usage-models { display: flex; flex-direction: column; gap: 8px; }
+.usage-role { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
+.usage-role legend { font-weight: 700; margin-bottom: 4px; }
+.usage-role select, .usage-role input { background: rgba(255, 255, 255, 0.06); border: 1px solid var(--glass-border); border-radius: 8px; padding: 4px 8px; color: inherit; }
+.usage-role input { width: 90px; }
+.usage-models > .btn { align-self: flex-start; }

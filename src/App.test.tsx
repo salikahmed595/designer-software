@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from './App';
 import { CATEGORIES, HOME_POPULAR, TEMPLATES } from './state/catalog';
@@ -9,7 +9,7 @@ import { hasArt, indexThumbnails } from './glass/Thumb';
 import type { DesignPlan } from './state/plan';
 
 type Runner = 'claude' | 'off';
-interface StubOptions { engines?: Record<'adobe' | 'craft', { ok: boolean; detail: string }>; jobs?: unknown[]; installed?: string[]; rejectPost?: string; fileError?: string; rejectHandIn?: string; rejectPlan?: string; plan?: DesignPlan }
+interface StubOptions { engines?: Record<'adobe' | 'craft', { ok: boolean; detail: string }>; jobs?: unknown[]; installed?: string[]; rejectPost?: string; fileError?: string; rejectHandIn?: string; rejectPlan?: string; plan?: DesignPlan; pause?: unknown; usage?: unknown }
 
 const PLAN: DesignPlan = {
   understood: 'A gamer portrait of a wolf wearing a neon headset.',
@@ -34,12 +34,35 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
   const planCalls: Record<string, unknown>[] = [];
   const jobs: unknown[] = [...(opts.jobs ?? [])];
   let map: SkillMap = structuredClone(SHIPPED);
+  let pause = opts.pause ?? null;
+  const resumes: unknown[] = [];
+  let models: Record<string, unknown> = {
+    creator: { model: 'opus', effort: 'high', maxTurns: 250 }, preview: { model: 'sonnet', effort: 'medium', maxTurns: 12 },
+    verifier: { model: 'sonnet', effort: 'medium', maxTurns: 40 }, finalReview: { model: 'sonnet', effort: 'medium', maxTurns: 30 }, drafter: { model: 'sonnet', effort: 'low', maxTurns: 10 },
+  };
+  const modelPosts: unknown[] = [];
   const installed: InstalledSkill[] = (opts.installed ?? ALL_INSTALLED).map((name) => ({ name, description: `About ${name}` }));
   const state = () => ({ map, installed, fileError: opts.fileError ?? null });
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (runner === 'offline') throw new Error('offline');
     const json = (body: unknown, status = 200) => ({ ok: status < 400, status, json: async () => body }) as Response;
-    if (url.endsWith('/health')) return json({ online: true, subscriptionOnly: true, runner, detail: runner === 'claude' ? 'Connected: a Claude Code agent will draw.' : 'Claude Code was not found on this computer.', ...(opts.engines ? { engines: opts.engines } : {}) });
+    if (url.endsWith('/health')) return json({ online: true, subscriptionOnly: true, runner, detail: runner === 'claude' ? 'Connected: a Claude Code agent will draw.' : 'Claude Code was not found on this computer.', ...(opts.engines ? { engines: opts.engines } : {}), pause });
+    if (url.endsWith('/models') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body));
+      modelPosts.push(body);
+      if (body.models?.creator?.maxTurns === 0) return json({ error: 'Drawing agent: the turn cap must be a whole number from 1 to 1000.' }, 400);
+      models = body.models;
+      return json({ models, error: null });
+    }
+    if (url.endsWith('/models')) return json({ models, error: null });
+    if (url.endsWith('/usage')) {
+      return json(opts.usage ?? { summary: { runs: 0, total: { runs: 0, failed: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, turns: 0, durationMs: 0 }, cacheHitRate: null, byRole: {}, byJob: {} }, recent: [] });
+    }
+    if (url.endsWith('/limits/resume') && init?.method === 'POST') {
+      resumes.push(JSON.parse(String(init.body)));
+      pause = null;
+      return json({ pause: null, resumed: [] });
+    }
     if (url.endsWith('/skills')) return json(state());
     if (url.endsWith('/skills/assign') && init?.method === 'POST') {
       const body = JSON.parse(String(init.body));
@@ -87,7 +110,7 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
     }
     return json({ jobs: structuredClone(jobs) }); // a real fetch returns new objects every time
   }));
-  return { posted, skillCalls, handIns, planCalls, currentMap: () => map };
+  return { posted, skillCalls, handIns, planCalls, resumes, modelPosts, currentMap: () => map };
 }
 
 beforeEach(() => window.localStorage.clear());
@@ -768,5 +791,78 @@ describe("subscription only", () => {
     setup("offline");
     await screen.findByRole("heading", { level: 1 });
     expect(screen.queryByText("Subscription only")).not.toBeInTheDocument();
+  });
+});
+
+describe('limit-aware pause on the dashboard', () => {
+  it('shows "Paused: session limit" with the reset time; Resume asks the server to go on and the note goes away', async () => {
+    const at = new Date(2026, 11, 2, 15, 0).getTime();
+    const { user, resumes } = setup('claude', { pause: { kind: 'session', label: 'session limit', message: "You've hit your session limit · resets 3pm", since: at - 3600_000, retryAt: at } });
+    await openJobs(user);
+    const note = await screen.findByRole('status', { name: /usage limit/i });
+    expect(note).toHaveTextContent(/Paused: session limit/);
+    expect(note).toHaveTextContent(/resumes by itself at/i);
+    expect(note).toHaveTextContent(/no other account/i);
+    await user.click(within(note).getByRole('button', { name: 'Resume now' }));
+    expect(resumes).toHaveLength(1);
+    await waitFor(() => expect(screen.queryByRole('status', { name: /usage limit/i })).not.toBeInTheDocument());
+  });
+
+  it('a weekly limit with no reset time says the owner resumes it', async () => {
+    const { user } = setup('claude', { pause: { kind: 'weekly', label: 'weekly limit', message: "You've hit your weekly limit", since: 1, retryAt: null } });
+    await openJobs(user);
+    const note = await screen.findByRole('status', { name: /usage limit/i });
+    expect(note).toHaveTextContent(/Paused: weekly limit/);
+    expect(note).toHaveTextContent(/press Resume/i);
+  });
+});
+
+describe('usage panel and role models on the Jobs screen', () => {
+  const t = (o: Record<string, number>) => ({ runs: 0, failed: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, turns: 0, durationMs: 0, ...o });
+  const usage = {
+    summary: {
+      runs: 3, total: t({ runs: 3, input: 120, output: 1200, cacheRead: 9800, cacheWrite: 2080, turns: 12, durationMs: 62_000 }), cacheHitRate: 0.8167,
+      byRole: { creator: t({ runs: 1, output: 1000, cacheRead: 8000, durationMs: 60_000 }), verifier: t({ runs: 2, failed: 1, output: 200, cacheRead: 1800 }) }, byJob: {},
+    },
+    recent: [],
+  };
+
+  it('shows the runs per role, tokens and the cache hit rate', async () => {
+    const { user } = setup('claude', { usage });
+    await openJobs(user);
+    const panel = await screen.findByRole('region', { name: /usage and models/i });
+    expect(within(panel).getByText(/3 runs/)).toBeInTheDocument();
+    expect(within(panel).getByText(/82% from cache/)).toBeInTheDocument();
+    const rows = within(within(panel).getByRole('table', { name: /usage per role/i })).getAllByRole('row');
+    expect(rows.map((r) => r.textContent)).toEqual(expect.arrayContaining([expect.stringMatching(/Drawing agent.*1/), expect.stringMatching(/Stage verifier.*2.*1 failed/)]));
+  });
+
+  it('the owner changes a role’s model, effort and turn cap, and Save sends models.json', async () => {
+    const { user, modelPosts } = setup('claude', { usage });
+    await openJobs(user);
+    const panel = await screen.findByRole('region', { name: /usage and models/i });
+    await user.click(within(panel).getByRole('button', { name: /edit models/i }));
+    await user.selectOptions(within(panel).getByLabelText('Stage verifier model'), 'opus');
+    await user.selectOptions(within(panel).getByLabelText('Stage verifier effort'), 'high');
+    const turns = within(panel).getByLabelText('Stage verifier max turns');
+    await user.clear(turns);
+    await user.type(turns, '25');
+    await user.click(within(panel).getByRole('button', { name: 'Save models' }));
+    expect(modelPosts).toHaveLength(1);
+    expect((modelPosts[0] as { models: Record<string, unknown> }).models.verifier).toEqual({ model: 'opus', effort: 'high', maxTurns: 25 });
+    expect(await within(panel).findByText(/saved/i)).toBeInTheDocument();
+  });
+
+  it('a refused change shows the reason and keeps the form open', async () => {
+    const { user } = setup('claude', { usage });
+    await openJobs(user);
+    const panel = await screen.findByRole('region', { name: /usage and models/i });
+    await user.click(within(panel).getByRole('button', { name: /edit models/i }));
+    const turns = within(panel).getByLabelText('Drawing agent max turns');
+    await user.clear(turns);
+    await user.type(turns, '0');
+    await user.click(within(panel).getByRole('button', { name: 'Save models' }));
+    expect(await within(panel).findByRole('alert')).toHaveTextContent(/turn cap/);
+    expect(within(panel).getByRole('button', { name: 'Save models' })).toBeInTheDocument();
   });
 });

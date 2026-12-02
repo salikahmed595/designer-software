@@ -33,6 +33,7 @@ import { appFor, engineOf, type EngineId } from '../src/state/engines';
 import { psdLayerCountOfFile } from './files';
 import { findConceptCopies, guardConfig, jobPaths, productionMcpConfig, productionSettings, sha256File, type JobPaths } from './gate';
 import { rulesBlock } from './rules';
+import type { LimitHit } from './limits';
 /** A concept preview image, or why it could not be made. */
 type ConceptImage = { ok: true; png: Buffer; model: string } | { ok: false; error: string };
 import { judgeFinalReview, structureProblems, type FinalReviewReply, type StructureReport } from '../src/state/quality';
@@ -96,7 +97,7 @@ export type ConceptResult =
     description?: string | null;
     vector?: { finalSvg: string; assets: Array<{ id: string; name: string; svg: string; png: Buffer }> };
   })
-  | Extract<ConceptImage, { ok: false }>;
+  | (Extract<ConceptImage, { ok: false }> & { limit?: LimitHit | null });
 
 export interface OrchestratorDeps {
   jobsDir: string;
@@ -113,10 +114,14 @@ export interface OrchestratorDeps {
   thumbnails?: number;
   /** optional read-only visual critic of the concept (its own process; never production) */
   critiqueConcept?: (r: { file: string; contract: StyleContract | null; jobId: string }) => Promise<ConceptQa & { description?: string | null }>;
-  runCreator: (run: CreatorRun) => Promise<{ exitCode: number | null; account: string | null }>;
-  runVerifier: (run: VerifierRun) => Promise<{ ok: true; verdicts: Verdict[] } | { ok: false; error: string }>;
+  runCreator: (run: CreatorRun) => Promise<{ exitCode: number | null; account: string | null; limit?: LimitHit | null }>;
+  runVerifier: (run: VerifierRun) => Promise<{ ok: true; verdicts: Verdict[] } | { ok: false; error: string; limit?: LimitHit | null }>;
   /** the read-only final art reviewer; the server scores its reply. Required: nothing reaches final review unreviewed */
-  reviewFinal: (run: FinalReviewRun) => Promise<{ ok: true; review: FinalReviewReply } | { ok: false; error: string }>;
+  reviewFinal: (run: FinalReviewRun) => Promise<{ ok: true; review: FinalReviewReply } | { ok: false; error: string; limit?: LimitHit | null }>;
+  /** true while the queue is paused on the plan's usage limit: no new Claude run starts */
+  paused?: () => boolean;
+  /** a run stopped on the usage limit: pause the queue (./limits.ts). There is no fallback of any kind */
+  onLimit?: (hit: LimitHit) => void;
   /** folder of designer-approved professional references: <dir>/<style id>/ and <dir>/<artwork type id>/ (images) */
   referencesDir?: string;
   /** corrections per stage before a human is asked (default 6) */
@@ -209,6 +214,19 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     await save(rec);
   }
 
+  /**
+   * The plan's usage limit stopped a run: pause the queue and park the job. It is not failed: when the pause lifts
+   * (the reset time, or the owner's Resume) the server resumes it where it stopped. No other account, no paid path.
+   */
+  async function pauseForLimit(rec: Rec, hit: LimitHit | null, resumeTo: NonNullable<Orchestration['resumeTo']>): Promise<void> {
+    if (hit) deps.onLimit?.(hit);
+    const label = hit ? `${hit.kind === 'rate_limit' ? 'rate' : hit.kind} limit` : 'usage limit';
+    const when = hit?.retryAt ? ` It resumes by itself at ${new Date(hit.retryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}, or press Resume.` : ' Press Resume once the limit has reset.';
+    await escalate(rec, `Paused: ${label}. Claude’s usage limit on this PC’s login was reached, so the job waits.${when}`, resumeTo);
+    rec.o = { ...rec.o, limitPaused: true };
+    await save(rec);
+  }
+
   /** Background work: errors never vanish — the job asks a human with the reason. */
   function track(work: () => Promise<void>, rec?: Rec): void {
     const p = work().catch(async (e) => {
@@ -264,7 +282,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
 
   function view(rec: Rec): JobView {
     return {
-      id: rec.id, createdAt: rec.createdAt, engine: engineOf(rec.job.engine).id, status: viewStatus(rec.o.state), styleName: rec.job.styleName, skills: rec.job.skills, ratio: rec.job.ratio,
+      id: rec.id, createdAt: rec.createdAt, engine: engineOf(rec.job.engine).id, status: rec.o.limitPaused ? 'queued' : viewStatus(rec.o.state), styleName: rec.job.styleName, skills: rec.job.skills, ratio: rec.job.ratio,
       templateTitle: rec.job.templateTitle, briefExcerpt: rec.briefExcerpt, runner: rec.runner, message: message(rec), hasPreview: rec.hasPreview,
       files: rec.files, layers: rec.layers, account: rec.account, orchestration: rec.o,
     };
@@ -286,6 +304,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
       rec.o = { ...rec.o, concept: { ...rec.o.concept, attempts: 0, option } };
       for (;;) {
         if (cancelled(rec)) return;
+        if (deps.paused?.()) return pauseForLimit(rec, null, 'CONCEPT_GENERATING');
         if (rec.o.state !== 'CONCEPT_GENERATING') move(rec, 'CONCEPT_GENERATING', 'server', options.length > 1 ? `Thumbnail ${option}, attempt ${rec.o.concept.attempts + 1} of ${MAX_CONCEPT_ATTEMPTS}` : `Concept attempt ${rec.o.concept.attempts + 1} of ${MAX_CONCEPT_ATTEMPTS}`);
         const attempt = rec.o.concept.attempts + 1;
         rec.o = { ...rec.o, concept: { ...rec.o.concept, attempts: attempt } };
@@ -305,6 +324,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
             workDir: path.join(rec.paths.control, `concept-v${rec.o.concept.versions.length + 1}-attempt-${attempt}`),
           });
           if (cancelled(rec)) return;
+          if (!img.ok && img.limit) return pauseForLimit(rec, img.limit, 'CONCEPT_GENERATING');
           if (!img.ok) return escalate(rec, img.error, 'CONCEPT_GENERATING');
 
           const version = rec.o.concept.versions.length + 1;
@@ -372,7 +392,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
   }
 
   function pump(): void {
-    if (busy || !deps.canRun()) return;
+    if (busy || !deps.canRun() || deps.paused?.()) return;
     const id = queue.shift();
     const rec = id ? recs.get(id) : undefined;
     if (!rec) return;
@@ -507,6 +527,7 @@ ${rulesBlock(rec.job.studioRules)}`;
     rec.abort = null;
     if (cancelled(rec)) return;
     rec.account = result.account;
+    if (result.limit) return pauseForLimit(rec, result.limit, 'STAGE_CORRECTING');
 
     // Evidence in: the server checks the files, then the independent verifier judges.
     let registry = applyStageReports(rec.o.registry, await readReports(rec), active);
@@ -523,6 +544,7 @@ ${rulesBlock(rec.job.studioRules)}`;
       : { ok: true as const, verdicts: [] };
     rec.abort = null;
     if (cancelled(rec)) return;
+    if (!verdict.ok && verdict.limit) return pauseForLimit(rec, verdict.limit, 'STAGE_CORRECTING');
     registry = applyVerdicts(registry, verdict.ok ? verdict.verdicts : [], { maxCorrections: deps.maxStageCorrections });
     rec.o = { ...rec.o, registry };
     await fs.appendFile(path.join(p.logs, 'verification.jsonl'), `${JSON.stringify({ run, at: now(), items: items.length, ok: verdict.ok, error: verdict.ok ? null : verdict.error, verdicts: verdict.ok ? verdict.verdicts : [] })}\n`);
@@ -605,6 +627,7 @@ ${rulesBlock(rec.job.studioRules)}`;
     // A file that exists or rendered is never enough to reach the designer.
     const review = await reviewFinalArt(rec, run, conceptFile);
     if (cancelled(rec)) return;
+    if (!review.ok && review.limit) return pauseForLimit(rec, review.limit, 'STAGE_CORRECTING');
     if (!review.ok) return escalate(rec, `The final art review could not run, so the artwork was not passed: ${review.error}`, 'STAGE_CORRECTING');
     const verdictFinal = judgeFinalReview(review.review);
     await fs.appendFile(path.join(p.logs, 'final_review.jsonl'), `${JSON.stringify({ run, at: now(), version, pass: verdictFinal.pass, score: verdictFinal.score, reasons: verdictFinal.reasons, ...review.review })}\n`);
@@ -866,9 +889,15 @@ ${rulesBlock(rec.job.studioRules)}`;
     const rec = find(id);
     if (!rec) return fail(404, 'That job is not there.');
     if (rec.o.state !== 'HUMAN_INTERVENTION_REQUIRED') return fail(409, 'This job is not waiting for you.');
-    const note = cleanNote(feedback);
+    await continueJob(rec, cleanNote(feedback), 'designer');
+    return okView(rec);
+  }
+
+  /** Leaves HUMAN_INTERVENTION_REQUIRED for where the job stopped. The server does this only for a limit pause. */
+  async function continueJob(rec: Rec, note: string, actor: 'designer' | 'server'): Promise<void> {
     const to = rec.o.resumeTo ?? 'STAGE_CORRECTING';
-    move(rec, to, 'designer', note ? `Resumed: ${note}` : 'Resumed');
+    move(rec, to, actor, actor === 'server' ? 'Resumed after the usage limit reset' : note ? `Resumed: ${note}` : 'Resumed');
+    rec.o = { ...rec.o, limitPaused: false };
     if (to === 'CONCEPT_GENERATING') {
       // A new concept invalidates everything that depended on the old one.
       rec.o = { ...rec.o, blocker: null, resumeTo: null, concept: { ...rec.o.concept, attempts: 0, locked: null }, registry: [], finalCandidate: null, finalApproval: null, corrections: [], pass: 'comp', passCandidate: null, passApprovals: [] };
@@ -881,7 +910,18 @@ ${rulesBlock(rec.job.studioRules)}`;
       await save(rec);
       enqueue(rec);
     }
-    return okView(rec);
+  }
+
+  /** The limit pause lifted (reset time or the owner's Resume): every job parked by it goes on. Returns their ids. */
+  function resumeAfterLimit(): string[] {
+    const ids: string[] = [];
+    for (const rec of recs.values()) {
+      if (rec.o.state !== 'HUMAN_INTERVENTION_REQUIRED' || !rec.o.limitPaused) continue;
+      ids.push(rec.id);
+      track(() => continueJob(rec, '', 'server'), rec);
+    }
+    pump();
+    return ids;
   }
 
   async function cancel(id: string): Promise<ActionResult> {
@@ -899,7 +939,7 @@ ${rulesBlock(rec.job.studioRules)}`;
   return {
     ready,
     create,
-    approveConcept, rejectConcept, approvePass, rejectPass, approveFinal, rejectFinal, resume, cancel,
+    approveConcept, rejectConcept, approvePass, rejectPass, approveFinal, rejectFinal, resume, cancel, resumeAfterLimit,
     get: (id: string): JobView | undefined => {
       const rec = find(id);
       return rec ? view(rec) : undefined;

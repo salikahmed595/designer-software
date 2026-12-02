@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { creatorArgs, finalReviewPrompt, realDeps, verifierPrompt } from './agents';
+import { DEFAULT_MODELS } from './models';
 import { jobPaths } from './gate';
 import type { ConceptRequest, FinalReviewRun, VerifierRun } from './orchestrator';
 import { ALWAYS_REJECT, HARD_GATES, RUBRIC, STAGE_CHECK } from '../src/state/quality';
@@ -100,14 +101,14 @@ const REQ = (over: Partial<ConceptRequest> = {}): ConceptRequest => ({
 });
 
 /** A stand-in for the claude command: records its arguments and prompt, then replies like `claude -p --output-format json`. */
-async function fakeClaude(reply: unknown): Promise<{ bin: string; seen: () => Promise<{ args: string[]; prompt: string }> }> {
+async function fakeClaude(reply: unknown, raw?: string): Promise<{ bin: string; seen: () => Promise<{ args: string[]; prompt: string; noClaudeMd: string | null }> }> {
   const dir = await fs.mkdtemp(path.join(tmp, 'fake-claude-'));
   const script = path.join(dir, 'fake.mjs');
   const seenFile = path.join(dir, 'seen.json');
   await fs.writeFile(script, `import { readFileSync, writeFileSync } from 'node:fs';
 const prompt = readFileSync(0, 'utf8');
-writeFileSync(${JSON.stringify(seenFile)}, JSON.stringify({ args: process.argv.slice(2), prompt }));
-process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: ${JSON.stringify(JSON.stringify(reply))} }) + String.fromCharCode(10));
+writeFileSync(${JSON.stringify(seenFile)}, JSON.stringify({ args: process.argv.slice(2), prompt, noClaudeMd: process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS ?? null }));
+process.stdout.write(${raw === undefined ? `JSON.stringify({ type: 'result', is_error: false, result: ${JSON.stringify(JSON.stringify(reply))} }) + String.fromCharCode(10)` : JSON.stringify(raw)});
 `);
   const bin = process.platform === 'win32' ? path.join(dir, 'claude.cmd') : path.join(dir, 'claude');
   await fs.writeFile(bin, process.platform === 'win32' ? `@"${process.execPath}" "${script}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
@@ -169,4 +170,82 @@ describe('the drawing agent’s command line follows the job’s apps', () => {
     expect(denied(a)).toMatch(/mcp__vectorcraft__screenshot/);
     expect(a).toContain('--strict-mcp-config');
   });
+});
+
+describe('usage limit on a real run: reported to the orchestrator, never retried elsewhere', () => {
+  const LIMIT_JSON = JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: "You've hit your session limit · resets 3pm" }) + '\n';
+
+  it('the verifier and the final reviewer return the limit with the error', async () => {
+    const fake = await fakeClaude(null, LIMIT_JSON);
+    const deps = realDeps({ env: {}, claudeBin: fake.bin, appDir: path.join(tmp, 'app'), skillDirs: () => [] });
+    const v = await deps.runVerifier(run({ paths: jobPaths(path.join(tmp, 'limit-job')) }));
+    expect(v).toMatchObject({ ok: false, limit: { kind: 'session' } });
+  }, 60_000);
+
+  it('the preview run returns the limit', async () => {
+    const fake = await fakeClaude(null, LIMIT_JSON);
+    const deps = realDeps({ env: {}, claudeBin: fake.bin, appDir: path.join(tmp, 'app'), skillDirs: () => [] });
+    const r = await deps.generateConcept(REQ({ workDir: path.join(tmp, 'preview-limit') }));
+    expect(r).toMatchObject({ ok: false, limit: { kind: 'session' } });
+  }, 60_000);
+
+  it('the drawing agent streams JSON events, so a rate_limit retry that ends the run is seen', async () => {
+    const events = [
+      { type: 'system', subtype: 'api_retry', error: 'rate_limit', retry_delay_ms: 60_000 },
+      { type: 'result', subtype: 'error_during_execution', is_error: true, result: 'API Error: 429' },
+    ].map((e) => JSON.stringify(e)).join('\n') + '\n';
+    const fake = await fakeClaude(null, events);
+    const deps = realDeps({ env: {}, claudeBin: fake.bin, appDir: path.join(tmp, 'app'), skillDirs: () => [] });
+    const paths = jobPaths(path.join(tmp, 'creator-limit'));
+    await fs.mkdir(paths.production, { recursive: true });
+    await fs.mkdir(paths.control, { recursive: true });
+    const files = { mcp: path.join(paths.control, 'm.json'), settings: path.join(paths.control, 's.json') };
+    const r = await deps.runCreator({ jobId: 'abcdefabcdef', job: { engine: 'adobe' } as never, paths, prompt: 'draw', files, run: 1, logFile: path.join(paths.control, 'agent-run-1.log'), signal: new AbortController().signal });
+    expect(r.limit).toMatchObject({ kind: 'rate_limit' });
+    const seen = await fake.seen();
+    expect(seen.args.join(' ')).toMatch(/--output-format stream-json --verbose/);
+  }, 60_000);
+});
+
+describe('role models and the usage ledger on real runs', () => {
+  const RESULT = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 2, duration_ms: 900, result: JSON.stringify({ verdicts: [] }),
+    usage: { input_tokens: 5, output_tokens: 50, cache_read_input_tokens: 4000, cache_creation_input_tokens: 600 }, modelUsage: { 'claude-sonnet-5-5': {} } }) + '\n';
+
+  it('the verifier runs with its role’s --model/--effort/--max-turns, without the user CLAUDE.md, and its usage is written to the ledger', async () => {
+    const fake = await fakeClaude(null, RESULT);
+    const usageFile = path.join(tmp, 'ledger-1', 'usage.jsonl');
+    const deps = realDeps({ env: {}, claudeBin: fake.bin, appDir: path.join(tmp, 'app'), skillDirs: () => [], usageFile });
+    const v = await deps.runVerifier(run({ paths: jobPaths(path.join(tmp, 'ledger-job')), run: 3 }));
+    expect(v.ok).toBe(true);
+    const seen = await fake.seen();
+    expect(seen.args.join(' ')).toContain('--model sonnet --effort medium --max-turns 40');
+    expect(seen.noClaudeMd).toBe('1');
+    const lines = (await fs.readFile(usageFile, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+    expect(lines).toEqual([expect.objectContaining({ role: 'verifier', jobId: 'abcdefabcdef', run: 3, model: 'claude-sonnet-5-5', input: 5, output: 50, cacheRead: 4000, cacheWrite: 600, turns: 2, ok: true })]);
+  }, 60_000);
+
+  it('uses the owner’s models.json choice for the role', async () => {
+    const fake = await fakeClaude(null, RESULT);
+    const deps = realDeps({
+      env: {}, claudeBin: fake.bin, appDir: path.join(tmp, 'app'), skillDirs: () => [], usageFile: path.join(tmp, 'ledger-2', 'usage.jsonl'),
+      models: async () => ({ ...DEFAULT_MODELS, finalReview: { model: 'opus', effort: 'high', maxTurns: 7 } }),
+    });
+    await deps.reviewFinal({
+      jobId: 'abcdefabcdef', paths: jobPaths(path.join(tmp, 'ledger-job-2')), run: 1, signal: new AbortController().signal, preview: 'p.png', details: [], size: 's', text: '', brief: 'b', contract: null, assets: [], concept: null, references: [],
+    });
+    expect((await fake.seen()).args.join(' ')).toContain('--model opus --effort high --max-turns 7');
+  }, 60_000);
+
+  it('the drawing agent runs as the creator role (opus/high by default), also without the user CLAUDE.md', async () => {
+    const fake = await fakeClaude(null, RESULT);
+    const usageFile = path.join(tmp, 'ledger-3', 'usage.jsonl');
+    const deps = realDeps({ env: {}, claudeBin: fake.bin, appDir: path.join(tmp, 'app'), skillDirs: () => [], usageFile });
+    const paths = jobPaths(path.join(tmp, 'creator-ledger')); await fs.mkdir(paths.production, { recursive: true });
+    await fs.mkdir(paths.control, { recursive: true });
+    await deps.runCreator({ jobId: 'abcdefabcdef', job: { engine: 'adobe' } as never, paths, prompt: 'draw', files: { mcp: 'm.json', settings: 's.json' }, run: 2, logFile: path.join(paths.control, 'agent-run-2.log'), signal: new AbortController().signal });
+    const seen = await fake.seen();
+    expect(seen.args.join(' ')).toContain('--model opus --effort high --max-turns 250');
+    expect(seen.noClaudeMd).toBe('1');
+    expect(JSON.parse((await fs.readFile(usageFile, 'utf8')).trim())).toMatchObject({ role: 'creator', run: 2 });
+  }, 60_000);
 });

@@ -6,9 +6,10 @@ import { parsePlan, type DesignPlan } from '../state/plan';
 import { briefIssues } from '../state/quality';
 import { PlanPanel } from './PlanPanel';
 import { OrchestratedJob, type Act } from './Orchestration';
+import { UsagePanel } from './Usage';
 import {
   ART_STYLES, HAND_IN, JOB_SHEET, MAX_MORE_REF_BYTES, getArtStyle, handInFileIssue, productionIssues, ratioLabel, skillsFor,
-  type BridgeHealth, type HandInKind, type HandmadeMode, type JobView, type SkillMap, type SkillRole, type SkillUse,
+  type BridgeHealth, type HandInKind, type HandmadeMode, type JobView, type LimitPause, type SkillMap, type SkillRole, type SkillUse,
 } from '../state/production';
 import { IconCheck, IconClose, IconPlus } from '../components/icons';
 import { ChoiceCheck, GuidedStepper, rise } from './ui';
@@ -66,6 +67,8 @@ export interface Bridge {
   handIn: (id: string, kind: HandInKind, file: File) => Promise<void>;
   /** orchestrated jobs: approve / reject the concept or the final version, resume, cancel */
   act: Act;
+  /** the usage-limit pause: go on now */
+  resumeLimit: () => Promise<void>;
 }
 
 /** Talks to the local production bridge: health once, jobs on a slow poll while any job is active. */
@@ -79,6 +82,8 @@ export function useProductionBridge(): Bridge {
     } catch {
       /* keep the last known list; health shows whether production is reachable */
     }
+    // the usage-limit pause can start or end at any time: keep it current with the jobs
+    api<BridgeHealth>('health').then(setHealth, () => undefined);
   }, []);
 
   useEffect(() => {
@@ -119,7 +124,12 @@ export function useProductionBridge(): Bridge {
     return parsed.plan;
   }, []);
 
-  return { health, jobs, activeJobs, refresh, send, plan, handIn, act };
+  const resumeLimit = useCallback(async () => {
+    await api('limits/resume', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+    await refresh();
+  }, [refresh]);
+
+  return { health, jobs, activeJobs, refresh, send, plan, handIn, act, resumeLimit };
 }
 
 /** Shown only when something needs attention; a healthy connection gets a quiet one-line confirmation. */
@@ -501,6 +511,28 @@ function HandIn({ job, onHandIn }: { job: JobView; onHandIn: Bridge['handIn'] })
 }
 
 /** Step 3 — what is being drawn, and the finished artwork. */
+/** The queue waits on the plan's usage limit. Subscription only: it never moves to another account or a paid path. */
+function LimitNote({ pause, onResume }: { pause: LimitPause; onResume: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const at = pause.retryAt ? new Date(pause.retryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null;
+  return (
+    <div role="status" aria-label="Usage limit" className="glass bridge-note limit-note">
+      <p className="font-bold">Paused: {pause.label}</p>
+      <p>
+        {pause.message}. Jobs wait here: no other account and no paid service is used.{' '}
+        {at ? `It resumes by itself at ${at}, or resume now.` : 'Press Resume once the limit has reset.'}
+      </p>
+      {error && <p className="job-message is-failed">{error}</p>}
+      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => {
+        setBusy(true);
+        setError(null);
+        onResume().catch((e: Error) => setError(e.message)).finally(() => setBusy(false));
+      }}>Resume now</button>
+    </div>
+  );
+}
+
 export function JobsPage({ dispatch, bridge }: PageProps & { bridge: Bridge }) {
   const { jobs, health, refresh } = bridge;
   return (
@@ -516,6 +548,7 @@ export function JobsPage({ dispatch, bridge }: PageProps & { bridge: Bridge }) {
         </div>
       </div>
       <BridgeNote health={health} />
+      {health?.pause && <LimitNote pause={health.pause} onResume={bridge.resumeLimit} />}
       {jobs.length === 0 ? (
         <div className="glass empty-box">
           <p className="text-[17px] font-bold">No jobs yet</p>
@@ -570,6 +603,7 @@ export function JobsPage({ dispatch, bridge }: PageProps & { bridge: Bridge }) {
           ))}
         </ul>
       )}
+      <UsagePanel />
     </section>
   );
 }

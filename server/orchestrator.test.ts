@@ -898,3 +898,114 @@ describe('cancel and restart', () => {
     expect(o.history.length).toBeGreaterThan(5);
   });
 });
+
+describe('limit-aware pause (subscription only: the job waits, it never switches account)', () => {
+  const HIT = { kind: 'session' as const, message: "You've hit your session limit · resets 3pm", retryAt: null };
+
+  function limited(over: Partial<OrchestratorDeps> = {}) {
+    let paused = false;
+    const hits: unknown[] = [];
+    const s = setup({ paused: () => paused, onLimit: (h) => { hits.push(h); paused = true; }, ...over });
+    return { s, hits, setPaused: (p: boolean) => { paused = p; } };
+  }
+
+  it('a drawing run that hits the limit pauses the job (not failed), reports the limit, and runs nothing else', async () => {
+    let first = true;
+    const { s, hits } = limited({
+      runCreator: async (run) => {
+        if (first) { first = false; return { exitCode: 1, account: 'login', limit: HIT }; }
+        return mockCreate(run);
+      },
+    });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    const v = s.orch.get(id)!;
+    expect(hits).toEqual([HIT]);
+    expect(v.orchestration!.state).toBe('HUMAN_INTERVENTION_REQUIRED');
+    expect(v.orchestration!.limitPaused).toBe(true);
+    expect(v.status).toBe('queued');
+    expect(v.message).toMatch(/^Paused: session limit/);
+    expect(s.verifierRuns).toHaveLength(0);
+  });
+
+  it('resumeAfterLimit picks the paused job up again and it reaches the gate; the move is logged as the server’s', async () => {
+    let first = true;
+    const { s, setPaused } = limited({
+      runCreator: async (run) => {
+        if (first) { first = false; return { exitCode: 1, account: 'login', limit: HIT }; }
+        return mockCreate(run);
+      },
+    });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    setPaused(false);
+    expect(s.orch.resumeAfterLimit()).toEqual([id]);
+    await s.orch.idle();
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.state).toBe('PASS_REVIEW');
+    expect(o.limitPaused).toBeFalsy();
+    expect(o.history.find((h) => h.from === 'HUMAN_INTERVENTION_REQUIRED')).toMatchObject({ actor: 'server', reason: expect.stringMatching(/limit/i) });
+  });
+
+  it('no drawing run starts while the queue is paused; kick() after the pause lifts starts it', async () => {
+    const { s, setPaused } = limited();
+    const id = await toConceptReview(s);
+    setPaused(true);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect(s.creatorRuns).toHaveLength(0);
+    expect(state(s.orch, id)).toBe('ASSET_PLANNING');
+    setPaused(false);
+    s.orch.kick();
+    await s.orch.idle();
+    expect(s.creatorRuns).toHaveLength(1);
+  });
+
+  it('a verifier run that hits the limit pauses too, and resuming checks the stages again', async () => {
+    let first = true;
+    const { s, setPaused, hits } = limited({
+      runVerifier: async (run) => {
+        if (first) { first = false; return { ok: false, error: 'limit', limit: HIT }; }
+        return mockVerify(run);
+      },
+    });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect(hits).toHaveLength(1);
+    expect(s.orch.get(id)!.orchestration!.limitPaused).toBe(true);
+    setPaused(false);
+    s.orch.resumeAfterLimit();
+    await s.orch.idle();
+    expect(state(s.orch, id)).toBe('PASS_REVIEW');
+  });
+
+  it('a concept run that hits the limit pauses; resuming makes the thumbnails', async () => {
+    let first = true;
+    const { s, setPaused } = limited({
+      generateConcept: async (r) => {
+        if (first) { first = false; return { ok: false, error: 'limit', limit: HIT }; }
+        return mockConcept(r);
+      },
+    });
+    await s.orch.ready;
+    const { id } = await s.orch.create(JOB);
+    await s.orch.idle();
+    expect(s.orch.get(id)!.orchestration!).toMatchObject({ state: 'HUMAN_INTERVENTION_REQUIRED', limitPaused: true, resumeTo: 'CONCEPT_GENERATING' });
+    setPaused(false);
+    s.orch.resumeAfterLimit();
+    await s.orch.idle();
+    expect(state(s.orch, id)).toBe('CONCEPT_REVIEW');
+  });
+
+  it('a job blocked for another reason is never resumed by the server', async () => {
+    const s = setup({ missingSkills: async (names) => names.filter((n) => n === '2d-pfp') });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect(s.orch.resumeAfterLimit()).toEqual([]);
+    expect(state(s.orch, id)).toBe('HUMAN_INTERVENTION_REQUIRED');
+  });
+});

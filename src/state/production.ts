@@ -354,7 +354,12 @@ export interface BridgeHealth {
   online: boolean; runner: RunnerKind; detail: string;
   /** each pair of drawing apps: connected or not, and why (older bridges send none) */
   engines?: Record<EngineId, { ok: boolean; detail: string }>;
+  /** the queue is paused on the plan's usage limit (server/limits.ts); null or absent = running */
+  pause?: LimitPause | null;
 }
+
+/** What the dashboard shows while the queue waits for the usage limit to reset. */
+export interface LimitPause { kind: 'session' | 'weekly' | 'model' | 'rate_limit'; label: string; message: string; since: number; retryAt: number | null }
 
 const IMAGE_DATA_URL = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/;
 const EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };

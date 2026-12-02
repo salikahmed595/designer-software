@@ -50,10 +50,15 @@ describe("no code path can pass a key or token to the agent", () => {
     const launches: string[] = [];
     for (const file of ["server/agents.ts", "server/plugin.ts"]) {
       const lines = (await fs.readFile(path.resolve(file), "utf8")).split("\n");
-      lines.forEach((line, n) => { if (line.includes("runProcess(claudeBin")) launches.push(`${file}:${n + 1} ${line.includes("agentEnv(") ? "ok" : "NO agentEnv"}`); });
+      lines.forEach((line, n) => { if (line.includes("runProcess(claudeBin")) launches.push(`${file}:${n + 1} ${/(agentEnv|runEnv)\(/.test(line) ? "ok" : "NO agentEnv"}`); });
     }
     expect(launches.length).toBeGreaterThanOrEqual(6);
     expect(launches.filter((l) => l.endsWith("NO agentEnv"))).toEqual([]);
+  });
+
+  it("runEnv (the run environment) is agentEnv plus only the switch that keeps CLAUDE.md out: no key or token survives", async () => {
+    const { runEnv } = await import("./agents");
+    expect(runEnv({ PATH: "p", ANTHROPIC_API_KEY: "k", ANTHROPIC_AUTH_TOKEN: "t", CLAUDE_CODE_OAUTH_TOKEN: "o", MY_SECRET: "s" })).toEqual({ PATH: "p", CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" });
   });
 
   it("agentEnv takes only the server environment: there is no parameter a secret could come in through", async () => {
