@@ -41,6 +41,7 @@ import { accountsSummary, agentAccounts, agentEnv, rejectedTokens, runWithFallba
 import { ensureAdobe, readRegisteredServers } from './adobe';
 import { ensureCraft, readCraftServers } from './craft';
 import { productionAllowedTools } from './gate';
+import { checkLocalRequest } from './local-only';
 import { combineReadiness, engineRefusal, type EnginesReadiness } from './readiness';
 import { engineOf } from '../src/state/engines';
 import { runProcess } from './process';
@@ -73,7 +74,6 @@ const MAX_PLANS_AT_ONCE = 2;
  * instead of several hundred thousand.
  */
 const PLAN_ARGS = ['-p', '--output-format', 'json', '--tools', 'Read', '--allowedTools', 'Read', '--strict-mcp-config', '--disable-slash-commands', '--setting-sources', 'project'];
-const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 const JOB_ID = /^[a-z0-9]{12}$/;
 const PLACEHOLDER_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
@@ -86,17 +86,6 @@ const send = (res: ServerResponse, status: number, body: unknown) => {
   res.end(JSON.stringify(body));
 };
 
-/** Only pages served from this computer may talk to the bridge (blocks other websites from starting jobs). */
-function isLocalRequest(req: IncomingMessage): boolean {
-  if (!LOCAL_HOST.test(req.headers.host ?? '')) return false;
-  const { origin } = req.headers;
-  if (!origin) return true;
-  try {
-    return LOCAL_HOST.test(new URL(origin).host);
-  } catch {
-    return false;
-  }
-}
 
 function readJson(req: IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
@@ -401,8 +390,12 @@ export function productionBridge(): Plugin {
 
   async function handle(req: IncomingMessage, res: ServerResponse, next: () => void): Promise<void> {
     const url = (req.url ?? '').split('?')[0];
+    // Local-only gate for everything under /api (see ./local-only.ts): loopback address, exact Host, own Origin.
+    if (url.startsWith('/api/')) {
+      const local = checkLocalRequest({ method: req.method, host: req.headers.host, origin: req.headers.origin, remoteAddress: req.socket.remoteAddress, port: req.socket.localPort });
+      if (!local.ok) return send(res, local.status, { error: local.error });
+    }
     if (!url.startsWith('/api/production/')) return next();
-    if (!isLocalRequest(req)) return send(res, 403, { error: 'The production bridge only accepts requests from this computer.' });
     await ready;
     const route = url.slice('/api/production/'.length);
 

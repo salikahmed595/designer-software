@@ -146,3 +146,26 @@ Dashboard ─▶ /api (Host + Origin checked) ─▶ job queue (one at a time) �
 - **Not listed: `--max-turns`, `--append-system-prompt-file`.** Test each with a real run before relying on it; if `--max-turns` is rejected, cap runs by time instead and say so.
 - The JSON result carries `usage` (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`), `num_turns`, `duration_ms` and `modelUsage` (keyed by model id, e.g. `claude-sonnet-5-5`): enough for the usage ledger.
 - Still to measure: whether the drawing agent's run (which does not pass `--setting-sources project`) loads the user-level `~/.claude/CLAUDE.md`.
+
+### Slice 2: localhost hardening — done 2026-12-02
+- The dev and preview servers listen on `127.0.0.1` only (`vite.config.ts`).
+- `server/local-only.ts` (`checkLocalRequest`) gates everything under `/api`, before any route: the request must come from a loopback address, its `Host` must be exactly `localhost:<port>` or `127.0.0.1:<port>` (the port the server is listening on), and its `Origin`, when present, must be the dashboard itself. Requests that change state (POST, PUT, PATCH, DELETE) must carry an `Origin`.
+- The browser tests now run on `http://127.0.0.1:<port>` and send the dashboard `Origin` on their own API calls.
+
+**VERIFIED** (2026-12-02, this PC):
+- `server/local-only.test.ts`: 7 tests (other hosts, DNS-rebinding hosts, non-loopback addresses, foreign and look-alike origins, missing Origin on writes, real-port matching).
+- `npx vitest run`: 440 passed, 1 skipped, 0 failed. `npx tsc -b` and `npx vite build` clean.
+- `npx playwright test`: 24 passed (3.0 min) against the real server bound to 127.0.0.1, including the existing checks that a foreign Origin gets 403 on reads and writes.
+
+**NOT VERIFIED:**
+- A request from a second device on the network (expected: connection refused, since nothing listens on the LAN address). Not tried.
+- A real request with a wrong `Host` header or a write with no `Origin` against the running server (covered by unit tests of the rule; the server calls that rule on every `/api` request).
+- Opening the dashboard at `http://localhost:5173` in a browser after the bind change. If `localhost` does not open, use `http://127.0.0.1:5173`.
+
+### Slices 3–7: NOT STARTED
+Order and scope are unchanged from "Build slices" above. Notes for whoever builds them:
+- Start from the "CLI facts for slice 3" above: `--max-turns` is not in `claude --help` on 2.1.331.
+- Every Claude run goes through `runProcess` (`server/process.ts`) with `agentEnv` (`server/accounts.ts`). Four call sites build the arguments: `PLAN_ARGS` in `server/plugin.ts`, `VERIFIER_ARGS` (preview, verifier, final review) and `creatorArgs` in `server/agents.ts`, and the hand-made `runJob` in `server/plugin.ts`. Role-based `--model` / `--effort` belong there.
+- The verifier-style runs already return JSON (`--output-format json`), so their `usage` can be read from the log file; the drawing agent's run prints text, so it needs `--output-format json` (or stream-json) before the ledger can see its usage.
+- `accountProblem` (`src/state/production.ts`) already recognises the limit messages; the limit-aware queue can build on it.
+- The gate-rejection notes go through `orch.rejectPass` / `rejectConcept` / `rejectFinal` in `server/orchestrator.ts`; that is where feedback capture hooks in.

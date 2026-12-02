@@ -28,7 +28,9 @@ export default defineConfig({
   // One at a time: the skill map is shared by every test, and some tests change it.
   workers: 1,
   use: {
-    baseURL: `http://localhost:${port}`,
+    baseURL: `http://127.0.0.1:${port}`,
+    // API calls made by the tests themselves (not by the page) need the dashboard Origin, like a browser sends.
+    extraHTTPHeaders: { Origin: `http://127.0.0.1:${port}` },
     trace: 'retain-on-failure',
   },
   projects: [
@@ -37,7 +39,7 @@ export default defineConfig({
   ],
   webServer: {
     command: `npx vite --port ${port} --strictPort`,
-    url: `http://localhost:${port}`,
+    url: `http://127.0.0.1:${port}`,
     reuseExistingServer: false,
     // Never start a real agent from tests: the demo runner writes a placeholder instead.
     env: {
