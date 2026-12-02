@@ -72,7 +72,7 @@ describe('agent arguments and settings', () => {
     expect(args.slice(args.indexOf('--settings'), args.indexOf('--settings') + 2)).toEqual(['--settings', files.settings]);
     expect(args[args.indexOf('--disallowedTools') + 1]).toBe(PRODUCTION_DENIED_TOOLS.join(','));
     expect(args).not.toContain('--bare');
-    expect(productionArgs({ label: 'backup', kind: 'token', secret: 'x' }, files)).not.toContain('--bare');
+    expect(args.some((a) => /key|token|secret/i.test(a))).toBe(false);
   });
 
   it('writes Claude Code permission paths in its //drive/ form', () => {

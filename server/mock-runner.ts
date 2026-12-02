@@ -1,7 +1,7 @@
 /**
  * The demo runner (LUMORA_RUNNER=mock) and test doubles for the orchestrated flow: a concept generator that makes a
  * plain generated PNG, a creator that behaves like a well-behaved production agent (stage reports, checkpoints,
- * captures, layered output) and a verifier that passes what it is shown. No Adobe app, Claude or OpenAI is used —
+ * captures, layered output) and a verifier that passes what it is shown. No Adobe app and no Claude run is used —
  * the files say "mock" and the Jobs screen says it is the demo runner.
  */
 import { BREAKDOWN_FILES } from '../src/state/production';

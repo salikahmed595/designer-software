@@ -60,7 +60,7 @@ The app enforces `skill/universal-artwork-production-agent/SKILL.md` for every j
 
 Restarts: a job that was running when the app stopped is marked "Interrupted" and waits for **Resume**. **Cancel** stops the agent.
 
-**Subscription only (owner decision, 2026-12-02).** Every Claude run is the unmodified `claude` CLI, signed in with this PC login (or a backup subscription token, see below). Lumora has no pay-per-use path: no Anthropic API key, no bare mode, no gateway, no OpenAI. Each run starts with `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, the Bedrock/Vertex switches and `OPENAI_API_KEY` removed from its environment (`server/accounts.ts`). At startup a preflight refuses to start any run while `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` is set, or while `~/.claude/settings.json` has an `apiKeyHelper`, and the Jobs screen says how to remove it. The header shows a **Subscription only** badge. One thing Lumora cannot check for you: on claude.ai, keep **usage credits OFF** (Settings → Usage), or going over your plan limit can draw paid credits.
+**Subscription login only: no fallback, zero API keys (owner decision, 2026-12-02).** Every Claude run is the unmodified `claude` CLI, signed in with this PC's own login. Lumora has no other account and no pay-per-use path: no backup tokens, no Anthropic API key, no bare mode, no gateway, no OpenAI. Each run's environment is the server's with every credential-style variable removed, by name and by pattern (`ANTHROPIC_*`, `OPENAI_*`, `AWS_*`, anything ending in `_KEY`, `TOKEN`, `SECRET`…), and nothing is ever added (`server/accounts.ts`). At startup a preflight refuses to start any run while `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN` is set, or while `~/.claude/settings.json` has an `apiKeyHelper`, and the Jobs screen says how to remove it. The header shows a **Subscription only** badge. One thing Lumora cannot check for you: on claude.ai, keep **usage credits OFF** (Settings → Usage), or going over your plan limit can draw paid credits.
 
 ### Hand-made (the client's own design, drawn by a person — never generated)
 
@@ -121,16 +121,9 @@ On the brief screen the designer picks **Draw with**: Photoshop + Illustrator (A
 
 PhotoCraft and VectorCraft must be registered with Claude Code as MCP servers named `photocraft` and `vectorcraft` (their installers do this). At startup the bridge runs each one's `--version`; the Jobs screen says which pair is connected and why one isn't. The agent runs when at least one pair is ready. A pair that isn't ready can't be picked, and a job sent for it is refused with the reason.
 
-#### Backup Claude accounts (when one runs out)
+#### One account: this PC's Claude login
 
-A job runs on this computer's Claude login first. If that account is out of usage (or can't sign in), the same job moves on to the next account. A drawing failure is never retried on another account. Set backups as **Windows user environment variables**, never in a file in this repo, then close the terminal and start the app from a new one:
-
-1. Another Claude subscription: in a terminal run `claude setup-token`, sign in with the **other** account in the browser, and copy the token it prints. Then save it as `LUMORA_CLAUDE_TOKEN_2`, with `_3`, `_4`… for more accounts:
-   ```powershell
-   [Environment]::SetEnvironmentVariable('LUMORA_CLAUDE_TOKEN_2', (Read-Host 'Paste the token'), 'User')
-   ```
-
-The Jobs screen then shows the order, e.g. "this computer's Claude login → backup Claude account 2", and each job card says which account it ran on. Each agent run gets only its own account's credential; the token never goes into job files, prompts or logs.
+Every run uses the `claude` login on this computer and nothing else. There are no backup accounts and no fallback (owner decision, 2026-12-02). If the plan's usage limit is hit, the job stops with that message and waits; start it again from the Jobs screen when the limit resets. The old `LUMORA_CLAUDE_TOKEN_n` and `LUMORA_ANTHROPIC_API_KEY` variables are ignored, never passed to a run, and named on the Jobs screen if they are still set.
 
 Other switches: `LUMORA_RUNNER=mock` (placeholder result — used by the tests), `LUMORA_RUNNER=off` (save jobs only), `LUMORA_JOBS_DIR` (where job folders go; it must be inside the Adobe tool servers' allowed folders).
 

@@ -11,6 +11,8 @@ It drives Photoshop and Illustrator to make each artwork with the skill assigned
 |---|---|
 | How feedback improves skills | Claude drafts a skill change; the owner approves a before/after diff; every change can be rolled back |
 | Paid paths (Anthropic API key fallback, OpenAI concept engine) | **Removed.** Lumora runs in subscription-only mode |
+| Account fallback (backup Claude accounts) | **Removed** (owner correction, 2026-12-02): only this PC's own Claude login, no fallback of any kind, zero API keys. When the limit is hit, the job pauses and waits |
+| How production-grade | Personal tool for this one PC: the simplest version of each slice; nothing a multi-user deployment would need |
 | Who opens the dashboard | Only the owner, on this PC (localhost) |
 | How Lumora starts | Desktop shortcut |
 
@@ -126,7 +128,7 @@ Dashboard ─▶ /api (Host + Origin checked) ─▶ job queue (one at a time) �
 
 ### Slice 1: subscription-only lock — done 2026-12-02
 - Removed: the `LUMORA_ANTHROPIC_API_KEY` account, bare mode, and the OpenAI concept engine (`server/openai.ts`, `LUMORA_CONCEPT_ENGINE`).
-- Backup accounts: `LUMORA_CLAUDE_TOKEN_n` is used only when it is a subscription token from `claude setup-token` (`sk-ant-oat…`); anything else is ignored and named on the Jobs screen.
+- ~~Backup accounts kept when they are subscription tokens~~ — superseded the same day by the correction below: there are no backup accounts.
 - Every run's environment has `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS`, the Bedrock / Vertex / Foundry switches and `OPENAI_API_KEY` removed (`agentEnv`).
 - Preflight (`subscriptionPreflight`): no real run starts while `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` is set, or `~/.claude/settings.json` has an `apiKeyHelper`. The demo runner is not affected.
 - "Subscription only" badge in the header; the AI-disclosure text no longer mentions OpenAI.
@@ -169,3 +171,26 @@ Order and scope are unchanged from "Build slices" above. Notes for whoever build
 - The verifier-style runs already return JSON (`--output-format json`), so their `usage` can be read from the log file; the drawing agent's run prints text, so it needs `--output-format json` (or stream-json) before the ledger can see its usage.
 - `accountProblem` (`src/state/production.ts`) already recognises the limit messages; the limit-aware queue can build on it.
 - The gate-rejection notes go through `orch.rejectPass` / `rejectConcept` / `rejectFinal` in `server/orchestrator.ts`; that is where feedback capture hooks in.
+
+### Correction: no fallback of any kind, zero API keys — done 2026-12-02
+Owner: "I don't want to have a fallback… only… the subscription only login scenario and make it totally local… no API key involved."
+
+Removed:
+- Code: the backup-account logic and the fallback runner in `server/accounts.ts` (`agentAccounts`, `runWithFallback`, `rejectedTokens`, `accountsSummary`), on top of what slice 1 removed (`agentArgs`, `mcpServersFor`, `bareSkillNote`, `bareSetup`, `skillFiles`, `openAiKeyStatus`, `NO_OPENAI_KEY`). The "next account" retry blocks in `server/plugin.ts` and `server/agents.ts` are gone.
+- Files (slice 1): `server/openai.ts`, `server/openai.test.ts`.
+- Environment variables no longer read: `LUMORA_CLAUDE_TOKEN_n`, `LUMORA_ANTHROPIC_API_KEY`, `LUMORA_CONCEPT_ENGINE`, `LUMORA_OPENAI_KEY_FILE`, `LUMORA_IMAGE_MODEL`, `LUMORA_IMAGE_QUALITY`, `OPENAI_API_KEY`. If one of the first two is still set, the Jobs screen names it as unused.
+
+Now:
+- `runOnLogin` runs each step once, on this PC's login. A usage-limit or sign-in problem is reported on the job; nothing is retried on another account.
+- `agentEnv(env)` takes only the server environment (no account, no secret) and removes credentials by name and by pattern; it never adds a variable. Every launch of the Claude CLI in `server/plugin.ts` and `server/agents.ts` uses it, including the `--version` check.
+- The preflight also blocks on `CLAUDE_CODE_OAUTH_TOKEN`.
+
+**VERIFIED** (2026-12-02, this PC):
+- `server/accounts.test.ts` (10 tests) and `server/subscription-only.test.ts` (5 tests): no fallback exports exist; one attempt only; no key, token or provider variable survives `agentEnv`, listed or not; every `runProcess(claudeBin …)` line passes `agentEnv`; the agent's command line carries no key or token; the source has no paid path, account fallback or key-file reader.
+- A real `claude -p --model sonnet` run through the real `agentEnv`: this shell had 102 variables, 2 were removed (`ANTHROPIC_BASE_URL`, `CLAUDE_CODE_MESSAGING_TOKEN`), and Claude answered on the subscription login (1 turn, exit 0).
+- Full suite, typecheck, build and browser tests: see the commit message of this change.
+
+**NOT DONE / NOT VERIFIED:**
+- "When the limit is hit, the job pauses and waits" is only half true today: the job **stops** with the limit message and the owner restarts it. The automatic pause-and-resume is slice 4, not built yet.
+- A real limit hit was not reproduced (the message detection is unit-tested with the documented texts).
+- The grep the owner asked for (`API_KEY`, `sk-`, `apikey`, `openai`, `token`) was run over `server/`, `src/` and `scripts/`; what remains is the strip list and tests in `server/accounts*.ts`, the guard test, and unrelated uses of the word "token": search-word tokens in `src/state/catalog.ts`, the sign-in error detector in `src/state/production.ts`, and one comment about context size in `server/plugin.ts`. `mcp/design-assets` uses no keys.

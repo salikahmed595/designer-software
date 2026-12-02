@@ -13,6 +13,9 @@ const FORBIDDEN: Array<[RegExp, string]> = [
   [/kind === ["'`]apikey["'`]/, "an API-key account"],
   [/env\.ANTHROPIC_API_KEY\s*=/, "setting an Anthropic API key for a run"],
   [/api\.anthropic\.com/, "a direct call to the Anthropic API"],
+  [/runWithFallback|agentAccounts|setup-token/, "an account fallback (backup accounts were removed)"],
+  [/CLAUDE_CODE_OAUTH_TOKEN\s*=[^=]/, "handing a run another account token"],
+  [/readOpenAiKey|keyFiles\(|OPENAI_KEY_FILE/, "reading an API key from a file"],
 ];
 
 async function sources(dir: string): Promise<string[]> {
@@ -39,5 +42,31 @@ describe("subscription only (no paid path in the source)", () => {
 
   it("the OpenAI engine file is gone", async () => {
     await expect(fs.stat(path.resolve("server/openai.ts"))).rejects.toThrow();
+  });
+});
+
+describe("no code path can pass a key or token to the agent", () => {
+  it("every launch of the Claude CLI uses the stripped environment (agentEnv)", async () => {
+    const launches: string[] = [];
+    for (const file of ["server/agents.ts", "server/plugin.ts"]) {
+      const lines = (await fs.readFile(path.resolve(file), "utf8")).split("\n");
+      lines.forEach((line, n) => { if (line.includes("runProcess(claudeBin")) launches.push(`${file}:${n + 1} ${line.includes("agentEnv(") ? "ok" : "NO agentEnv"}`); });
+    }
+    expect(launches.length).toBeGreaterThanOrEqual(6);
+    expect(launches.filter((l) => l.endsWith("NO agentEnv"))).toEqual([]);
+  });
+
+  it("agentEnv takes only the server environment: there is no parameter a secret could come in through", async () => {
+    const { agentEnv } = await import("./accounts");
+    expect(agentEnv.length).toBe(1);
+    const out = agentEnv({ PATH: "p", ANTHROPIC_API_KEY: "k", ANTHROPIC_AUTH_TOKEN: "t", CLAUDE_CODE_OAUTH_TOKEN: "o", OPENAI_API_KEY: "x" });
+    expect(out).toEqual({ PATH: "p" });
+  });
+
+  it("the agent command lines carry no key, token or secret", async () => {
+    const { productionArgs } = await import("./gate");
+    const { LOGIN } = await import("./accounts");
+    const args = productionArgs(LOGIN, { mcp: "m.json", settings: "s.json" });
+    expect(args.join(" ")).not.toMatch(/sk-|api[-_]?key|oauth|--bare/i);
   });
 });

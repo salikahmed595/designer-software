@@ -37,7 +37,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { Plugin } from 'vite';
-import { accountsSummary, agentAccounts, agentEnv, rejectedTokens, runWithFallback, subscriptionPreflight } from './accounts';
+import { agentEnv, runOnLogin, subscriptionPreflight, unusedAccountVars } from './accounts';
 import { ensureAdobe, readRegisteredServers } from './adobe';
 import { ensureCraft, readCraftServers } from './craft';
 import { productionAllowedTools } from './gate';
@@ -189,7 +189,7 @@ export function productionBridge(): Plugin {
       engines = { adobe: { ok: true, detail: 'Demo runner.' }, craft: { ok: true, detail: 'Demo runner.' } };
     } else if (wanted === 'off') {
       detail = 'The runner is switched off (LUMORA_RUNNER=off). Jobs are saved but not started.';
-    } else if ((await runProcess(claudeBin, ['--version'], jobsDir, null, 20_000, null)) === 0) {
+    } else if ((await runProcess(claudeBin, ['--version'], jobsDir, null, 20_000, null, agentEnv(process.env))) === 0) {
       // Claude Code is here: check both pairs of drawing apps — the Photoshop 2023 / Illustrator 2022 connectors
       // and PhotoCraft / VectorCraft. The agent runs when at least one pair is ready; the designer picks per job.
       const claudeJson = await fs.readFile(path.join(os.homedir(), '.claude.json'), 'utf8').catch(() => '');
@@ -205,10 +205,10 @@ export function productionBridge(): Plugin {
         claudeBin, claudeJson, nodeBin: process.execPath, serverFile: path.resolve('mcp/design-assets/server.mjs'), roots: [jobsDir, path.join(os.homedir(), 'Documents', 'Lumora-assets')],
       });
       const on = runner === 'claude';
-      const ignored = rejectedTokens(process.env);
+      const ignored = unusedAccountVars(process.env);
       detail = [
-        both.detail, on ? accountsSummary(agentAccounts(process.env)) : '', on && !assets.ok ? assets.message : '',
-        ignored.length ? `Ignored ${ignored.join(', ')}: not a subscription token from “claude setup-token” (API keys are never used).` : '',
+        both.detail, on && !assets.ok ? assets.message : '',
+        ignored.length ? `${ignored.join(", ")} ${ignored.length > 1 ? "are" : "is"} set but no longer used: Lumora runs on this computer’s Claude login only.` : "",
       ].filter(Boolean).join(' ');
     } else {
       detail = 'The drawing agent is not set up on this computer yet, so jobs are saved but cannot start. Ask your studio admin — the setup steps are in the README.';
@@ -245,27 +245,19 @@ export function productionBridge(): Plugin {
     const logFile = path.join(job.dir, 'agent.log');
     let exitCode: number | null;
     let account: string | null = null;
-    let allOut: string[] | null = null;
     if (runner === 'mock') {
       exitCode = await runMock(out);
     } else {
       const prompt = await fs.readFile(path.join(job.dir, 'prompt.txt'), 'utf8');
-      const run = await runWithFallback(agentAccounts(process.env), async (acct, i) => {
-        if (i > 0) {
-          // The previous account ran out: start clean, keep its log for reference.
-          await fs.rename(logFile, path.join(job.dir, `agent-attempt-${i}.log`)).catch(() => undefined);
-          await fs.rm(out, { recursive: true, force: true });
-          await fs.mkdir(out, { recursive: true });
-        }
+      const run = await runOnLogin(async (acct) => {
         await update(job.id, { account: acct.label });
-        const code = await runProcess(claudeBin, args, job.dir, prompt, AGENT_TIMEOUT_MS, logFile, agentEnv(process.env, acct));
+        const code = await runProcess(claudeBin, args, job.dir, prompt, AGENT_TIMEOUT_MS, logFile, agentEnv(process.env));
         const drew = await exists(path.join(out, 'preview.png'));
         const log = drew ? '' : await fs.readFile(logFile, 'utf8').catch(() => '');
         return { problem: drew ? null : accountProblem(log.slice(-4000)), value: code };
       });
       exitCode = run.value;
       account = run.account.label;
-      if (run.exhausted && run.tried.length > 1) allOut = run.tried;
     }
 
     let notes: string | null = null;
@@ -286,7 +278,7 @@ export function productionBridge(): Plugin {
       reportedOk, notes, exitCode,
       agentLog: hasPreview ? null : (await fs.readFile(path.join(job.dir, 'agent.log'), 'utf8').catch(() => '')).slice(-4000),
     });
-    const message = allOut && verdict.status === 'failed' ? `Every account was tried (${allOut.join(' → ')}). ${verdict.message ?? ''}`.trim() : verdict.message;
+    const message = verdict.message;
     await update(job.id, { status: verdict.status, message, layers: verdict.layers, hasPreview, files, account });
   }
 
@@ -341,8 +333,8 @@ export function productionBridge(): Plugin {
     await fs.writeFile(mcpFile, JSON.stringify({ mcpServers: {} }));
     const logFile = path.join(dir, 'planner.log');
     const prompt = buildPlanPrompt(job, dir);
-    const run = await runWithFallback(agentAccounts(process.env), async (acct) => {
-      await runProcess(claudeBin, PLAN_ARGS, dir, prompt, PLAN_TIMEOUT_MS, logFile, agentEnv(process.env, acct));
+    const run = await runOnLogin(async () => {
+      await runProcess(claudeBin, PLAN_ARGS, dir, prompt, PLAN_TIMEOUT_MS, logFile, agentEnv(process.env));
       const output = await fs.readFile(logFile, 'utf8').catch(() => '');
       const reply = readPlanReply(output);
       return { problem: reply.ok ? null : accountProblem(output.slice(-4000)), value: reply };

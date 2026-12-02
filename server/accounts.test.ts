@@ -1,88 +1,77 @@
 import { describe, expect, it } from 'vitest';
-import { accountsSummary, agentAccounts, agentEnv, rejectedTokens, runWithFallback, subscriptionPreflight, type AgentAccount } from './accounts';
+import * as accounts from './accounts';
+import { LOGIN, agentEnv, runOnLogin, subscriptionPreflight, unusedAccountVars } from './accounts';
 import { accountProblem } from '../src/state/production';
 
-const LOGIN: AgentAccount = { label: 'This computer’s Claude login', kind: 'login', secret: null };
-const OAT_2 = 'sk-ant-oat01-twoTWOtwoTWOtwoTWOtwoTWO';
-const OAT_10 = 'sk-ant-oat01-tenTENtenTENtenTENtenTEN';
+/** Every credential-style variable a run could be handed, with values that look real. */
+const LOADED = {
+  PATH: 'C:\\bin', USERPROFILE: 'C:\\Users\\me',
+  ANTHROPIC_API_KEY: 'sk-ant-api03-paidPAIDpaidPAID', ANTHROPIC_AUTH_TOKEN: 'tok', CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-otherACCOUNT',
+  ANTHROPIC_BASE_URL: 'https://gateway.example', ANTHROPIC_CUSTOM_HEADERS: 'x: y', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_USE_VERTEX: '1', CLAUDE_CODE_USE_FOUNDRY: '1',
+  OPENAI_API_KEY: 'sk-openai', LUMORA_ANTHROPIC_API_KEY: 'sk-key', LUMORA_CLAUDE_TOKEN_2: 'sk-ant-oat01-backupBACKUP', LUMORA_CLAUDE_TOKEN_10: 'sk-ant-oat01-ten',
+  GEMINI_API_KEY: 'g', AWS_SECRET_ACCESS_KEY: 'a', AWS_BEARER_TOKEN_BEDROCK: 'b',
+};
 
-describe('agentAccounts (subscription only)', () => {
-  it('is just this computer’s login when nothing else is set up', () => {
-    expect(agentAccounts({})).toEqual([LOGIN]);
+describe('one account only: this computer’s Claude login', () => {
+  it('has no backup accounts and no fallback of any kind', () => {
+    expect(LOGIN).toEqual({ label: 'This computer’s Claude login', kind: 'login', secret: null });
+    for (const gone of ['agentAccounts', 'runWithFallback', 'rejectedTokens', 'accountsSummary', 'agentArgs', 'mcpServersFor', 'bareSkillNote']) {
+      expect(Object.keys(accounts), gone).not.toContain(gone);
+    }
   });
 
-  it('adds backup subscription tokens in number order, and never an API key', () => {
-    const accounts = agentAccounts({
-      LUMORA_CLAUDE_TOKEN_10: OAT_10, LUMORA_CLAUDE_TOKEN_2: ` ${OAT_2} `, LUMORA_CLAUDE_TOKEN_3: '   ',
-      LUMORA_ANTHROPIC_API_KEY: 'sk-ant-api03-paidPAIDpaid', ANTHROPIC_API_KEY: 'sk-ant-api03-paidPAIDpaid', LUMORA_CLAUDE_TOKEN_X: 'ignored',
-    });
-    expect(accounts.map((a) => [a.kind, a.secret])).toEqual([['login', null], ['token', OAT_2], ['token', OAT_10]]);
-    expect(accounts.map((a) => a.label)).toEqual(['This computer’s Claude login', 'Backup Claude account 2', 'Backup Claude account 3']);
-  });
-
-  it('refuses a backup "token" that is really a pay-per-use API key, and names the variable', () => {
-    const env = { LUMORA_CLAUDE_TOKEN_2: 'sk-ant-api03-paidPAIDpaidPAID', LUMORA_CLAUDE_TOKEN_3: 'not-a-token', LUMORA_CLAUDE_TOKEN_4: OAT_2 };
-    expect(agentAccounts(env).map((a) => a.secret)).toEqual([null, OAT_2]);
-    expect(rejectedTokens(env)).toEqual(['LUMORA_CLAUDE_TOKEN_2', 'LUMORA_CLAUDE_TOKEN_3']);
+  it('runs once, on the login — a usage limit or a sign-in failure is reported, never retried elsewhere', async () => {
+    let calls = 0;
+    const r = await runOnLogin(async (acct) => (calls += 1, { problem: 'limit' as const, value: acct.kind }));
+    expect(calls).toBe(1);
+    expect(r).toEqual({ value: 'login', account: LOGIN, problem: 'limit' });
+    expect(await runOnLogin(async () => ({ problem: null, value: 7 }))).toEqual({ value: 7, account: LOGIN, problem: null });
   });
 });
 
-describe('agentEnv', () => {
-  const base = {
-    PATH: 'C:\\bin', ANTHROPIC_API_KEY: 'inherited', ANTHROPIC_AUTH_TOKEN: 'inherited', CLAUDE_CODE_OAUTH_TOKEN: 'inherited',
-    ANTHROPIC_BASE_URL: 'https://gateway.example', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_USE_VERTEX: '1', OPENAI_API_KEY: 'sk-openai',
-    LUMORA_CLAUDE_TOKEN_2: OAT_2, LUMORA_ANTHROPIC_API_KEY: 'sk-key',
-  };
-  const STRIPPED = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'OPENAI_API_KEY', 'LUMORA_CLAUDE_TOKEN_2', 'LUMORA_ANTHROPIC_API_KEY'];
-
-  it('uses the stored login with no credential or provider variables at all', () => {
-    const env = agentEnv(base, LOGIN);
+describe('agentEnv: no key or token can reach a run', () => {
+  it('removes every credential, provider switch and token, whatever is set on this PC', () => {
+    const env = agentEnv(LOADED);
     expect(env.PATH).toBe('C:\\bin');
-    for (const k of STRIPPED) expect(env[k], k).toBeUndefined();
+    expect(env.USERPROFILE).toBe('C:\\Users\\me');
+    expect(Object.keys(env).sort()).toEqual(['PATH', 'USERPROFILE']);
   });
 
-  it('gives a backup account only its own subscription token — never an API key', () => {
-    const env = agentEnv(base, { label: 'b', kind: 'token', secret: OAT_2 });
-    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe(OAT_2);
-    for (const k of STRIPPED.filter((x) => x !== 'CLAUDE_CODE_OAUTH_TOKEN')) expect(env[k], k).toBeUndefined();
+  it('removes by pattern too, so a credential variable nobody listed is still not passed on', () => {
+    const env = agentEnv({ PATH: 'x', SOME_NEW_API_KEY: 'k', MY_ACCESS_TOKEN: 't', X_SECRET: 's', ANTHROPIC_SOMETHING_NEW: 'v', HOME: 'h', TOKENIZERS_PARALLELISM: 'false' });
+    expect(env).toEqual({ PATH: 'x', HOME: 'h', TOKENIZERS_PARALLELISM: 'false' });
   });
 
-  it('never changes the server’s own environment', () => {
-    const copy = { ...base };
-    agentEnv(base, { label: 'b', kind: 'token', secret: OAT_2 });
-    expect(base).toEqual(copy);
+  it('takes no account and no secret, and never changes the server’s own environment', () => {
+    expect(agentEnv.length).toBe(1);
+    const copy = { ...LOADED };
+    agentEnv(LOADED);
+    expect(LOADED).toEqual(copy);
   });
 });
 
-describe('subscriptionPreflight (blocks runs that could be billed)', () => {
+describe('subscriptionPreflight (refuses to run while a key or token is set)', () => {
   it('passes on a clean environment', () => {
     expect(subscriptionPreflight({ PATH: 'x' }, '{"theme":"dark"}')).toEqual({ ok: true, problems: [], message: '' });
   });
 
-  it('blocks while ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN is set, and says how to remove it', () => {
-    const r = subscriptionPreflight({ ANTHROPIC_API_KEY: 'sk-ant-api03-x', ANTHROPIC_AUTH_TOKEN: ' t ' }, '');
+  it('blocks on ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN and CLAUDE_CODE_OAUTH_TOKEN, and says how to remove them', () => {
+    const r = subscriptionPreflight({ ANTHROPIC_API_KEY: 'sk-ant-api03-x', ANTHROPIC_AUTH_TOKEN: ' t ', CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x' }, '');
     expect(r.ok).toBe(false);
-    expect(r.problems).toEqual(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']);
-    expect(r.message).toMatch(/ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN/);
-    expect(r.message).toMatch(/SetEnvironmentVariable/);
+    expect(r.problems).toEqual(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN']);
+    expect(r.message).toMatch(/SetEnvironmentVariable\('CLAUDE_CODE_OAUTH_TOKEN', \$null, 'User'\)/);
     expect(r.message).not.toContain('sk-ant');
   });
 
   it('ignores empty values, and blocks an apiKeyHelper in the Claude settings', () => {
     expect(subscriptionPreflight({ ANTHROPIC_API_KEY: '  ' }, '').ok).toBe(true);
-    const r = subscriptionPreflight({}, JSON.stringify({ apiKeyHelper: 'C:/get-key.cmd' }));
-    expect(r.ok).toBe(false);
-    expect(r.problems).toEqual(['apiKeyHelper']);
+    expect(subscriptionPreflight({}, JSON.stringify({ apiKeyHelper: 'C:/get-key.cmd' })).problems).toEqual(['apiKeyHelper']);
     expect(subscriptionPreflight({}, '{not json').ok).toBe(true);
   });
-});
 
-describe('accountsSummary', () => {
-  it('says nothing extra with one account, and lists the order with more', () => {
-    expect(accountsSummary([LOGIN])).toBe('');
-    expect(accountsSummary(agentAccounts({ LUMORA_CLAUDE_TOKEN_2: OAT_2 }))).toBe(
-      'If an account runs out, the next one is used: this computer’s Claude login → backup Claude account 2.',
-    );
+  it('names old backup-account variables that are no longer used', () => {
+    expect(unusedAccountVars(LOADED)).toEqual(['LUMORA_ANTHROPIC_API_KEY', 'LUMORA_CLAUDE_TOKEN_2', 'LUMORA_CLAUDE_TOKEN_10']);
+    expect(unusedAccountVars({ PATH: 'x' })).toEqual([]);
   });
 });
 
@@ -91,42 +80,7 @@ describe('accountProblem', () => {
     expect(accountProblem('You’ve hit your 5-hour limit · resets 7:30pm (Asia/Karachi)')).toBe('limit');
     expect(accountProblem("You've hit your weekly limit")).toBe('limit');
     expect(accountProblem('Failed to authenticate. API Error: 401 OAuth access token is invalid.')).toBe('auth');
-    expect(accountProblem('Invalid API key · Fix external API key')).toBe('auth');
-    expect(accountProblem('Credit balance is too low')).toBe('limit');
     expect(accountProblem('Photoshop crashed')).toBeNull();
     expect(accountProblem('')).toBeNull();
-  });
-});
-
-describe('runWithFallback', () => {
-  const accounts = agentAccounts({ LUMORA_CLAUDE_TOKEN_2: OAT_2, LUMORA_CLAUDE_TOKEN_3: OAT_10 });
-
-  it('stops at the first account that works', async () => {
-    const seen: string[] = [];
-    const r = await runWithFallback(accounts, async (a) => (seen.push(a.kind), { problem: null, value: 0 }));
-    expect(seen).toEqual(['login']);
-    expect(r).toMatchObject({ value: 0, account: accounts[0], tried: ['This computer’s Claude login'] });
-  });
-
-  it('moves to the next subscription account when one is out of usage or cannot sign in', async () => {
-    const problems = ['limit', 'auth', null] as const;
-    const r = await runWithFallback(accounts, async (_a, i) => ({ problem: problems[i], value: i }));
-    expect(r.value).toBe(2);
-    expect(r.account.kind).toBe('token');
-    expect(r.tried).toHaveLength(3);
-  });
-
-  it('does not retry a drawing failure on another account', async () => {
-    const seen: number[] = [];
-    const r = await runWithFallback(accounts, async (_a, i) => (seen.push(i), { problem: null, value: 1 }));
-    expect(seen).toEqual([0]);
-    expect(r.value).toBe(1);
-  });
-
-  it('returns the last attempt when every account is out — there is no paid fallback', async () => {
-    const r = await runWithFallback(accounts, async (_a, i) => ({ problem: 'limit' as const, value: i }));
-    expect(r.value).toBe(2);
-    expect(r.tried).toHaveLength(3);
-    expect(r.exhausted).toBe(true);
   });
 });

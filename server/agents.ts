@@ -13,7 +13,7 @@ import { STAGE_LABEL } from '../src/state/orchestration';
 import { rulesBlock } from './rules';
 import { ALWAYS_REJECT, HARD_GATES, RUBRIC, STAGE_CHECK, readFinalReviewReply } from '../src/state/quality';
 import { accountProblem } from '../src/state/production';
-import { agentAccounts, agentEnv, runWithFallback, type AgentAccount } from './accounts';
+import { agentEnv, runOnLogin, type AgentAccount } from './accounts';
 import { readVerifierReply } from '../src/state/orchestration';
 import { productionArgs } from './gate';
 import { engineOf } from '../src/state/engines';
@@ -116,8 +116,8 @@ export function realDeps(o: { env: Env; claudeBin: string; appDir: string; skill
       const logFile = path.join(req.workDir, 'preview.log');
       const prompt = previewPrompt({ direction: req.prompt, size: req.canvas, parts: req.parts, references: req.references });
       await fs.writeFile(path.join(req.workDir, 'prompt.txt'), prompt);
-      const result = await runWithFallback(agentAccounts(env), async (acct) => {
-        await runProcess(claudeBin, VERIFIER_ARGS, req.workDir, prompt, PREVIEW_TIMEOUT_MS, logFile, agentEnv(env, acct));
+      const result = await runOnLogin(async () => {
+        await runProcess(claudeBin, VERIFIER_ARGS, req.workDir, prompt, PREVIEW_TIMEOUT_MS, logFile, agentEnv(env));
         const output = await fs.readFile(logFile, 'utf8').catch(() => '');
         const reply = readPreviewReply(output, req.parts, req.canvas);
         return { problem: reply.ok ? null : accountProblem(output.slice(-4000)), value: reply };
@@ -137,9 +137,8 @@ export function realDeps(o: { env: Env; claudeBin: string; appDir: string; skill
     },
 
     async runCreator(run) {
-      const result = await runWithFallback(agentAccounts(env), async (acct, i) => {
-        if (i > 0) await fs.rename(run.logFile, run.logFile.replace(/\.log$/, `-account-${i}.log`)).catch(() => undefined);
-        const code = await runProcess(claudeBin, creatorArgs(acct, run), run.paths.production, run.prompt, CREATOR_TIMEOUT_MS, run.logFile, agentEnv(env, acct), run.signal);
+      const result = await runOnLogin(async (acct) => {
+        const code = await runProcess(claudeBin, creatorArgs(acct, run), run.paths.production, run.prompt, CREATOR_TIMEOUT_MS, run.logFile, agentEnv(env), run.signal);
         if (run.signal.aborted) return { problem: null, value: code };
         const wrote = await fs.stat(path.join(run.paths.production, 'stages')).then(() => true, () => false);
         const log = wrote ? '' : await fs.readFile(run.logFile, 'utf8').catch(() => '');
@@ -156,8 +155,8 @@ export function realDeps(o: { env: Env; claudeBin: string; appDir: string; skill
       const logFile = path.join(dir, 'verifier.log');
       const prompt = verifierPrompt(run);
       await fs.writeFile(path.join(dir, 'prompt.txt'), prompt);
-      const result = await runWithFallback(agentAccounts(env), async (acct) => {
-        await runProcess(claudeBin, VERIFIER_ARGS, dir, prompt, VERIFIER_TIMEOUT_MS, logFile, agentEnv(env, acct), run.signal);
+      const result = await runOnLogin(async () => {
+        await runProcess(claudeBin, VERIFIER_ARGS, dir, prompt, VERIFIER_TIMEOUT_MS, logFile, agentEnv(env), run.signal);
         const output = await fs.readFile(logFile, 'utf8').catch(() => '');
         const reply = readVerifierReply(output);
         return { problem: reply.ok || run.signal.aborted ? null : accountProblem(output.slice(-4000)), value: reply };
@@ -173,8 +172,8 @@ export function realDeps(o: { env: Env; claudeBin: string; appDir: string; skill
       const logFile = path.join(dir, 'reviewer.log');
       const prompt = finalReviewPrompt(run);
       await fs.writeFile(path.join(dir, 'prompt.txt'), prompt);
-      const result = await runWithFallback(agentAccounts(env), async (acct) => {
-        await runProcess(claudeBin, VERIFIER_ARGS, dir, prompt, VERIFIER_TIMEOUT_MS, logFile, agentEnv(env, acct), run.signal);
+      const result = await runOnLogin(async () => {
+        await runProcess(claudeBin, VERIFIER_ARGS, dir, prompt, VERIFIER_TIMEOUT_MS, logFile, agentEnv(env), run.signal);
         const output = await fs.readFile(logFile, 'utf8').catch(() => '');
         const reply = readFinalReviewReply(output);
         return { problem: reply.ok || run.signal.aborted ? null : accountProblem(output.slice(-4000)), value: reply };
