@@ -33,6 +33,9 @@
  *   POST /api/production/jobs/:id/goal                 {goal}         edit the end-goal card (from the next stage)
  *   POST /api/production/jobs/:id/rewind               {checkpoint, note}  restore a checkpoint, redo from the next stage
  *   POST /api/production/jobs/:id/redo                 {asset, stage, note}  redo one part, the rest stays locked
+ * Agent screen (docs/agent-screen-brief.md):
+ *   GET  /api/production/screens                      the monitors, the saved agent monitor + layout, the planned rectangles
+ *   POST /api/production/screens                      {screen, layout, place?}  save it; place: move Photoshop + Illustrator there
  *   GET  /api/production/models | POST {models}         per-role --model / --effort / --max-turns (production/models.json)
  *   GET  /api/production/usage                         the usage ledger summary (production/usage.jsonl)
  *   POST /api/production/limits/resume                 {}             the usage-limit pause: go on now (health shows the pause)
@@ -74,6 +77,7 @@ import { FEEDBACK_STAGES, appendFeedback, cleanFeedback } from './feedback';
 import { illustratorCliFor, structureChecker } from './structure';
 import { createRefiner } from './refiner';
 import { createCapture } from './capture';
+import { agentLayout, cleanScreenSetting, createScreens } from './screens';
 import type { Role } from './models';
 import { readStudioRules } from './rules';
 import { forbidsAi } from '../src/state/orchestration';
@@ -224,6 +228,8 @@ export function productionBridge(): Plugin {
   /** Live view: a read-only grab of the drawing app's window, run only while someone looks (slice C). */
   const capture = createCapture({ outDir: path.join(os.tmpdir(), 'lumora-live') });
   process.once('exit', () => capture.stopAll());
+  /** Agent screen: the monitors, and the Adobe windows put on the agent's monitor (only when the designer asks). */
+  const screens = createScreens({ file: path.resolve(process.env.LUMORA_SCREEN_FILE ?? 'production/agent-screen.json') });
 
   /** AI-assisted jobs: the master orchestration decides every step, from files and verdicts. */
   const orch = createOrchestrator({
@@ -582,6 +588,11 @@ export function productionBridge(): Plugin {
     if (req.method === 'GET' && route === 'skills') {
       return send(res, 200, await skillsState());
     }
+    if (req.method === 'GET' && route === 'screens') {
+      const [list, setting] = await Promise.all([screens.list(), screens.setting()]);
+      const target = list.find((s) => s.index === setting.screen);
+      return send(res, 200, { screens: list, setting, layout: target ? agentLayout(target.work, setting.layout) : null });
+    }
     if (req.method === 'GET' && route === 'jobs') {
       const list: JobView[] = listJobs([...[...jobs.values()].map(({ dir: _dir, ...view }) => view), ...orch.list()]);
       return send(res, 200, { jobs: list, unreadable: orch.unreadable() });
@@ -589,7 +600,7 @@ export function productionBridge(): Plugin {
 
     const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|pass\/approve|pass\/reject|final\/approve|final\/reject|resume|cancel|change|pause|guide|answer|goal|rewind|redo|settings)$/.exec(route);
     const improve = /^(?:skills\/([a-z0-9][a-z0-9-]{0,63})\/(improve|rollback)|proposals\/([a-f0-9]{12})\/(approve|reject))$/.exec(route);
-    if (req.method !== 'POST' || (!action && !improve && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models', 'feedback', 'brief-presets', 'brief/analyse', 'brief/write'].includes(route))) return handleFiles(req, res, route);
+    if (req.method !== 'POST' || (!action && !improve && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models', 'feedback', 'brief-presets', 'brief/analyse', 'brief/write', 'screens'].includes(route))) return handleFiles(req, res, route);
     // Every POST is JSON. Browsers can't send JSON to another site without asking first, which blocks other websites.
     if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: 'Send JSON.' });
     let body: unknown;
@@ -665,6 +676,15 @@ export function productionBridge(): Plugin {
       }
     }
 
+    if (route === 'screens') {
+      // Saves the agent monitor and layout; with place: true also moves the open Adobe windows there (no focus taken).
+      const setting = cleanScreenSetting(body);
+      if (setting.screen === null) return send(res, 400, { error: 'Choose the agent monitor.' });
+      await screens.save(setting);
+      if ((body as { place?: unknown } | null)?.place !== true) return send(res, 200, { setting });
+      const placed = await screens.place(setting);
+      return placed.ok ? send(res, 200, { setting, results: placed.results }) : send(res, 409, { error: placed.error });
+    }
     if (route === 'limits/resume') {
       // The owner's Resume: lift the pause (or, after a restart, pick up parked jobs) and start the queue.
       if (!limits.resume()) {

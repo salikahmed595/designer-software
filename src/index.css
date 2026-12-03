@@ -496,3 +496,28 @@ textarea.field.skill-text { min-height: 150px; font-family: ui-monospace, SFMono
 .job-settings { border: 0; padding: 0; margin: 0.5rem 0; }
 .job-settings summary { cursor: pointer; font-weight: 600; }
 .job-settings-files { display: flex; gap: 0.75rem; margin: 0.4rem 0; }
+
+/* Agent screen (docs/agent-screen-brief.md): the panel on the agent's monitor, readable from the other monitor. */
+.agent-screen { min-height: 100vh; padding: 16px; display: flex; flex-direction: column; gap: 14px; background: #0b0d10; color: #f2f4f7; font-size: 17px; }
+.agent-head { display: flex; flex-direction: column; gap: 6px; }
+.agent-badge { align-self: flex-start; padding: 8px 14px; border-radius: 99px; font-weight: 800; font-size: 18px; }
+.agent-badge-drawing { background: #9dfb59; color: #0b0d10; }
+.agent-badge-alert { background: #ffb020; color: #0b0d10; }
+.agent-badge-idle { background: #2a2f36; color: #c9ced6; }
+.agent-title { font-size: 24px; font-weight: 800; line-height: 1.2; }
+.agent-sub, .agent-hint { color: #b7bec8; font-size: 15px; }
+.agent-needs { padding: 12px; border-radius: 12px; border: 2px solid #ffb020; font-weight: 700; }
+.agent-error { color: #ff8a80; }
+.agent-big { min-height: 72px; border-radius: 16px; font-size: 22px; font-weight: 800; }
+.agent-big:disabled { opacity: 0.5; }
+.agent-pause { background: #ffb020; color: #0b0d10; }
+.agent-resume { background: #9dfb59; color: #0b0d10; }
+.agent-tell { display: flex; flex-direction: column; gap: 6px; }
+.agent-frame { width: 100%; border-radius: 10px; border: 1px solid #2a2f36; }
+.agent-h2 { font-size: 15px; font-weight: 700; color: #b7bec8; text-transform: uppercase; letter-spacing: 0.04em; }
+.agent-steps { display: flex; flex-direction: column; gap: 4px; font-size: 15px; }
+.agent-steps time { color: #8a929c; margin-right: 6px; font-variant-numeric: tabular-nums; }
+.agent-foot { margin-top: auto; display: flex; flex-wrap: wrap; gap: 8px; }
+.agent-setup { padding: 16px; border-radius: 18px; display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+.agent-setup-row { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; align-items: center; }
+@media (max-width: 640px) { .agent-setup-row { grid-template-columns: 1fr; } }

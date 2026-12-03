@@ -17,6 +17,7 @@ import { IconCheck, IconClose, IconPlus } from '../components/icons';
 import { ChoiceCheck, GuidedStepper, rise } from './ui';
 import { Thumb } from './Thumb';
 import type { PageProps } from './pages';
+import { AgentScreenSetup } from './AgentScreen';
 
 const OFFLINE: BridgeHealth = { online: false, runner: 'off', detail: 'Production is offline. Start the studio app with “npm run dev” on the computer that has the drawing apps (Photoshop + Illustrator, or PhotoCraft + VectorCraft).' };
 const PLAN_LABEL = { none: 'Not made yet', current: 'Ready to approve', outdated: 'Out of date — plan again' } as const;
@@ -619,6 +620,7 @@ export function JobsPage({ dispatch, bridge }: PageProps & { bridge: Bridge }) {
         </div>
       </div>
       <BridgeNote health={health} />
+      <AgentScreenSetup />
       {bridge.offline && (
         <p role="alert" className="glass field-error">
           Lumora is not answering, so the jobs below may be out of date. Check that the Lumora window is still open, or start it again from the desktop shortcut.
