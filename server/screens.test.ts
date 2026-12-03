@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentLayout, cleanScreenSetting, createScreens, parsePlace, parseScreens } from './screens';
+import { agentLayout, cleanScreenSetting, createScreens, parseFocus, parsePlace, parseScreens } from './screens';
 import type { Exec } from './adobe';
 
 const TWO = JSON.stringify([
@@ -81,6 +81,19 @@ describe('placing the Adobe windows', () => {
     const ai = calls.find((a) => a.includes('Illustrator'))!;
     expect(ai.slice(ai.indexOf('-X'))).toEqual(['-X', '-2560', '-Y', '0', '-W', '1070', '-H', '1400']);
     expect(ai).toContain('place');
+  });
+
+  it('brings one app to the front on the designer\'s click, and says when it is not open', async () => {
+    const calls: string[][] = [];
+    const exec: Exec = async (_bin, args) => {
+      calls.push(args);
+      return { code: 0, stdout: args.includes('Photoshop') ? '{"state":"focused"}' : '{"state":"not-open"}' };
+    };
+    const s = createScreens({ exec });
+    expect(await s.focus('Photoshop')).toEqual({ state: 'focused' });
+    expect(calls[0].slice(-4)).toEqual(['-Action', 'focus', '-Names', 'Photoshop']);
+    expect(await s.focus('Illustrator')).toEqual({ state: 'not-open' });
+    expect(parseFocus(null, '')).toEqual({ state: 'error', error: 'Windows did not answer in time.' });
   });
 
   it('refuses a monitor that is not there', async () => {

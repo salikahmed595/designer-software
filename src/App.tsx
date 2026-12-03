@@ -4,6 +4,7 @@ import { HomePage, type PageProps } from './glass/pages';
 import { BriefPage, JobsPage, useProductionBridge } from './glass/Produce';
 import { SkillsPage, useSkills } from './glass/Skills';
 import { HandmadeBriefPage } from './glass/Handmade';
+import { LiveDock } from './glass/LiveDock';
 import { isHandmade } from './state/catalog';
 import { STORAGE_KEY, flowReducer, loadFlow, serialize } from './state/flow';
 
@@ -78,6 +79,8 @@ export default function App() {
           {state.page === 'skills' && <SkillsPage {...props} skills={skills} />}
         </div>
       </main>
+
+      <LiveDock />
 
       <input
         ref={fileRef}

@@ -521,3 +521,24 @@ textarea.field.skill-text { min-height: 150px; font-family: ui-monospace, SFMono
 .agent-setup { padding: 16px; border-radius: 18px; display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
 .agent-setup-row { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; align-items: center; }
 @media (max-width: 640px) { .agent-setup-row { grid-template-columns: 1fr; } }
+
+/* Live dock: live Photoshop and Illustrator on the right of every page; a click jumps to the real app. */
+.live-dock { position: fixed; z-index: 40; right: 16px; top: 96px; width: 272px; max-height: calc(100vh - 112px); overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 18px; background: rgba(12, 14, 18, 0.92); border: 1px solid var(--glass-border); backdrop-filter: blur(14px); box-shadow: 0 18px 44px rgba(0, 0, 0, 0.35); }
+.live-dock-folded { width: auto; padding: 6px; }
+.live-dock-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; }
+.live-tile { display: flex; flex-direction: column; gap: 6px; width: 100%; padding: 8px; border-radius: 14px; border: 1px solid var(--glass-border); background: rgba(255, 255, 255, 0.04); text-align: left; cursor: pointer; transition: border-color 0.16s ease, background 0.16s ease; }
+.live-tile:hover, .live-tile:focus-visible { border-color: rgba(157, 251, 89, 0.55); background: rgba(255, 255, 255, 0.08); }
+.live-tile-agent { border-color: #9dfb59; box-shadow: 0 0 0 1px #9dfb59 inset; }
+.live-tile-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.live-tile-name { font-weight: 700; font-size: 14px; }
+.live-tile-badge { padding: 2px 8px; border-radius: 99px; background: #9dfb59; color: #0b0d10; font-size: 11px; font-weight: 800; }
+.live-tile img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; object-position: top left; border-radius: 8px; background: #000; }
+.live-tile-note, .live-tile-job { font-size: 12px; color: var(--text-secondary); }
+.live-dock-status { font-size: 12px; padding: 8px; border-radius: 10px; background: rgba(157, 251, 89, 0.1); }
+@media (min-width: 1100px) { body.dock-open #main { margin-right: 288px; } }
+/* Narrow screens: no floating panel over the page; the dock sits at the end of the page instead. */
+@media (max-width: 1099px) {
+  .live-dock { position: static; width: auto; max-height: none; margin: 24px 0 8px; box-shadow: none; }
+  .live-dock-folded { align-items: flex-start; }
+  .live-tile img { aspect-ratio: 16 / 9; }
+}

@@ -74,6 +74,20 @@ export function parsePlace(code: number | null, stdout: string): PlaceResult {
   return { state: 'error', error: code === null ? 'Windows did not answer in time.' : 'Windows could not move the window.' };
 }
 
+export type FocusResult = { state: 'focused' | 'not-open' } | { state: 'error'; error: string };
+
+/** The status line of screens.ps1 -Action focus. */
+export function parseFocus(code: number | null, stdout: string): FocusResult {
+  try {
+    const o = JSON.parse(stdout.trim().split(/\r?\n/).pop() ?? '') as { state?: unknown; error?: unknown };
+    if (o.state === 'focused' || o.state === 'not-open') return { state: o.state };
+    if (o.state === 'error') return { state: 'error', error: typeof o.error === 'string' ? o.error.slice(0, 200) : 'Windows could not bring the window forward.' };
+  } catch {
+    /* not JSON */
+  }
+  return { state: 'error', error: code === null ? 'Windows did not answer in time.' : 'Windows could not bring the window forward.' };
+}
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(here, 'screens.ps1');
 const ps = (args: string[]) => ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, ...args];
@@ -116,6 +130,12 @@ export function createScreens(deps: { exec?: Exec; file?: string } = {}) {
     return { ok: true, results };
   }
 
-  return { list, setting, save, place };
+  /** Brings one app's real window to the front, only when the designer clicks its live view. */
+  async function focus(app: PlacedApp): Promise<FocusResult> {
+    const out = await exec('powershell.exe', ps(['-Action', 'focus', '-Names', app]));
+    return parseFocus(out.code, out.stdout);
+  }
+
+  return { list, setting, save, place, focus };
 }
 export type Screens = ReturnType<typeof createScreens>;

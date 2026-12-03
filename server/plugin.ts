@@ -36,6 +36,9 @@
  * Agent screen (docs/agent-screen-brief.md):
  *   GET  /api/production/screens                      the monitors, the saved agent monitor + layout, the planned rectangles
  *   POST /api/production/screens                      {screen, layout, place?}  save it; place: move Photoshop + Illustrator there
+ *   GET  /api/production/apps/live                    live dock: each app's capture state and the job the agent draws in it
+ *   GET  /api/production/apps/photoshop|illustrator/live.jpg   that app's latest frame
+ *   POST /api/production/apps/photoshop|illustrator/focus      {}  bring that app's real window to the front
  *   GET  /api/production/models | POST {models}         per-role --model / --effort / --max-turns (production/models.json)
  *   GET  /api/production/usage                         the usage ledger summary (production/usage.jsonl)
  *   POST /api/production/limits/resume                 {}             the usage-limit pause: go on now (health shows the pause)
@@ -79,6 +82,10 @@ import { createRefiner } from './refiner';
 import { createCapture } from './capture';
 import { agentLayout, cleanScreenSetting, createScreens } from './screens';
 import { createHandsOff } from './hands-off';
+
+/** Live dock: the two apps shown on the right of every page, and the job states in which the agent is at work. */
+const DOCK_APPS = ['Photoshop', 'Illustrator'] as const;
+const DRAWING_STATES = new Set<string>(['PRODUCTION', 'STAGE_VERIFYING', 'STAGE_CORRECTING', 'ASSEMBLY', 'FINAL_QA', 'EXPORTING']);
 import type { Role } from './models';
 import { readStudioRules } from './rules';
 import { forbidsAi } from '../src/state/orchestration';
@@ -611,7 +618,8 @@ export function productionBridge(): Plugin {
 
     const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|pass\/approve|pass\/reject|final\/approve|final\/reject|resume|cancel|change|pause|guide|answer|goal|rewind|redo|settings)$/.exec(route);
     const improve = /^(?:skills\/([a-z0-9][a-z0-9-]{0,63})\/(improve|rollback)|proposals\/([a-f0-9]{12})\/(approve|reject))$/.exec(route);
-    if (req.method !== 'POST' || (!action && !improve && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models', 'feedback', 'brief-presets', 'brief/analyse', 'brief/write', 'screens'].includes(route))) return handleFiles(req, res, route);
+    const appFocus = /^apps\/(photoshop|illustrator)\/focus$/.exec(route);
+    if (req.method !== 'POST' || (!action && !improve && !appFocus && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models', 'feedback', 'brief-presets', 'brief/analyse', 'brief/write', 'screens'].includes(route))) return handleFiles(req, res, route);
     // Every POST is JSON. Browsers can't send JSON to another site without asking first, which blocks other websites.
     if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: 'Send JSON.' });
     let body: unknown;
@@ -687,6 +695,11 @@ export function productionBridge(): Plugin {
       }
     }
 
+    if (appFocus) {
+      // The designer clicked a live view: bring that app forward. Lumora's own jump is not "the designer worked in it".
+      handsOffWatch.quiet(3000);
+      return send(res, 200, await screens.focus(appFocus[1] === 'photoshop' ? 'Photoshop' : 'Illustrator'));
+    }
     if (route === 'screens') {
       // Saves the agent monitor and layout; with place: true also moves the open Adobe windows there (no focus taken).
       // A save that leaves out the hands-off switch keeps the one already saved.
@@ -853,6 +866,22 @@ export function productionBridge(): Plugin {
       const file = orch.breakdownFile(breakdown[1], Number(breakdown[2]));
       if (!file || !(await exists(file))) return send(res, 404, { error: 'No such breakdown image.' });
       return sendPng(res, file);
+    }
+    // Live dock: Photoshop and Illustrator as they are now, whatever the job, and which one the agent works in.
+    if (req.method === 'GET' && route === 'apps/live') {
+      const drawing = orch.list().filter((j) => (j.engine ?? 'adobe') === 'adobe' && j.orchestration && DRAWING_STATES.has(j.orchestration.state));
+      const apps = DOCK_APPS.map((app) => {
+        const seen = capture.look(app);
+        const job = drawing.find((j) => orch.live(j.id)?.app === app);
+        return { app, capture: seen?.status ?? null, agent: job ? { jobId: job.id, title: job.templateTitle ?? job.styleName } : null };
+      });
+      return send(res, 200, { apps });
+    }
+    const appFrame = /^apps\/(photoshop|illustrator)\/live\.jpg$/.exec(route);
+    if (req.method === 'GET' && appFrame) {
+      const seen = capture.look(appFrame[1] === 'photoshop' ? 'Photoshop' : 'Illustrator');
+      if (!seen || seen.status.state !== 'ok' || !(await exists(seen.file))) return send(res, 404, { error: 'No live frame right now.' });
+      return streamFile(res, seen.file, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     }
     const liveRoute = /^jobs\/([a-z0-9]+)\/(live|live\.jpg)$/.exec(route);
     if (req.method === 'GET' && liveRoute && JOB_ID.test(liveRoute[1]) && orch.has(liveRoute[1])) {

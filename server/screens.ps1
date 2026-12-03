@@ -2,7 +2,8 @@
 #   -Action list                                  JSON list of monitors (real pixels: the process is DPI-aware)
 #   -Action place -Names Photoshop -X -Y -W -H    one JSON status line: placed | not-open | error
 # It never talks to the app; SetWindowPos with SWP_NOACTIVATE keeps the designer's keyboard focus where it is.
-param([Parameter(Mandatory)][ValidateSet('list', 'place')][string]$Action, [string]$Names = '', [int]$X = 0, [int]$Y = 0, [int]$W = 0, [int]$H = 0)
+#   -Action focus -Names Photoshop                bring that app to the front (the designer clicked its live view)
+param([Parameter(Mandatory)][ValidateSet('list', 'place', 'focus')][string]$Action, [string]$Names = '', [int]$X = 0, [int]$Y = 0, [int]$W = 0, [int]$H = 0)
 $ErrorActionPreference = 'Stop'
 Add-Type @'
 using System;
@@ -19,6 +20,27 @@ public static class LumoraScreens {
   [DllImport("user32.dll")] public static extern bool GetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT p);
   [DllImport("user32.dll")] public static extern bool SetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT p);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  /** Windows lets only the app in front hand the focus over; joining its input queue for this one call does that. */
+  public static bool Focus(IntPtr h) {
+    if (IsIconic(h)) ShowWindow(h, 9); // SW_RESTORE
+    IntPtr fg = GetForegroundWindow();
+    uint fgThread = GetWindowThreadProcessId(fg, IntPtr.Zero), me = GetCurrentThreadId();
+    bool joined = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
+    BringWindowToTop(h); SetForegroundWindow(h);
+    if (joined) AttachThreadInput(me, fgThread, false);
+    if (GetForegroundWindow() == h) return true;
+    // Fallback: a tap of ALT lifts the foreground lock for this call.
+    keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
+    SetForegroundWindow(h);
+    return GetForegroundWindow() == h;
+  }
 }
 '@
 [LumoraScreens]::SetProcessDPIAware() | Out-Null
@@ -33,6 +55,13 @@ try {
         wx = $_.WorkingArea.X; wy = $_.WorkingArea.Y; ww = $_.WorkingArea.Width; wh = $_.WorkingArea.Height }
     })
     [Console]::Out.WriteLine((ConvertTo-Json -InputObject $list -Compress -Depth 3))
+    exit 0
+  }
+  if ($Action -eq 'focus') {
+    $p = Get-Process -Name ($Names -split ',') -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    if (-not $p) { Write-Json @{ state = 'not-open' }; exit 0 }
+    if ([LumoraScreens]::Focus($p.MainWindowHandle)) { Write-Json @{ state = 'focused' } }
+    else { Write-Json @{ state = 'error'; error = 'Windows kept another window in front. Click the app in the taskbar.' } }
     exit 0
   }
   if ($W -lt 200 -or $H -lt 200) { Write-Json @{ state = 'error'; error = 'The rectangle is too small.' }; exit 0 }

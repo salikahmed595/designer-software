@@ -76,6 +76,23 @@ describe('the hands-off watch', () => {
     w.stop();
   });
 
+  it('Lumora bringing an app forward on the designer\'s click is not a touch; their typing after the quiet time is', () => {
+    vi.useFakeTimers();
+    const { child, say } = fakeChild();
+    const touched: string[] = [];
+    const w = createHandsOff({ start: () => child, stop: vi.fn(), active: () => true, enabled: () => true, onTouched: (a) => touched.push(a), checkMs: 1000 });
+    vi.advanceTimersByTime(1000);
+    say({ fg: 'chrome', idleMs: 100 });
+    w.quiet(2000);
+    say({ fg: 'Photoshop', idleMs: 50, keys: true });
+    say({ fg: 'Photoshop', idleMs: 50 });
+    expect(touched).toEqual([]);
+    vi.advanceTimersByTime(2500);
+    say({ fg: 'Photoshop', idleMs: 80, keys: true });
+    expect(touched).toEqual(['Photoshop']);
+    w.stop();
+  });
+
   it('the switch off: no watcher at all', () => {
     vi.useFakeTimers();
     const start = vi.fn();

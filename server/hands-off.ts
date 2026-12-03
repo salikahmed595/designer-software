@@ -61,8 +61,14 @@ export function createHandsOff(opts: {
   // or the same visit after a pause, never pauses again.
   let armed = false;
   let prevFg: string | null = null;
+  // Lumora itself brings an app forward when the designer clicks its live view: no touch counts for a moment.
+  let quietUntil = 0;
 
   const onSample = (s: Sample) => {
+    if (Date.now() < quietUntil) {
+      prevFg = s.fg;
+      return;
+    }
     if (!adobeOf(s.fg)) armed = true;
     else if (armed) {
       const app = touchedApp(s, prevFg);
@@ -111,5 +117,9 @@ export function createHandsOff(opts: {
       halt();
     },
     running: () => child !== null,
+    /** Ignore everything for ms (Lumora is about to bring an app forward); the watch stays armed. */
+    quiet: (ms: number) => {
+      quietUntil = Date.now() + ms;
+    },
   };
 }
