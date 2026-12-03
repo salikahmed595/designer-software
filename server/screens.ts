@@ -13,7 +13,8 @@ import { execProgram, type Exec } from './adobe';
 export interface Rect { x: number; y: number; w: number; h: number }
 export interface Screen { index: number; name: string; primary: boolean; bounds: Rect; work: Rect }
 export type ScreenLayout = 'split' | 'full';
-export interface ScreenSetting { screen: number | null; layout: ScreenLayout }
+/** handsOff: pause the job when the designer types or clicks in Photoshop / Illustrator while it draws (on by default). */
+export interface ScreenSetting { screen: number | null; layout: ScreenLayout; handsOff: boolean }
 export type PlaceResult = { state: 'placed' | 'not-open' } | { state: 'error'; error: string };
 export type PlacedApp = 'Illustrator' | 'Photoshop';
 export const PLACED_APPS: PlacedApp[] = ['Illustrator', 'Photoshop'];
@@ -58,7 +59,7 @@ export function agentLayout(work: Rect, layout: ScreenLayout): { panel: Rect; Il
 export function cleanScreenSetting(raw: unknown): ScreenSetting {
   const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const s = int(o.screen);
-  return { screen: s !== null && s >= 1 && s <= 16 ? s : null, layout: o.layout === 'full' ? 'full' : 'split' };
+  return { screen: s !== null && s >= 1 && s <= 16 ? s : null, layout: o.layout === 'full' ? 'full' : 'split', handsOff: o.handsOff !== false };
 }
 
 /** One status line of screens.ps1 -Action place. */
@@ -101,7 +102,7 @@ export function createScreens(deps: { exec?: Exec; file?: string } = {}) {
   }
 
   /** Moves the open Photoshop and Illustrator windows onto the chosen monitor, without activating them. */
-  async function place(s: ScreenSetting): Promise<{ ok: true; results: Record<PlacedApp, PlaceResult> } | { ok: false; error: string }> {
+  async function place(s: Pick<ScreenSetting, 'screen' | 'layout'>): Promise<{ ok: true; results: Record<PlacedApp, PlaceResult> } | { ok: false; error: string }> {
     const screens = await list();
     const target = screens.find((x) => x.index === s.screen);
     if (!target) return { ok: false, error: s.screen ? `Monitor ${s.screen} is not connected to this PC.` : 'Choose the agent monitor first.' };

@@ -1560,9 +1560,27 @@ describe('an Adobe app closes mid-job (slice A)', () => {
     await s.orch.approveConcept(id, 1);
     await waitFor(() => signals.length === 1);
     expect(s.orch.appClosed('Photoshop 2023')).toEqual([]);
+    expect(s.orch.handsOff('Photoshop')).toEqual([]);
     expect(signals[0].aborted).toBe(false);
     await s.orch.cancel(id);
     await s.orch.idle();
+  });
+
+  it('handsOff: the designer worked in Illustrator while it drew, so the job pauses (not judged); Resume continues the same session', async () => {
+    const signals: AbortSignal[] = [];
+    let s!: ReturnType<typeof setup>;
+    s = setup({ runCreator: (run) => hang(s, signals)(run) });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await waitFor(() => signals.length === 1);
+    expect(s.orch.handsOff('Illustrator')).toEqual([id]);
+    await s.orch.idle();
+    expect(signals[0].aborted).toBe(true);
+    expect(s.orch.get(id)!.orchestration!).toMatchObject({ state: 'HUMAN_INTERVENTION_REQUIRED', blocker: expect.stringMatching(/^Paused: you worked in Illustrator.*Resume/) });
+    expect(s.verifierRuns).toHaveLength(0);
+    expect((await s.orch.resume(id, 'Fixed the ear')).ok).toBe(true);
+    await s.orch.idle();
+    expect(s.creatorRuns[1].resumeSession).toBe('sess-a');
   });
 });
 

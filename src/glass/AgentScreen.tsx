@@ -15,7 +15,7 @@ const post = <T,>(p: string, body: unknown) => api<T>(p, { method: 'POST', heade
 
 interface Rect { x: number; y: number; w: number; h: number }
 interface ScreenInfo { index: number; name: string; primary: boolean; bounds: Rect; work: Rect }
-interface ScreensView { screens: ScreenInfo[]; setting: { screen: number | null; layout: 'split' | 'full' }; layout: { panel: Rect } | null }
+interface ScreensView { screens: ScreenInfo[]; setting: { screen: number | null; layout: 'split' | 'full'; handsOff?: boolean }; layout: { panel: Rect } | null }
 interface LiveView { app: string; live: { actions: Array<{ at: number; text: string }> } | null; capture: { state: string } | null }
 type PlaceResult = { state: 'placed' | 'not-open' | 'error'; error?: string };
 
@@ -130,7 +130,7 @@ export function AgentScreen() {
         </section>
       )}
 
-      {!j && <p className="agent-hint">When a job starts drawing, it shows here. Photoshop and Illustrator on this monitor are the agent's while it draws: pause first, then fix.</p>}
+      {!j && <p className="agent-hint">When a job starts drawing, it shows here. Photoshop and Illustrator on this monitor are the agent's while it draws. If you type or click in them, the agent pauses for you (switch on the Jobs page).</p>}
 
       <footer className="agent-foot">
         {j && <button type="button" className="btn btn-sm" onClick={() => window.open('/', 'lumora-main')?.focus()}>Open in Lumora</button>}
@@ -148,8 +148,21 @@ export function AgentScreenSetup() {
   const [s, setS] = useState<ScreensView | null>(null);
   const [screen, setScreen] = useState<number | ''>('');
   const [layout, setLayout] = useState<'split' | 'full'>('split');
+  const [handsOff, setHandsOff] = useState(true);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const saveHandsOff = async (on: boolean) => {
+    if (screen === '') return;
+    setHandsOff(on);
+    try {
+      await post('screens', { screen, layout, handsOff: on });
+      setMsg(on ? 'Auto-pause is on.' : 'Auto-pause is off: press Pause yourself before you touch the agent\'s apps.');
+    } catch (e) {
+      setHandsOff(!on);
+      setMsg(e instanceof Error ? e.message : 'The switch was not saved.');
+    }
+  };
 
   const load = useCallback(async () => {
     try {
@@ -160,6 +173,7 @@ export function AgentScreenSetup() {
       const fallback = v.screens.find((x) => !x.primary)?.index ?? v.screens[0]?.index ?? '';
       setScreen(v.setting.screen ?? fallback);
       setLayout(v.setting.layout);
+      setHandsOff(v.setting.handsOff !== false);
     } catch (e) {
       setMsg(e instanceof Error ? e.message : 'Could not read the monitors.');
     }
@@ -215,6 +229,10 @@ export function AgentScreenSetup() {
           <option value="full">Each app full size (small monitor)</option>
         </select>
       </div>
+      <label className="live-check">
+        <input type="checkbox" checked={handsOff} disabled={screen === ''} onChange={(e) => void saveHandsOff(e.target.checked)} />{' '}
+        Pause the agent when I type or click in Photoshop or Illustrator while it draws
+      </label>
       <div className="flex flex-wrap gap-2">
         <button type="button" className="btn" disabled={busy || screen === ''} onClick={() => void place()}>Put Photoshop &amp; Illustrator there</button>
         <button type="button" className="btn btn-primary" disabled={screen === ''} onClick={() => void open()}>Open agent screen</button>

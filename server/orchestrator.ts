@@ -188,6 +188,7 @@ interface Rec {
 
 const JOB_ID = /^[a-z0-9]{12}$/;
 const DESIGNER_PAUSE = 'Paused by the designer. Resume continues the same drawing session; you can also rewind or redo a part first.';
+const handsOffNote = (label: string) => `Paused: you worked in ${label} while the agent was drawing, so it stopped to keep out of your way. Fix what you need, save, then press Resume. The drawing session and the files so far are kept.`;
 const appClosedNote = (label: string) => `Paused: ${label} closed: reopen it and press Resume. The drawing session and the files so far are kept.`;
 const CANDIDATE_FILES = ['artwork.psd', 'artwork.ai', 'artwork.eps', 'preview.png', ...BREAKDOWN_FILES] as const;
 const CONCEPT_PHASE = new Set<JobState>(['CONCEPT_GENERATING', 'CONCEPT_QA']);
@@ -1150,17 +1151,23 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     return okView(rec);
   }
 
-  /** Slice A: an Adobe app closed. Every Adobe job that is drawing pauses with how to go on. Returns their ids. */
-  function appClosed(label: string): string[] {
+  /** Every Adobe job that is drawing pauses with this note (the run is stopped, not judged). Returns their ids. */
+  function pauseAdobeJobs(note: string): string[] {
     const ids: string[] = [];
     for (const rec of recs.values()) {
       if (rec.o.state !== 'PRODUCTION' || !rec.abort || engineOf(rec.job.engine).id !== 'adobe') continue;
-      rec.pausing = appClosedNote(label);
+      rec.pausing = note;
       rec.abort.abort();
       ids.push(rec.id);
     }
     return ids;
   }
+
+  /** Slice A: an Adobe app closed. */
+  const appClosed = (label: string): string[] => pauseAdobeJobs(appClosedNote(label));
+
+  /** Agent screen: the designer typed or clicked in Photoshop / Illustrator while the agent drew (server/hands-off.ts). */
+  const handsOff = (label: string): string[] => pauseAdobeJobs(handsOffNote(label));
 
   /** "Tell the agent": into the running session when one is drawing, otherwise into the next run. */
   async function guide(id: string, text: unknown): Promise<ActionResult> {
@@ -1290,7 +1297,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
       return rec ? view(rec) : undefined;
     },
     list: (): JobView[] => [...recs.values()].map(view),
-    pause, appClosed, guide, answer, setGoal, setSettings, checkpoints, rewind, redoPart,
+    pause, appClosed, handsOff, guide, answer, setGoal, setSettings, checkpoints, rewind, redoPart,
     /** what the agent of this job is doing now (in memory), or undefined */
     live: (id: string): LiveState | undefined => find(id)?.live,
     /** jobs found on disk whose files could not be read (shown to the designer, never silently dropped) */

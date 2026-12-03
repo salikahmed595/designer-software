@@ -47,10 +47,15 @@ describe('layout of the agent monitor', () => {
 
 describe('the saved choice', () => {
   it('keeps a monitor number and a known layout, and falls back to no monitor and split', () => {
-    expect(cleanScreenSetting({ screen: 2, layout: 'full' })).toEqual({ screen: 2, layout: 'full' });
-    expect(cleanScreenSetting({ screen: 0, layout: 'weird' })).toEqual({ screen: null, layout: 'split' });
-    expect(cleanScreenSetting('x')).toEqual({ screen: null, layout: 'split' });
-    expect(cleanScreenSetting({ screen: 2.5 })).toEqual({ screen: null, layout: 'split' });
+    expect(cleanScreenSetting({ screen: 2, layout: 'full' })).toEqual({ screen: 2, layout: 'full', handsOff: true });
+    expect(cleanScreenSetting({ screen: 0, layout: 'weird' })).toEqual({ screen: null, layout: 'split', handsOff: true });
+    expect(cleanScreenSetting('x')).toEqual({ screen: null, layout: 'split', handsOff: true });
+    expect(cleanScreenSetting({ screen: 2.5 })).toEqual({ screen: null, layout: 'split', handsOff: true });
+  });
+
+  it('hands-off auto-pause is on unless the designer turned it off', () => {
+    expect(cleanScreenSetting({ screen: 2, handsOff: false }).handsOff).toBe(false);
+    expect(cleanScreenSetting({ screen: 2, handsOff: 'no' }).handsOff).toBe(true);
   });
 
   it('reads the place reply: placed, not open, or the error', () => {

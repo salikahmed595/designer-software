@@ -78,7 +78,18 @@ Sources:
    - the Agent screen panel,
    - the open-on-monitor-1 button,
    - the notifications.
-2. **Next: hands-off auto-pause.** If the designer types or clicks in Adobe while the agent is drawing, Lumora pauses the job. The signal is that the foreground window is Adobe and the designer's own input happened in the last 2 s (`GetLastInputInfo` counts only real keyboard and mouse input, not the agent's COM calls).
+2. **Hands-off auto-pause (built).** `server/hands-off.ps1` is a read-only watcher that runs only while an Adobe job is drawing and the switch on the Jobs page is on. Four times a second it reports:
+   - the app in front,
+   - the app under the mouse,
+   - the time since the designer's last own input (`GetLastInputInfo`, which counts only real keyboard and mouse input, never the agent's COM calls),
+   - whether a key or mouse button was pressed (no key names are logged).
+
+   The job pauses with "Paused: you worked in Photoshop…" when, with fresh input (under 1.5 s), the designer does one of these:
+   - types while Photoshop or Illustrator is in front,
+   - clicks inside the one that is in front,
+   - brings one to the front by hand.
+
+   Moving the mouse across a window is not a touch. The watch arms only after the designer has been outside Adobe, so it pauses once per visit and never right after Resume while they are still in the app.
 3. **Later:** an app lock and agent-named documents (`LUMORA_<job>_…`), from the two-monitor plan.
 
 ## Acceptance (this slice)

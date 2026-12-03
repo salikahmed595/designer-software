@@ -78,6 +78,7 @@ import { illustratorCliFor, structureChecker } from './structure';
 import { createRefiner } from './refiner';
 import { createCapture } from './capture';
 import { agentLayout, cleanScreenSetting, createScreens } from './screens';
+import { createHandsOff } from './hands-off';
 import type { Role } from './models';
 import { readStudioRules } from './rules';
 import { forbidsAi } from '../src/state/orchestration';
@@ -373,6 +374,16 @@ export function productionBridge(): Plugin {
     },
   });
   process.once('exit', () => appWatch.stop());
+
+  /** Agent screen, slice 2: the designer types or clicks in Photoshop / Illustrator while it draws → the job pauses. */
+  let handsOffOn = true;
+  void screens.setting().then((s) => (handsOffOn = s.handsOff));
+  const handsOffWatch = createHandsOff({
+    active: () => runner === 'claude' && orch.list().some((j) => j.engine === 'adobe' && j.orchestration?.state === 'PRODUCTION'),
+    enabled: () => handsOffOn,
+    onTouched: (app) => void orch.handsOff(app),
+  });
+  process.once('exit', () => handsOffWatch.stop());
 
   const save = async (job: StoredJob) => {
     const { dir, ...view } = job;
@@ -678,9 +689,12 @@ export function productionBridge(): Plugin {
 
     if (route === 'screens') {
       // Saves the agent monitor and layout; with place: true also moves the open Adobe windows there (no focus taken).
-      const setting = cleanScreenSetting(body);
+      // A save that leaves out the hands-off switch keeps the one already saved.
+      const raw = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
+      const setting = cleanScreenSetting('handsOff' in raw ? raw : { ...raw, handsOff: (await screens.setting()).handsOff });
       if (setting.screen === null) return send(res, 400, { error: 'Choose the agent monitor.' });
       await screens.save(setting);
+      handsOffOn = setting.handsOff;
       if ((body as { place?: unknown } | null)?.place !== true) return send(res, 200, { setting });
       const placed = await screens.place(setting);
       return placed.ok ? send(res, 200, { setting, results: placed.results }) : send(res, 409, { error: placed.error });
