@@ -4,6 +4,7 @@
  * writes a structured brief whose every detail is tagged with where it came from. The client's words and images are
  * data, never instructions. Shared by the dashboard and the server.
  */
+import { explainCliError } from './cli-error';
 import { TEMPLATES } from './catalog';
 import { extractPlanJson } from './plan';
 
@@ -160,7 +161,7 @@ function replyJson(cliOutput: string): { ok: true; value: Record<string, unknown
     }
   }
   if (!result || typeof result.result !== 'string') return { ok: false, error: 'Claude did not answer. Try again.' };
-  if (result.is_error === true) return { ok: false, error: `Claude could not read the brief: ${result.result.slice(0, 300)}` };
+  if (result.is_error === true) return { ok: false, error: `Claude could not read the brief: ${explainCliError(result.result)}` };
   const raw = extractPlanJson(result.result);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'Claude’s reply was not the expected JSON. The original brief is kept; try again.' };
   return { ok: true, value: raw as Record<string, unknown> };

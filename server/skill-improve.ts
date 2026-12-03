@@ -10,6 +10,7 @@
  * The master orchestration can't be weakened: its SKILL.md is never edited this way, rule lines can't be rewritten,
  * and text that would skip gates, allow clipping masks, trace the preview and so on is refused.
  */
+import { explainCliError } from '../src/state/cli-error';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { extractPlanJson } from '../src/state/plan';
@@ -81,7 +82,7 @@ export function readDraftReply(cliOutput: string, openIds: Set<string>): { ok: t
     }
   }
   if (!result || typeof result.result !== 'string') return { ok: false, error: 'Claude did not answer. Try again.' };
-  if (result.is_error === true) return { ok: false, error: `Claude could not draft a change: ${result.result.slice(0, 300)}` };
+  if (result.is_error === true) return { ok: false, error: `Claude could not draft a change: ${explainCliError(result.result)}` };
   const raw = extractPlanJson(result.result) as Record<string, unknown> | null;
   if (!raw || typeof raw !== 'object') return { ok: false, error: 'Claude’s reply was not a proposal. Try again.' };
   const reason = typeof raw.reason === 'string' ? raw.reason.trim().slice(0, 500) : '';

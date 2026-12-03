@@ -6,6 +6,7 @@
  * A plan always comes from an untrusted place (the model's reply or the browser), so parsePlan checks and trims
  * every field. Client text never goes into the planner's instructions: it is written to brief.json and read as data.
  */
+import { explainCliError } from './cli-error';
 import { ART_STYLES } from './styles';
 import type { ProductionJob } from './production';
 import { engineOf } from './engines';
@@ -176,7 +177,7 @@ export function readPlanReply(cliOutput: string): Parsed {
     }
   }
   if (!reply || typeof reply.result !== 'string') return { ok: false, error: 'Claude did not answer. Try again.' };
-  if (reply.is_error === true) return { ok: false, error: `Claude could not make the plan: ${reply.result.slice(0, 300)}` };
+  if (reply.is_error === true) return { ok: false, error: `Claude could not make the plan: ${explainCliError(reply.result)}` };
   const raw = extractPlanJson(reply.result);
   if (!raw) return { ok: false, error: 'Claude’s reply was not a plan. Try again.' };
   const parsed = parsePlan(raw);
