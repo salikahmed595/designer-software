@@ -204,6 +204,7 @@ describe('Reconnect: a slow cold start (slice A, found on this PC)', () => {
     const r = await reconnectAdobe({ claudeBin: 'claude', roots: ['D:/'], registered: { photoshop: 'ps.exe', illustrator: 'ai.exe' }, exec });
     expect(infos).toBe(1);
     expect(r.ok).toBe(false);
-    expect(r.lights[0]).toMatchObject({ light: 'amber', reason: expect.stringMatching(/Server execution failed\. Open Photoshop yourself, wait until it has loaded, then press Reconnect\./) });
+    // a startup warning (e.g. Photoshop's "graphics processor is incompatible" check) blocks the connection until it is closed
+    expect(r.lights[0]).toMatchObject({ light: 'amber', reason: expect.stringMatching(/Server execution failed\. Open Photoshop yourself, close any startup warning in it \(tick "Do not show again"\), then press Reconnect\./) });
   });
 });

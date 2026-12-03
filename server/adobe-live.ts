@@ -85,7 +85,7 @@ export async function reconnectAdobe(opts: { claudeBin: string; roots: string[];
         reply = await exec(command, ['--json', 'app', 'info']);
         got = parseInfo(r.app, reply.code, reply.stdout);
       }
-      const hint = wasOpen ? `Close any dialog in ${APP_LABEL[r.app]} (or restart it), then press Reconnect.` : `Open ${APP_LABEL[r.app]} yourself, wait until it has loaded, then press Reconnect.`;
+      const hint = wasOpen ? `Close any dialog in ${APP_LABEL[r.app]} (or restart it), then press Reconnect.` : `Open ${APP_LABEL[r.app]} yourself, close any startup warning in it (tick "Do not show again"), then press Reconnect.`;
       answered[r.app] = got.ok ? got : { ok: false, message: `${got.message.replace(/\s*$/, '')} ${hint}` };
     }
     running = await runningApps(exec);
