@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "order": "UP-502",
+  "clientAlias": "client-UP502",
+  "item": {
+    "portalName": "Emote Static",
+    "quantity": 3
+  },
+  "saleKind": "upsell",
+  "brief": {
+    "idea": "make the three emotes feel like a little collection, with each character showing a different personality. The client specifically wants three named characters: give each an expression that fits that character and is fun and useful in everyday chat.",
+    "platform": "",
+    "characterAndPose": "Characters (all from existing shows or films; fan art): Rias Gremory (from High School DxD), Godzilla, Natsu Dragneel (from Fairy Tail).\nExpressions (quantity 3):\n1. Rias Gremory: Cheeky Blush\n2. Godzilla: Tiny Angry Rage\n3. Natsu Dragneel: Overexcited Hype",
+    "background": "",
+    "colourTheme": "",
+    "description": "",
+    "voiceNoteText": ""
+  },
+  "brandKit": {
+    "palette": [],
+    "fonts": [],
+    "exactText": "",
+    "logoFile": null
+  },
+  "references": [
+    {
+      "file": "refs/style-1.png",
+      "role": "style"
+    },
+    {
+      "file": "refs/other-1.jpg",
+      "role": "other"
+    },
+    {
+      "file": "refs/other-2.jpg",
+      "role": "other"
+    },
+    {
+      "file": "refs/character-1.jpg",
+      "role": "character"
+    },
+    {
+      "file": "refs/character-2.jpg",
+      "role": "character"
+    },
+    {
+      "file": "refs/other-3.jpg",
+      "role": "other"
+    },
+    {
+      "file": "refs/character-3.jpg",
+      "role": "character"
+    },
+    {
+      "file": "refs/other-4.jpg",
+      "role": "other"
+    }
+  ],
+  "source": {
+    "readAt": "2026-12-04T13:32:34Z",
+    "by": "testset"
+  }
+}
