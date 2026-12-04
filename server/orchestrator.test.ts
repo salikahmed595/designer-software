@@ -9,6 +9,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_CONCEPT_ATTEMPTS, type Verdict } from '../src/state/orchestration';
 import type { ProductionJob } from '../src/state/production';
+import { cleanSettings } from '../src/state/job-settings';
 import { mockConcept, mockCreate, mockPng, mockReviewFinal, mockVerify, type MockCreatorOptions } from './mock-runner';
 import { createOrchestrator, type CreatorRun, type FinalReviewRun, type OrchestratorDeps, type VerifierRun } from './orchestrator';
 import type { FinalReviewReply } from '../src/state/quality';
@@ -710,24 +711,65 @@ describe('stages → verification → final review → export', () => {
     expect(s.reviewRuns.at(-1)!.references.sort()).toEqual([path.join(refs, 'anime-cel', 'pro-1.png'), path.join(refs, 'pfp', 'pro-2.jpg')].sort());
   });
 
-  it('missing evidence blocks and asks a human; resuming runs again', async () => {
+  // Full real run 2026-12-04, finding 2: a run that stopped at its turn cap after one part left the other parts with
+  // no report; they were marked blocked and the designer had to resume just to have them drawn at all.
+  it('a part the run never reached stays not started; the next automatic run draws it, with no designer and no correction spent', async () => {
     let n = 0;
+    const corrections: string[][] = [];
     const s = setup({
-      runCreator: async (run) => mockCreate(run, n++ === 1 ? { skip: { asset: 'fox', stage: 'color' } } : {}),
+      runCreator: async (run) => {
+        s.creatorRuns.push(run);
+        corrections.push((await readJson(path.join(run.paths.production, 'job.json'))).corrections);
+        return mockCreate(run, n++ === 1 ? { skip: { asset: 'fox', stage: 'color' } } : {});
+      },
     });
     const id = await toConceptReview(s);
     await s.orch.approveConcept(id, 1);
     await s.orch.idle();
-    await gates(s, id);
+    await gates(s, id); // Gate 1 approved; run 2 skips the fox's colour stage; run 3 continues with it
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.history.some((h) => h.to === 'HUMAN_INTERVENTION_REQUIRED')).toBe(false);
+    expect(o.passApprovals.map((a) => a.pass)).toEqual(['comp', 'color', 'lineart']);
+    expect(o.registry.find((a) => a.id === 'fox')!.stages.color).toMatchObject({ status: 'passed', attempt: 0 });
+    // run 3 was told to continue with the part it had not reached
+    expect(s.creatorRuns[2].run).toBe(3);
+    expect(corrections[2].join('\n')).toMatch(/fox \/ Color: not started/i);
+    expect(state(s.orch, id)).toBe('FINAL_REVIEW');
+  });
+
+  it('a run stopped at the turn cap says so in the history and logs/runs.jsonl; the job’s cap goes to the drawing agent', async () => {
+    let n = 0;
+    const s = setup({
+      runCreator: async (run) => {
+        s.creatorRuns.push(run);
+        const first = n++ === 0;
+        const r = await mockCreate(run, first ? { skip: { asset: 'fox', stage: 'comp' } } : {});
+        return first ? { ...r, turnCap: 600 } : r;
+      },
+    });
+    const id = await toConceptReview(s);
+    expect((await s.orch.setSettings(id, { maxTurns: 600 })).ok).toBe(true);
+    expect((await s.orch.setSettings(id, { maxTurns: 20 })).ok).toBe(false);
+    expect((await s.orch.setSettings(id, { maxTurns: 600 })).ok).toBe(true);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect(s.creatorRuns[0].maxTurns).toBe(600);
+    expect(state(s.orch, id)).toBe('PASS_REVIEW'); // run 2 drew the fox; nobody had to step in
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.history.map((h) => h.reason).join('\n')).toMatch(/Run 1 stopped at the turn cap \(600 turns\); 1 part\(s\) not started continue in the next run/);
+    const log = (await fs.readFile(path.join(tmp, 'jobs', id, 'logs', 'runs.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+    expect(log[0]).toMatchObject({ run: 1, turnCap: 600, notStarted: ['fox'] });
+  });
+
+  it('a run that drew no part at all still asks a person (it would only repeat itself)', async () => {
+    const s = setup({ runCreator: async () => ({ exitCode: 1, account: null }) });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
     const o = s.orch.get(id)!.orchestration!;
     expect(o.state).toBe('HUMAN_INTERVENTION_REQUIRED');
-    expect(o.registry.find((a) => a.id === 'fox')!.stages.color).toMatchObject({ status: 'blocked', reason: expect.stringMatching(/No report/) });
-    expect(o.resumeTo).toBe('STAGE_CORRECTING');
-    expect((await s.orch.resume(id, 'Please do the colour stage')).ok).toBe(true);
-    await s.orch.idle();
-    expect(s.orch.get(id)!.orchestration!.passCandidate?.pass).toBe('color'); // back to Gate 2, not past it
-    await gates(s, id);
-    expect(state(s.orch, id)).toBe('FINAL_REVIEW');
+    expect(o.blocker).toMatch(/before it drew any part/);
+    expect(o.registry.every((a) => a.stages.comp.status === 'pending')).toBe(true);
   });
 
   // S6 first real run (2026-12-04): a stage blocked after its corrections was resumed by the designer with a note,
@@ -760,6 +802,90 @@ describe('stages → verification → final review → export', () => {
     expect(fails).toBe(3);
     expect(state(s.orch, id)).toBe('PASS_REVIEW');
     expect(s.orch.get(id)!.orchestration!.passCandidate?.pass).toBe('comp');
+  });
+
+  // Full real run 2026-12-04, finding 1: the designer's resume note (a change of scope) never reached the verifier.
+  it('the verifier gets the designer’s resume and gate notes, with the part a gate note is for', async () => {
+    let fails = 0;
+    const s = setup({
+      maxStageCorrections: 0,
+      runVerifier: async (run) => {
+        s.verifierRuns.push(run);
+        const verdicts: Verdict[] = run.items.map((i) => ({ asset: i.asset, stage: i.stage, pass: true, defects: [] }));
+        const fox = verdicts.find((x) => x.asset === 'fox' && x.stage === 'comp');
+        if (fox && fails < 1) {
+          fails++;
+          fox.pass = false;
+          fox.defects = ['[critical] fox: brief not met, the shards are missing. Expected: shards. Fix: draw shards'];
+        }
+        return { ok: true, verdicts };
+      },
+    });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect(state(s.orch, id)).toBe('HUMAN_INTERVENTION_REQUIRED');
+    expect((await s.orch.resume(id, 'Client agreed to drop the shards')).ok).toBe(true);
+    await s.orch.idle();
+    expect(state(s.orch, id)).toBe('PASS_REVIEW');
+    const after = s.verifierRuns.at(-1)!;
+    expect(after.decisions).toEqual([expect.objectContaining({ source: 'resume', asset: null, note: 'Client agreed to drop the shards' })]);
+    // a gate note for one part is kept with that part
+    expect((await s.orch.rejectPass(id, 'Keep the fox smaller, accepted by the client', undefined, { asset: 'fox' })).ok).toBe(true);
+    await s.orch.idle();
+    expect(s.verifierRuns.at(-1)!.decisions).toContainEqual(expect.objectContaining({ source: 'gate', asset: 'fox', note: 'Keep the fox smaller, accepted by the client' }));
+    expect(s.orch.get(id)!.orchestration!.designerDecisions).toHaveLength(2);
+  });
+
+  // Full real run 2026-12-04, finding 5: with a part blocked there was no way to approve the pass over the verifier,
+  // so the designer's fallback approval could not be carried out. The designer has the final say.
+  describe('the designer approves a pass over the verifier', () => {
+    const blockedFox = () => setup({
+      maxStageCorrections: 0,
+      runVerifier: async (run) => {
+        s0.verifierRuns.push(run);
+        return { ok: true, verdicts: run.items.map((i) => ({ asset: i.asset, stage: i.stage, pass: i.asset !== 'fox', defects: i.asset === 'fox' ? ['[critical] fox mouth: reads as lips. Expected: gum band. Fix: redraw'] : [] })) };
+      },
+    });
+    let s0: ReturnType<typeof setup>;
+
+    it('records who and why, passes the open stages and moves on to the gate even with a part blocked', async () => {
+      const s = s0 = blockedFox();
+      const id = await toConceptReview(s);
+      await s.orch.approveConcept(id, 1);
+      await s.orch.idle();
+      expect(state(s.orch, id)).toBe('HUMAN_INTERVENTION_REQUIRED');
+      expect(s.orch.get(id)!.orchestration!.registry.find((a) => a.id === 'fox')!.stages.comp.status).toBe('blocked');
+      // a short reason is required
+      expect(await s.orch.approveOverVerifier(id, '')).toMatchObject({ ok: false, status: 400 });
+      expect(await s.orch.approveOverVerifier(id, 'ok')).toMatchObject({ ok: false, status: 400 });
+      const r = await s.orch.approveOverVerifier(id, 'Client accepted the roar mouth as it is');
+      expect(r.ok).toBe(true);
+      const o = s.orch.get(id)!.orchestration!;
+      expect(o.state).toBe('PASS_REVIEW');
+      expect(o.passCandidate?.pass).toBe('comp');
+      expect(o.registry.find((a) => a.id === 'fox')!.stages.comp).toMatchObject({ status: 'passed', reason: expect.stringMatching(/designer over the verifier: Client accepted the roar mouth/) });
+      expect(o.overrides).toEqual([expect.objectContaining({ by: 'designer', note: 'Client accepted the roar mouth as it is', pass: 'comp', stages: ['fox / Colour comp'] })]);
+      expect(o.history.at(-1)).toMatchObject({ from: 'HUMAN_INTERVENTION_REQUIRED', to: 'PASS_REVIEW', actor: 'designer', reason: expect.stringMatching(/over the verifier/) });
+      expect(o.designerDecisions).toContainEqual(expect.objectContaining({ source: 'override', note: 'Client accepted the roar mouth as it is' }));
+      const saved = await readJson(path.join(tmp, 'jobs', id, 'approvals', 'override-1.json'));
+      expect(saved).toMatchObject({ by: 'designer', note: 'Client accepted the roar mouth as it is', pass: 'comp' });
+      // it only works where the job waits for the designer
+      expect(await s.orch.approveOverVerifier(id, 'Again please')).toMatchObject({ ok: false, status: 409 });
+      // the gate itself is still the designer's normal approval
+      expect((await s.orch.approvePass(id, o.passCandidate!.sha256)).ok).toBe(true);
+      await s.orch.idle();
+      expect(s.orch.get(id)!.orchestration!.passApprovals.map((a) => a.pass)).toEqual(['comp']);
+    });
+
+    it('is refused while the job is paused only by the usage limit or waits on an agent question', async () => {
+      const s = setup({ runCreator: async () => ({ exitCode: 1, account: null, limit: { kind: 'session', retryAt: null, message: 'limit' } }) });
+      const id = await toConceptReview(s);
+      await s.orch.approveConcept(id, 1);
+      await s.orch.idle();
+      expect(s.orch.get(id)!.orchestration!.limitPaused).toBe(true);
+      expect(await s.orch.approveOverVerifier(id, 'Approve it anyway')).toMatchObject({ ok: false, status: 409 });
+    });
   });
 
   it('a tool failure the agent reports is recorded as blocked with the exact reason', async () => {
@@ -1631,6 +1757,38 @@ describe('designer controls per job (slice B)', () => {
     const p = s.creatorRuns[0].prompt;
     expect(p).toContain('Locked palette (use only these colours): #FF6A1A, #111111');
     expect(p.indexOf('JOB SETTINGS')).toBeGreaterThan(p.indexOf("DESIGNER'S GOAL"));
+  });
+
+  // Full real run 2026-12-04, finding 4: settings said 1120 × 1120, but the style contract said "2000 x 2000 px"
+  // (the job form's Square canvas), so artwork.psd came out at 2000.
+  it.each([
+    ['set when the job is made (intake confirm)', 'create'],
+    ['set later on the job', 'later'],
+  ] as const)('the canvas setting wins everywhere: contract, drawing prompt, job.json, blueprint, reviewers (%s)', async (_label, when) => {
+    const s = setup();
+    await s.orch.ready;
+    const settings = cleanSettings({ canvas: { width: 1120, height: 1120 } });
+    if (!settings.ok) throw new Error(settings.error);
+    const id = (await s.orch.create(JOB, when === 'create' ? settings.value : undefined)).id;
+    await s.orch.idle();
+    if (when === 'later') expect((await s.orch.setSettings(id, { canvas: { width: 1120, height: 1120 } })).ok).toBe(true);
+    const root = path.join(tmp, 'jobs', id);
+    expect((await readJson(path.join(root, 'plans', 'style_contract.json'))).size).toBe('1120 x 1120 px');
+    expect(s.orch.get(id)!.orchestration!.styleContract!.size).toBe('1120 x 1120 px');
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    await gates(s, id);
+    const job = await readJson(path.join(root, 'production', 'job.json'));
+    expect(job.size).toEqual({ width: 1120, height: 1120 });
+    expect(job.styleContract.size).toBe('1120 x 1120 px');
+    expect(job.blueprint.scale).toBe(1120 / 1024);
+    const prompt = s.creatorRuns[0].prompt;
+    expect(prompt).toContain('1120 × 1120 px');
+    expect(prompt).not.toMatch(/2000\s*[x×]\s*2000/);
+    expect(s.creatorRuns[0].job.canvas).toEqual({ width: 1120, height: 1120 });
+    expect(s.verifierRuns[0].contract!.size).toBe('1120 x 1120 px');
+    expect(reviewRuns.at(-1)!.size).toBe('1120 × 1120 px');
+    expect(reviewRuns.at(-1)!.contract!.size).toBe('1120 x 1120 px');
   });
 
   it('a skill override must be installed; once set, the next run draws with it', async () => {

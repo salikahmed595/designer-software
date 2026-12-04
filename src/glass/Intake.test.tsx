@@ -232,6 +232,15 @@ describe('Intake: the confirm screen', () => {
     });
   });
 
+  it('the designer can make only part of a multi-item order: the chosen part goes in the body', async () => {
+    const { posts } = serve();
+    const { user, onConfirmed } = await openPacket(/UP-502/);
+    await user.type(screen.getByLabelText(/make only part of this order/i), 'Only the 3 hype emotes');
+    await user.click(screen.getByRole('button', { name: /^confirm/i }));
+    await waitFor(() => expect(onConfirmed).toHaveBeenCalledWith('job-intake-1'));
+    expect(posts[0].body).toMatchObject({ subset: 'Only the 3 hype emotes' });
+  });
+
   it('asks for a style when none was proposed, and refuses a bad size, without sending', async () => {
     const { posts } = serve();
     const { user } = await openPacket(/F-7018/);

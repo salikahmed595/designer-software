@@ -137,6 +137,12 @@ function mouthState(text: string): 'open' | 'closed' | null {
   if (OPEN_MOUTH.test(rest)) return 'open';
   return negated ? 'closed' : null;
 }
+/** Words that make a part a utility part (effects, finishing, export, background), not a body part. */
+const UTILITY = new Set(['effects', 'effect', 'fx', 'vfx', 'sfx', 'finishing', 'finish', 'export', 'exports', 'background', 'backgrounds', 'bg', 'backdrop']);
+function isUtilityPart(name: string): boolean {
+  const last = (name.split('>').map((s) => s.trim()).filter(Boolean).pop() ?? '').toLowerCase();
+  return words(last).some((w) => UTILITY.has(w));
+}
 const HEAD_PACK = 'head-face-eyes';
 const MOUTH_PACK = 'mouth-teeth-tongue';
 const LADDER_PACK = 'stylisation-ladder';
@@ -170,6 +176,7 @@ function isWholeCharacter(name: string, lib: AnatomyLibrary): boolean {
  *   head-face-eyes if it still fits.
  * - Otherwise: the first body-part match, the species, the ladder, then any further part matches.
  * An asset that names no body part and no species (a background, steam puffs, a title) gets none.
+ * An effects, finishing, export or background part gets only the body parts its own name says ("Hand Effects").
  */
 export function pickAnatomy(asset: string | AnatomyAsset, ctx: { brief?: string | null; styleName?: string | null }, lib: AnatomyLibrary | null): AnatomyPack[] {
   if (!lib) return [];
@@ -183,7 +190,11 @@ export function pickAnatomy(asset: string | AnatomyAsset, ctx: { brief?: string 
   const species = ownSpecies[0] ?? (human || briefHuman ? undefined : firstMatches(lib.species, briefText)[0]) ?? null;
   const animal = species !== null && NON_HUMANOID.has(species) && !human;
   let order: Array<string | null | undefined>;
-  if (isWholeCharacter(name, lib)) {
+  if (isUtilityPart(name) && !isWholeCharacter(name, lib)) {
+    // Effects, finishing, export or background: only a body part its own name says ("Hand Effects"); the detail and the
+    // brief name the character it surrounds, not what this part draws (full real run 2026-12-04, finding 6a).
+    order = firstMatches(lib.parts, name);
+  } else if (isWholeCharacter(name, lib)) {
     const state = mouthState(own) ?? mouthState(ctx.brief ?? '');
     const mouth = state === 'open' ? MOUTH_PACK : null;
     order = animal ? [species, mouth, lib.ladder] : [HEAD_PACK, mouth, species, lib.ladder];

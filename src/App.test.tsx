@@ -83,7 +83,7 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
       return json({ pause: null, resumed: [] });
     }
     if (/\/jobs\/[a-z0-9]{12}\/live$/.test(url)) return opts.live ? json(opts.live) : json({ error: 'Not found.' }, 404);
-    const liveAct = /\/jobs\/([a-z0-9]{12})\/(pause|guide|answer|goal|rewind|redo|settings|pass\/reject)$/.exec(url);
+    const liveAct = /\/jobs\/([a-z0-9]{12})\/(pause|guide|answer|goal|rewind|redo|settings|pass\/reject|pass\/override)$/.exec(url);
     if (liveAct && init?.method === 'POST') {
       liveCalls.push({ action: liveAct[2], body: JSON.parse(String(init.body)) });
       return json({ job: jobs.find((j) => (j as { id: string }).id === liveAct[1]) });
@@ -1225,6 +1225,18 @@ describe('live studio on a job in production', () => {
     await user.click(within(q).getByLabelText(/save as a suggestion for 2d-pfp/i));
     await user.click(within(q).getByRole('button', { name: 'Off' }));
     await waitFor(() => expect(liveCalls).toContainEqual({ action: 'answer', body: { answer: 'Off', saveForSkill: true } }));
+  });
+
+  it('a blocked pass: the designer can approve it anyway, only with a note saying why', async () => {
+    const blockedJob = { ...askingJob, orchestration: { ...askingJob.orchestration, question: null, blocker: 'fox / Colour comp: still failing after 2 corrections' } };
+    const { user, liveCalls } = setup('claude', { jobs: [blockedJob], live });
+    const card = await openCard(user);
+    const needs = await within(card).findByRole('region', { name: 'Needs you' });
+    const approve = within(needs).getByRole('button', { name: 'Approve this pass anyway (designer decision)' });
+    expect(approve).toBeDisabled(); // a note is required
+    await user.type(within(needs).getByLabelText(/why you approve this pass anyway/i), 'Client accepted the new scope');
+    await user.click(approve);
+    await waitFor(() => expect(liveCalls).toContainEqual({ action: 'pass/override', body: { note: 'Client accepted the new scope' } }));
   });
 
   it('tell the agent, rewind to a checkpoint and edit the goal', async () => {

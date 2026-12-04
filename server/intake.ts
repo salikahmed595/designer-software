@@ -19,6 +19,7 @@ import { proposeIntake } from '../src/state/intake-pick';
 import { MORE_REF_ROLES, RATIOS, REF_ROLES, type Ratio, type RefRole } from '../src/state/flow';
 import { cleanSettings, type JobSettings } from '../src/state/job-settings';
 import { MAX_MORE_REF_BYTES, MAX_REFERENCE_BYTES } from '../src/state/production';
+import { MAX_REFINED } from '../src/state/brief-refine';
 
 /** intake.json holds at most 7 brief fields of 20,000 characters plus a little: anything far bigger is not a packet */
 const MAX_PACKET_BYTES = 1024 * 1024;
@@ -194,7 +195,7 @@ export function createIntake(deps: IntakeDeps) {
     const loaded = await readPacket(order, dir);
     if (!loaded.ok) return fail(loaded.status, loaded.error);
     const packet = loaded.packet;
-    const { styleId, ratio, engine, canvas, references, settings: overrides } = body.value;
+    const { styleId, ratio, engine, canvas, references, settings: overrides, subset } = body.value;
 
     const listed = new Set([...packet.references.map((r) => r.file), ...(packet.brandKit.logoFile ? [packet.brandKit.logoFile] : [])]);
     const notListed = references.find((r) => !listed.has(r.file));
@@ -215,6 +216,13 @@ export function createIntake(deps: IntakeDeps) {
     }
     // the engine goes to the job checks exactly as sent, so a wrong value is refused there instead of guessed
     const request = { ...attachReferenceImages(mapping.request, references, dataUrls), engine };
+    if (subset) {
+      // A multi-item order, one part made in this job (full real run 2026-12-04, finding 6b): the designer's scope leads
+      // the brief the AI reads first; the client's words stay below it as context only.
+      const scoped = scopeBrief(subset, request.refinedBrief ?? request.brief);
+      if (scoped.length > MAX_REFINED) return fail(400, `The brief with the chosen part is too long: ${scoped.length} characters, and Lumora keeps at most ${MAX_REFINED}.`);
+      request.refinedBrief = scoped;
+    }
     const made = await deps.submitJob(request, settings.value);
     const jobId = made.body.job?.id;
     if (made.status >= 300 || !jobId) return fail(made.status >= 400 ? made.status : 500, made.body.error ?? 'The job could not be made.');
@@ -243,6 +251,17 @@ interface Body {
   canvas: unknown;
   references: Array<{ file: string; role: RefRole }>;
   settings: Record<string, unknown>;
+  subset: string | null;
+}
+
+const SCOPE_HEADING = "## Scope for this job (the designer's choice; make only this)";
+/** The designer's chosen part of a multi-item order, put before the client's words. */
+function scopeBrief(subset: string, brief: string): string {
+  return `${SCOPE_HEADING}
+${subset}
+The rest of the order is context only: do not draw the other items.
+
+${brief}`;
 }
 
 /** The confirm body's shape. The values are checked again by cleanSettings and validateJobRequest. */
@@ -265,8 +284,14 @@ function checkBody(raw: unknown): { ok: true; value: Body } | { ok: false; error
     references.push({ file: r.file, role });
   }
   if (raw.settings !== undefined && raw.settings !== null && !isObj(raw.settings)) return { ok: false, error: 'The settings are not valid.' };
+  let subset: string | null = null;
+  if (raw.subset !== undefined && raw.subset !== null) {
+    const text = typeof raw.subset === 'string' ? raw.subset.trim() : '';
+    if (text.length < 3 || text.length > 500) return { ok: false, error: 'Say which part of the order this job makes in 3 to 500 characters, or leave it empty.' };
+    subset = text;
+  }
   return {
     ok: true,
-    value: { styleId: (raw.styleId as string | null | undefined) ?? null, ratio, engine: raw.engine, canvas: raw.canvas ?? null, references, settings: isObj(raw.settings) ? raw.settings : {} },
+    value: { styleId: (raw.styleId as string | null | undefined) ?? null, ratio, engine: raw.engine, canvas: raw.canvas ?? null, references, settings: isObj(raw.settings) ? raw.settings : {}, subset },
   };
 }

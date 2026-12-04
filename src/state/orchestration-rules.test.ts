@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_STAGE_CORRECTIONS, STAGES, applyStageReports, applyVerdicts, buildRegistry, conceptPrompt, conceptQa, forbidsAi,
-  newOrchestration, conceptSize, pngSize, readVerifierReply, registrySummary, styleContractFor, transition,
+  newOrchestration, conceptSize, pngSize, readVerifierReply, registrySummary, styleContractFor, transition, markExecuting, notStarted,
   type AssetRecord, type CheckedReport, type Orchestration, type Stage,
 } from './orchestration';
 
@@ -111,10 +111,26 @@ describe('stage evidence → registry (spec §8, §9)', () => {
 
   it('no skipping: a later stage cannot pass while an earlier one is not done', () => {
     const r = applyStageReports(reg(), { fox: { comp: passed('comp'), sketch: passed('sketch') } });
-    expect(r[0].stages.color.status).toBe('blocked');
-    expect(r[0].stages.color.reason).toMatch(/no report/i);
+    expect(r[0].stages.color.status).toBe('pending');
+    expect(r[0].stages.color.reason).toMatch(/not started/i);
     expect(r[0].stages.sketch.status).toBe('blocked');
     expect(r[0].stages.sketch.reason).toMatch(/earlier stage/i);
+  });
+
+  // Full real run 2026-12-04, finding 2: the run hit its turn cap after one part; the 5 parts it never reached were
+  // marked blocked ("No report for this stage"), so a designer had to step in just to have them drawn at all.
+  it('a stage the run never reached is not started (pending), not blocked, and keeps its correction budget', () => {
+    const fresh = markExecuting(reg(), ['comp']);
+    const r = applyStageReports(fresh, {}, ['comp']);
+    expect(r[0].stages.comp).toMatchObject({ status: 'pending', attempt: 0, reason: expect.stringMatching(/not started/i) });
+    expect(registrySummary(r, ['comp'])).toBe('needs_correction');
+    expect(notStarted(r, ['comp'])).toEqual(['fox']);
+    // a stage that was being corrected stays "correcting" with its defects; its attempt count is not spent
+    const correcting = applyVerdicts(applyStageReports(reg(), { fox: { comp: passed('comp') } }, ['comp']), [{ asset: 'fox', stage: 'comp', pass: false, defects: ['[major] fox ear: gap'] }]);
+    expect(correcting[0].stages.comp).toMatchObject({ status: 'correcting', attempt: 1 });
+    const again = applyStageReports(markExecuting(correcting, ['comp']), {}, ['comp']);
+    expect(again[0].stages.comp).toMatchObject({ status: 'correcting', attempt: 1, defects: ['[major] fox ear: gap'], reason: expect.stringMatching(/not started/i) });
+    expect(registrySummary(again, ['comp'])).toBe('needs_correction');
   });
 
   it('not applicable needs a real reason (verified N/A only with reason)', () => {

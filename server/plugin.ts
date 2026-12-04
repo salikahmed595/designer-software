@@ -25,6 +25,7 @@
  *   POST /api/production/jobs/:id/final/reject         {feedback}     correct, then review again
  *   POST /api/production/jobs/:id/pass/approve         {sha256}       Gates 1–3: approve this pass, go on to the next
  *   POST /api/production/jobs/:id/pass/reject          {feedback}     Gates 1–3: redo this pass with the notes
+ *   POST /api/production/jobs/:id/pass/override        {note}         the designer approves this pass over the verifier (who and why recorded)
  *   POST /api/production/jobs/:id/resume               {feedback?}    continue a job that needs a human
  *   POST /api/production/jobs/:id/cancel               {}             stop the job (and its agent)
  * Live studio (slice C):
@@ -639,7 +640,7 @@ export function productionBridge(): Plugin {
       return send(res, r.status, r.body);
     }
 
-    const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|pass\/approve|pass\/reject|final\/approve|final\/reject|resume|cancel|change|pause|guide|answer|goal|rewind|redo|settings)$/.exec(route);
+    const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|pass\/approve|pass\/reject|pass\/override|final\/approve|final\/reject|resume|cancel|change|pause|guide|answer|goal|rewind|redo|settings)$/.exec(route);
     const improve = /^(?:skills\/([a-z0-9][a-z0-9-]{0,63})\/(improve|rollback)|proposals\/([a-f0-9]{12})\/(approve|reject))$/.exec(route);
     const appFocus = /^apps\/(photoshop|illustrator)\/focus$/.exec(route);
     if (req.method !== 'POST' || (!action && !improve && !appFocus && intakeHit?.kind !== 'confirm' && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models', 'feedback', 'brief-presets', 'brief/analyse', 'brief/write', 'screens'].includes(route))) return handleFiles(req, res, route);
@@ -664,6 +665,8 @@ export function productionBridge(): Plugin {
         : what === 'concept/reject' ? await orch.rejectConcept(id, b.feedback)
         : what === 'pass/approve' ? await orch.approvePass(id, b.sha256)
         : what === 'pass/reject' ? await orch.rejectPass(id, b.feedback, undefined, { asset: b.asset, pin: b.pin })
+        // the designer's approval over the verifier: only this dashboard route calls it (local-only + origin checks above)
+        : what === 'pass/override' ? await orch.approveOverVerifier(id, b.note)
         : what === 'final/approve' ? await orch.approveFinal(id, b.version)
         : what === 'final/reject' ? await orch.rejectFinal(id, b.feedback)
         : what === 'resume' ? await orch.resume(id, b.feedback)

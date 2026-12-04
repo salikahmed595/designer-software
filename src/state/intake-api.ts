@@ -43,6 +43,11 @@ export interface IntakeConfirmBody {
   references: Array<{ file: string; role: RefRole }>;
   /** optional overrides of the mapped settings (palette, fonts, exactText…) */
   settings?: Partial<JobSettings>;
+  /**
+   * optional: the part of a multi-item order this job makes (3-500 characters), e.g. "Only the 3 hype emotes".
+   * It leads the brief as the designer's scope; the rest of the order stays as context only.
+   */
+  subset?: string | null;
 }
 
 export interface IntakeConfirmReply { jobId: string }

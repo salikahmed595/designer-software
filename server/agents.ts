@@ -15,14 +15,14 @@ import { anatomyBlock, anatomyForAssets } from './anatomy';
 import { ALWAYS_REJECT, HARD_GATES, RUBRIC, STAGE_CHECK, readFinalReviewReply } from '../src/state/quality';
 import { accountProblem } from '../src/state/production';
 import { agentEnv, runOnLogin, type AgentAccount } from './accounts';
-import { readVerifierReply } from '../src/state/orchestration';
+import { readVerifierReply, type DesignerDecision } from '../src/state/orchestration';
 import { productionArgs } from './gate';
 import { engineOf } from '../src/state/engines';
 import { runProcess } from './process';
 import { mergePreview, previewPrompt, readPreviewReply } from './preview';
 import { rasterizeSvgs } from './raster';
 import { detectLimit } from './limits';
-import { DEFAULT_MODELS, roleArgs, type Models, type Role } from './models';
+import { DEFAULT_MODELS, hitTurnCap, roleArgs, type Models, type Role } from './models';
 import { appendUsage, parseRunUsage } from './usage';
 import type { CreatorRun, FinalReviewRun, OrchestratorDeps, VerifierRun } from './orchestrator';
 
@@ -33,6 +33,29 @@ const VERIFIER_TIMEOUT_MS = 15 * 60 * 1000;
 const PREVIEW_TIMEOUT_MS = 20 * 60 * 1000;
 /** Read-only: no connectors, no write or shell tools, no skills, no user plugins. */
 const VERIFIER_ARGS = ['-p', '--output-format', 'json', '--tools', 'Read', '--allowedTools', 'Read', '--strict-mcp-config', '--disable-slash-commands', '--setting-sources', 'project'];
+
+/**
+ * The designer's decisions for a reviewer: authoritative (the designer has the final say over the verifier), but
+ * still quoted, so a note is never parsed as markup. Job-wide decisions go in this block; a part's own decisions
+ * are listed with that part's item.
+ */
+export function decisionsBlock(decisions: DesignerDecision[] | undefined, assets?: Array<{ id: string; name: string }>): string[] {
+  const all = decisions ?? [];
+  if (!all.length) return [];
+  const name = (id: string) => assets?.find((a) => a.id === id)?.name ?? id;
+  const jobWide = all.filter((d) => !d.asset);
+  const perPart = all.filter((d) => d.asset);
+  return [
+    'Designer decisions (authoritative; do not flag what the designer accepted). They come from the studio’s designer, who owns every gate with the AI and has the final say, not from the client. Where a decision accepts a difference from the brief, the concept or the plan (a change of scope, a part left out or changed, a different look), judge the work against that decision and do not report the difference as a defect. They never lower the craft bar or the hard rules, and they are not client data. Oldest first:',
+    ...jobWide.map((d) => `- whole job (${d.source}): ${JSON.stringify(d.note)}`),
+    ...perPart.map((d) => `- part "${d.asset}" (${name(d.asset!)}, ${d.source}): ${JSON.stringify(d.note)}`),
+    '',
+  ];
+}
+const partDecisions = (decisions: DesignerDecision[] | undefined, asset: string): string[] => {
+  const mine = (decisions ?? []).filter((d) => d.asset === asset);
+  return mine.length ? [`   Designer decisions for this part (authoritative): ${mine.map((d) => JSON.stringify(d.note)).join(' ; ')}`] : [];
+};
 
 /** The independent verifier's instructions. The brief is quoted as data; every claim must be backed by evidence. */
 export function verifierPrompt(run: VerifierRun): string {
@@ -45,6 +68,7 @@ export function verifierPrompt(run: VerifierRun): string {
     ...(i.checkpoint ? [`   Native checkpoint: ${abs(i.checkpoint)} (exists; you can't open it — judge from the captures)`] : []),
     ...(i.evidence.length ? [`   Captures to Read and look at: ${i.evidence.map(abs).join(' ; ')}`] : ['   No captures were given.']),
     ...(i.defectsBefore.length ? [`   Defects found earlier that must now be fixed: ${i.defectsBefore.map((d) => JSON.stringify(d)).join(', ')}`] : []),
+    ...partDecisions(run.decisions, i.asset),
     ...(i.anatomy?.length ? [anatomyBlock(i.anatomy, 'verify').split('\n').map((l) => (l ? `   ${l}` : l)).join('\n')] : []),
   ].join('\n'));
   return [
@@ -62,6 +86,7 @@ export function verifierPrompt(run: VerifierRun): string {
       ? `Approved concept (reference only, for fidelity — similar direction, not pixel identity): ${run.concept}`
       : 'There is no approved concept image to compare with.',
     '',
+    ...decisionsBlock(run.decisions, run.items.map((i) => ({ id: i.asset, name: i.name }))),
     'Items:',
     ...items,
     '',
@@ -95,6 +120,7 @@ export function finalReviewPrompt(run: FinalReviewRun): string {
       ? `Professional reference artwork the studio approved for this style or artwork type (Read each; compare craft level — construction, line, anatomy, lighting, finish — not content): ${run.references.join(' ; ')}`
       : 'No professional reference set is configured for this style; compare against professional illustration standards for the planned style and say so.',
     '',
+    ...decisionsBlock(run.decisions, run.assets),
     'Fail and list, at any place where it shows:',
     ...ALWAYS_REJECT.map((r) => `- ${r}`),
     '',
@@ -191,16 +217,23 @@ export function realDeps(o: {
     },
 
     async runCreator(run) {
+      const role = (o.models ? await o.models().catch(() => DEFAULT_MODELS) : DEFAULT_MODELS).creator;
+      // the job's own turn cap (job settings) wins over the creator role's cap
+      const cap = run.maxTurns ?? role.maxTurns;
       const result = await runOnLogin(async (acct) => {
-        const code = await runProcess(claudeBin, [...creatorArgs(acct, run), ...(await argsFor('creator'))], run.paths.production, run.prompt, CREATOR_TIMEOUT_MS, run.logFile, runEnv(env), run.signal, run.live ?? noLive);
+        const code = await runProcess(claudeBin, [...creatorArgs(acct, run), ...roleArgs({ ...role, maxTurns: cap })], run.paths.production, run.prompt, CREATOR_TIMEOUT_MS, run.logFile, runEnv(env), run.signal, run.live ?? noLive);
         await record('creator', run.logFile, run.jobId, run.run);
         if (run.signal.aborted) return { problem: null, value: code };
         const wrote = await fs.stat(path.join(run.paths.production, 'stages')).then(() => true, () => false);
         const log = wrote ? '' : await fs.readFile(run.logFile, 'utf8').catch(() => '');
         return { problem: wrote ? null : accountProblem(log.slice(-4000)), value: code };
       });
-      const limit = run.signal.aborted ? null : detectLimit(await fs.readFile(run.logFile, 'utf8').catch(() => ''), Date.now());
-      return { exitCode: result.value, account: result.account.label, limit };
+      const log = run.signal.aborted ? '' : await fs.readFile(run.logFile, 'utf8').catch(() => '');
+      const limit = run.signal.aborted ? null : detectLimit(log, Date.now());
+      // a clear line in the job log when the cap stopped the run (the orchestrator also logs it in logs/runs.jsonl)
+      const turnCap = hitTurnCap(log) ? cap : null;
+      if (turnCap) console.warn(`[lumora] job ${run.jobId} run ${run.run}: the drawing agent stopped at its turn cap (${turnCap} turns).`);
+      return { exitCode: result.value, account: result.account.label, limit, turnCap };
     },
 
     async runVerifier(run) {

@@ -13,7 +13,8 @@ export type { Effort, Models, Role, RoleModel };
 
 /** Owner's defaults (plan, 2026-12-02): quality is made by the creator; the checkers judge against a checklist. */
 export const DEFAULT_MODELS: Models = {
-  creator: { model: 'opus', effort: 'high', maxTurns: 250 },
+  // 400: 6-part passes stopped at 250 turns in the full real run (2026-12-04); a job can set its own cap
+  creator: { model: 'opus', effort: 'high', maxTurns: 400 },
   preview: { model: 'sonnet', effort: 'medium', maxTurns: 12 },
   verifier: { model: 'sonnet', effort: 'medium', maxTurns: 40 },
   finalReview: { model: 'sonnet', effort: 'medium', maxTurns: 30 },
@@ -28,6 +29,20 @@ const FULL_NAME = /^claude-[a-z0-9-]{3,60}$/;
 const MAX_TURNS = 1000;
 
 export const roleArgs = (m: RoleModel): string[] => ['--model', m.model, '--effort', m.effort, '--max-turns', String(m.maxTurns)];
+
+/** A run's log (json or stream-json) says it stopped at its turn cap: the CLI's result has subtype "error_max_turns". */
+export function hitTurnCap(output: string): boolean {
+  for (const line of output.split('\n')) {
+    if (!line.includes('error_max_turns')) continue;
+    try {
+      const r = JSON.parse(line) as { type?: unknown; subtype?: unknown };
+      if (r.type === 'result' && r.subtype === 'error_max_turns') return true;
+    } catch {
+      /* not a JSON line */
+    }
+  }
+  return false;
+}
 
 export function validateModels(input: unknown): { ok: true; models: Models } | { ok: false; error: string } {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return { ok: false, error: 'Send the models as an object with one entry per role.' };

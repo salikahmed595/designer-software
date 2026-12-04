@@ -191,6 +191,7 @@ function ConfirmForm({ order, data, onConfirmed }: { order: string; data: Intake
   const [problem, setProblem] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [subset, setSubset] = useState('');
 
   const sizeChanged = width !== (startW ? String(startW) : '') || height !== (startH ? String(startH) : '');
   const sizeLabel = sizeChanged ? 'changed by you' : proposal.size.source === FROM_BRIEF ? FROM_BRIEF : proposal.size.source === SUGGESTED ? SUGGESTED : 'not in the brief: please type a size';
@@ -225,8 +226,10 @@ function ConfirmForm({ order, data, onConfirmed }: { order: string; data: Intake
     if (!styleId) return setProblem('Choose an art style.');
     const c = canvas();
     if (!c.ok) return setProblem(`Width and height must be whole numbers from ${MIN_SIDE} to ${MAX_SIDE}, or both left empty.`);
+    const part = subset.trim();
+    if (part && (part.length < 3 || part.length > 500)) return setProblem('Say which part of the order this job makes in 3 to 500 characters, or leave it empty.');
     setProblem(null);
-    const body: IntakeConfirmBody = { styleId, ratio, engine, canvas: c.value, references: used };
+    const body: IntakeConfirmBody = { styleId, ratio, engine, canvas: c.value, references: used, ...(part ? { subset: part } : {}) };
     setBusy(true);
     try {
       const r = await call<IntakeConfirmReply>(`${orderUrl(order)}/confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -262,6 +265,9 @@ function ConfirmForm({ order, data, onConfirmed }: { order: string; data: Intake
           ))}
         </dl>
         {mapping.briefSplit && <p className="mt-3 text-[13px] muted">The brief is long: the job gets the full text as its refined brief.</p>}
+        <label htmlFor="intake-subset" className="sub-label">Make only part of this order (optional)</label>
+        <textarea id="intake-subset" className="field" rows={2} maxLength={500} placeholder="For example: only the 3 hype emotes" value={subset} onChange={(e) => { setSubset(e.target.value); setProblem(null); }} />
+        <p className="mt-1 text-[13px] muted">Leave empty to make the whole order. The rest of the order stays with the job as context only.</p>
       </section>
 
       <fieldset className="glass panel" aria-labelledby="intake-style-h">
