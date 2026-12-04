@@ -12,7 +12,7 @@ import { LiveStudio, type LiveAction } from './LiveJob';
 import { appFor, engineOf } from '../state/engines';
 import { GateFeedback, JobSettingsPanel } from './JobControls';
 
-export type JobAction = 'concept/approve' | 'concept/reject' | 'pass/approve' | 'pass/reject' | 'final/approve' | 'final/reject' | 'resume' | 'cancel' | 'change' | 'settings' | LiveAction;
+export type JobAction = 'concept/approve' | 'concept/reject' | 'pass/approve' | 'pass/reject' | 'final/approve' | 'final/reject' | 'resume' | 'pass/override' | 'cancel' | 'change' | 'settings' | LiveAction;
 export type Act = (id: string, action: JobAction, body?: Record<string, unknown>) => Promise<void>;
 
 const PHASES = ['Brief', 'Concept', 'Production', 'Review', 'Delivery'] as const;
@@ -138,6 +138,10 @@ export function OrchestratedJob({ job, act }: { job: JobView & { orchestration: 
           <p role="alert">{o.blocker}</p>
           <Feedback label="Note for the next attempt (optional)" button="Resume" onSend={(feedback) => run('resume', { feedback })} />
           <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run('resume', {})}>Resume without a note</button>
+          {o.resumeTo === 'STAGE_CORRECTING' && !o.limitPaused && o.concept.locked && (
+            // The designer has the final say over the verifier: approve the pass with the open parts and a required note.
+            <Feedback label="Why you approve this pass anyway (required)" button="Approve this pass anyway (designer decision)" onSend={(note) => run('pass/override', { note })} />
+          )}
         </section>
       )}
 

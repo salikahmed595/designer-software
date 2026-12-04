@@ -837,6 +837,57 @@ describe('stages → verification → final review → export', () => {
     expect(s.orch.get(id)!.orchestration!.designerDecisions).toHaveLength(2);
   });
 
+  // Full real run 2026-12-04, finding 5: with a part blocked there was no way to approve the pass over the verifier,
+  // so the designer's fallback approval could not be carried out. The designer has the final say.
+  describe('the designer approves a pass over the verifier', () => {
+    const blockedFox = () => setup({
+      maxStageCorrections: 0,
+      runVerifier: async (run) => {
+        s0.verifierRuns.push(run);
+        return { ok: true, verdicts: run.items.map((i) => ({ asset: i.asset, stage: i.stage, pass: i.asset !== 'fox', defects: i.asset === 'fox' ? ['[critical] fox mouth: reads as lips. Expected: gum band. Fix: redraw'] : [] })) };
+      },
+    });
+    let s0: ReturnType<typeof setup>;
+
+    it('records who and why, passes the open stages and moves on to the gate even with a part blocked', async () => {
+      const s = s0 = blockedFox();
+      const id = await toConceptReview(s);
+      await s.orch.approveConcept(id, 1);
+      await s.orch.idle();
+      expect(state(s.orch, id)).toBe('HUMAN_INTERVENTION_REQUIRED');
+      expect(s.orch.get(id)!.orchestration!.registry.find((a) => a.id === 'fox')!.stages.comp.status).toBe('blocked');
+      // a short reason is required
+      expect(await s.orch.approveOverVerifier(id, '')).toMatchObject({ ok: false, status: 400 });
+      expect(await s.orch.approveOverVerifier(id, 'ok')).toMatchObject({ ok: false, status: 400 });
+      const r = await s.orch.approveOverVerifier(id, 'Client accepted the roar mouth as it is');
+      expect(r.ok).toBe(true);
+      const o = s.orch.get(id)!.orchestration!;
+      expect(o.state).toBe('PASS_REVIEW');
+      expect(o.passCandidate?.pass).toBe('comp');
+      expect(o.registry.find((a) => a.id === 'fox')!.stages.comp).toMatchObject({ status: 'passed', reason: expect.stringMatching(/designer over the verifier: Client accepted the roar mouth/) });
+      expect(o.overrides).toEqual([expect.objectContaining({ by: 'designer', note: 'Client accepted the roar mouth as it is', pass: 'comp', stages: ['fox / Colour comp'] })]);
+      expect(o.history.at(-1)).toMatchObject({ from: 'HUMAN_INTERVENTION_REQUIRED', to: 'PASS_REVIEW', actor: 'designer', reason: expect.stringMatching(/over the verifier/) });
+      expect(o.designerDecisions).toContainEqual(expect.objectContaining({ source: 'override', note: 'Client accepted the roar mouth as it is' }));
+      const saved = await readJson(path.join(tmp, 'jobs', id, 'approvals', 'override-1.json'));
+      expect(saved).toMatchObject({ by: 'designer', note: 'Client accepted the roar mouth as it is', pass: 'comp' });
+      // it only works where the job waits for the designer
+      expect(await s.orch.approveOverVerifier(id, 'Again please')).toMatchObject({ ok: false, status: 409 });
+      // the gate itself is still the designer's normal approval
+      expect((await s.orch.approvePass(id, o.passCandidate!.sha256)).ok).toBe(true);
+      await s.orch.idle();
+      expect(s.orch.get(id)!.orchestration!.passApprovals.map((a) => a.pass)).toEqual(['comp']);
+    });
+
+    it('is refused while the job is paused only by the usage limit or waits on an agent question', async () => {
+      const s = setup({ runCreator: async () => ({ exitCode: 1, account: null, limit: { kind: 'session', retryAt: null, message: 'limit' } }) });
+      const id = await toConceptReview(s);
+      await s.orch.approveConcept(id, 1);
+      await s.orch.idle();
+      expect(s.orch.get(id)!.orchestration!.limitPaused).toBe(true);
+      expect(await s.orch.approveOverVerifier(id, 'Approve it anyway')).toMatchObject({ ok: false, status: 409 });
+    });
+  });
+
   it('a tool failure the agent reports is recorded as blocked with the exact reason', async () => {
     const s = setup({ creator: { fail: { asset: 'background', stage: 'sketch', reason: 'Photoshop connector has no brush tool' } } });
     const id = await toConceptReview(s);

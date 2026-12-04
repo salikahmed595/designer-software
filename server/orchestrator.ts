@@ -24,7 +24,7 @@ import {
   approvePass as approvePassRule, passInfo, passStages, type Pass,
   buildRegistry, conceptPrompt, conceptQa, markExecuting, newOrchestration, conceptSize, openDefects, pngSize, registrySummary,
   reopenStages, styleContractFor, transition, unblock, viewStatus,
-  addDecision, notStarted,
+  addDecision, notStarted, stageDone, STAGE_LABEL as STAGE_NAME,
   type Actor, type CheckedReport, type ConceptQa, type ConceptVersion, type DesignerDecision, type JobState, type Orchestration, type Stage, type StyleContract, type Verdict,
 } from '../src/state/orchestration';
 import {
@@ -783,7 +783,8 @@ Where the designer's goal or answers differ from the approved preview, the goal 
   async function finalQa(rec: Rec, run: number, exitCode: number | null, conceptFile: string): Promise<void> {
     const p = rec.paths;
     const result = { exitCode };
-    move(rec, 'ASSEMBLY', 'server', 'Every asset passed every stage (or was verified not applicable)');
+    // (already in ASSEMBLY when the designer approved over the verifier)
+    if (rec.o.state !== 'ASSEMBLY') move(rec, 'ASSEMBLY', 'server', 'Every asset passed every stage (or was verified not applicable)');
     move(rec, 'FINAL_QA', 'server', 'Checking the master files, preview and provenance');
     const out = p.output;
     const has = async (f: string) => exists(path.join(out, f));
@@ -1139,6 +1140,69 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     return okView(rec);
   }
 
+  /**
+   * "Approve this pass anyway (designer decision)": the designer and the AI own every gate together and the designer
+   * has the final say over the verifier (owner decision, full real run 2026-12-04, finding 5). Only for a job that
+   * waits for the designer in production; a short note saying why is required. Every open stage of the pass is passed
+   * as the designer's decision (its findings are kept), the decision is recorded (status, history, approvals/), and the
+   * job goes on: to the gate of this pass, or after Gate 3 to the final checks. It is a designer action only: the HTTP
+   * route from the dashboard (local-only and origin checks) is its one caller; no agent can reach it.
+   */
+  async function approveOverVerifier(id: string, raw: unknown): Promise<ActionResult> {
+    const rec = find(id);
+    if (!rec) return fail(404, 'That job is not there.');
+    const note = cleanNote(raw, 500);
+    if (note.length < 3) return fail(400, 'Say in a few words why you approve this pass over the verifier.');
+    const o = rec.o;
+    if (o.state !== 'HUMAN_INTERVENTION_REQUIRED' || o.resumeTo !== 'STAGE_CORRECTING') return fail(409, 'Only a job that waits for you during drawing can be approved over the verifier.');
+    if (o.limitPaused) return fail(409, 'This job is paused on the usage limit, not on the verifier. It goes on by itself when the limit resets.');
+    if (o.question) return fail(409, 'The drawing agent asked you a question. Answer it first.');
+    const lockedVersion = o.concept.versions.find((v) => v.version === o.concept.locked?.version);
+    if (!o.concept.locked || !lockedVersion) return fail(409, 'There is no approved concept, so there is no pass to approve.');
+    const pass: Pass = o.pass ?? 'comp';
+    const preview = path.join(rec.paths.output, 'preview.png');
+    const hasPreview = await exists(preview);
+    // generated pixels in production break a hard rule that nobody approves over
+    const copies = await findConceptCopies(rec.paths.production, new Set(o.concept.versions.map((v) => v.sha256)));
+    if (copies.length > 0) return fail(409, `A copy of the AI concept is in the production folder (${copies.join(', ')}). That can't be approved; it must be removed first.`);
+    if (rec.o !== o) return fail(409, 'The job changed while this was being approved. Look again.');
+
+    const active = activeStages(pass);
+    const at = now();
+    const open = rec.o.registry.flatMap((a) => STAGES.filter((s) => active.includes(s) && !stageDone(a.stages[s].status)).map((s) => ({ asset: a.id, stage: s })));
+    const reason = `Approved by the designer over the verifier: ${note}`;
+    const registry = rec.o.registry.map((a) => ({
+      ...a,
+      stages: Object.fromEntries(STAGES.map((s) => [s, open.some((x) => x.asset === a.id && x.stage === s) ? { ...a.stages[s], status: 'passed' as const, reason } : a.stages[s]])) as typeof a.stages,
+    }));
+    const stages = open.map((x) => `${x.asset} / ${STAGE_NAME[x.stage]}`);
+    const record = { by: 'designer' as const, at, note, pass, stages };
+    const n = (rec.o.overrides?.length ?? 0) + 1;
+    await writeJson(path.join(rec.paths.approvals, `override-${n}.json`), { ...record, gate: pass === 'done' ? 'Final checks' : passInfo(pass).gate });
+    rec.o = addDecision({ ...rec.o, registry, overrides: [...(rec.o.overrides ?? []), record], blocker: null, resumeTo: null, corrections: [] }, { at, source: 'override', asset: null, pass, note });
+    await writeJson(path.join(rec.paths.plans, 'asset_registry.json'), registry);
+    const why = `Approved over the verifier by the designer${stages.length ? ` (${stages.length} open stage${stages.length === 1 ? '' : 's'}: ${stages.slice(0, 6).join(', ')})` : ''}: ${note}`;
+    if (pass === 'done') {
+      move(rec, 'ASSEMBLY', 'designer', why);
+      await save(rec);
+      track(() => finalQa(rec, rec.o.productionRuns, 0, lockedVersion.file), rec);
+      return okView(rec);
+    }
+    if (!hasPreview) {
+      // nothing to look at yet: one run exports the preview of this pass (the approved stages stay passed)
+      move(rec, 'STAGE_CORRECTING', 'designer', why);
+      rec.o = { ...rec.o, corrections: ['The designer approved this pass over the verifier. Export production/output/preview.png of the whole canvas; change nothing else.'], runBase: rec.o.productionRuns };
+      await save(rec);
+      enqueue(rec);
+      return okView(rec);
+    }
+    rec.hasPreview = true;
+    rec.o = { ...rec.o, passCandidate: { pass, sha256: await sha256File(preview), createdAt: now() } };
+    move(rec, 'PASS_REVIEW', 'designer', `${why} — ${passInfo(pass).gate}`, ['production/output/preview.png', `approvals/override-${n}.json`]);
+    await save(rec);
+    return okView(rec);
+  }
+
   /** Leaves HUMAN_INTERVENTION_REQUIRED for where the job stopped. The server does this only for a limit pause. */
   async function continueJob(rec: Rec, note: string, actor: 'designer' | 'server'): Promise<void> {
     const to = rec.o.resumeTo ?? 'STAGE_CORRECTING';
@@ -1414,7 +1478,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
   return {
     ready,
     create,
-    approveConcept, rejectConcept, approvePass, rejectPass, approveFinal, rejectFinal, resume, cancel, resumeAfterLimit, requestChange,
+    approveConcept, rejectConcept, approvePass, rejectPass, approveFinal, rejectFinal, resume, cancel, resumeAfterLimit, requestChange, approveOverVerifier,
     get: (id: string): JobView | undefined => {
       const rec = find(id);
       return rec ? view(rec) : undefined;
