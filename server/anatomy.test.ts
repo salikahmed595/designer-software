@@ -33,6 +33,16 @@ describe('pickAnatomy: which anatomy packs an asset gets', () => {
     }
   });
 
+  it('effects, finishing, export and background parts get no packs unless their own name says a body part', () => {
+    const ctx = { brief: 'a roaring chibi Godzilla emote', styleName: 'Chibi' };
+    expect(pickAnatomy({ name: 'Rage Effects', detail: 'stomp lines around the legs, godzilla breath' }, ctx, FIXTURE)).toEqual([]);
+    expect(pickAnatomy({ name: 'Finishing and Export', detail: 'final pass on the hands and eyes, export PNG' }, ctx, FIXTURE)).toEqual([]);
+    expect(pickAnatomy({ name: 'Background', detail: 'a city the dragon stomps through' }, ctx, FIXTURE)).toEqual([]);
+    expect(pickAnatomy({ name: 'Emote > FX', detail: 'mouth glow' }, ctx, FIXTURE)).toEqual([]);
+    // the name says a body part: that part only, no species read from the detail or the brief
+    expect(names(pickAnatomy({ name: 'Hand Effects', detail: 'godzilla claws glowing, legs shaking' }, ctx, FIXTURE))).toEqual(['hands']);
+  });
+
   it('only gives packs that exist, and nothing without a library', () => {
     const noLadder: AnatomyLibrary = { ...FIXTURE, ladder: null, packs: { ...FIXTURE.packs } };
     delete noLadder.packs['stylisation-ladder'];

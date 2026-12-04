@@ -397,6 +397,21 @@ describe('POST intake/<order>/confirm', () => {
     expect(s?.exactText).toBe('HYPE');
   });
 
+  it('the designer can make only part of a multi-item order: the subset leads the brief, the rest is context', async () => {
+    await writePacket('UP-502', up502(), up502Refs());
+    const r = await call('POST', 'intake/UP-502/confirm', { body: confirmBody({ subset: 'Only the 3 hype emotes; not the sub badges' }) });
+    expect(r.status).toBe(201);
+    const stored = JSON.parse(await fs.readFile(path.join(jobsDir, r.json.jobId, 'brief', 'job.json'), 'utf8'));
+    expect(stored.refinedBrief).toMatch(/^## Scope for this job \(the designer's choice; make only this\)\nOnly the 3 hype emotes; not the sub badges\n/);
+    expect(stored.refinedBrief).toMatch(/do not draw the other items/i);
+    expect(stored.refinedBrief).toMatch(/Rias Gremory/); // the client's words are kept, as context
+    for (const subset of ['no', 42, 'x'.repeat(501)]) {
+      const bad = await call('POST', 'intake/UP-502/confirm', { body: confirmBody({ subset: subset as string }) });
+      expect(bad.status).toBe(400);
+      expect(bad.json.error).toMatch(/part of the order/i);
+    }
+  });
+
   it('the server still decides the skill: a skill override is ignored', async () => {
     await writePacket('UP-502', up502(), up502Refs());
     const r = await call('POST', 'intake/UP-502/confirm', { body: confirmBody({ settings: { skill: 'some-other-skill' } }) });
