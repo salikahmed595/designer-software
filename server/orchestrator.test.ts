@@ -12,7 +12,7 @@ import type { ProductionJob } from '../src/state/production';
 import { mockConcept, mockCreate, mockPng, mockReviewFinal, mockVerify, type MockCreatorOptions } from './mock-runner';
 import { createOrchestrator, type CreatorRun, type FinalReviewRun, type OrchestratorDeps, type VerifierRun } from './orchestrator';
 import type { FinalReviewReply } from '../src/state/quality';
-import { FIXTURE } from './anatomy.fixture';
+import { FIXTURE, pack } from './anatomy.fixture';
 import { loadAnatomyLibrary, type AnatomyLibrary } from './anatomy';
 
 const JOB: ProductionJob = {
@@ -1743,6 +1743,30 @@ describe('anatomy packs per asset', () => {
     expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
     await s.orch.idle();
     for (const n of all) expect(s.creatorRuns[0].prompt).toContain(lib.packs[n].card);
+  });
+
+  it('G3: the drawing run anatomy block is capped at 40,000 chars, cutting whole packs, and verifier cuts are logged', async () => {
+    const big = (n: string, defects?: string) => pack(n, Array.from({ length: 20 }, (_, i) => `- ${n} rule ${i} ${'x'.repeat(90)}`).join('\n'), defects);
+    const longDefects = Array.from({ length: 30 }, (_, i) => `- check ${i} ${'x'.repeat(60)}`).join('\n');
+    const parts = Array.from({ length: 20 }, (_, i) => `part${i}`);
+    const lib: AnatomyLibrary = {
+      packs: Object.fromEntries([...parts.map((n) => [n, big(n)] as const), ['mouth-teeth-tongue', big('mouth-teeth-tongue', longDefects)] as const, ['stylisation-ladder', big('stylisation-ladder')] as const]),
+      parts: { ...Object.fromEntries(parts.map((n) => [n, [n]])), mouth: ['mouth-teeth-tongue'] },
+      species: {},
+      ladder: 'stylisation-ladder',
+    };
+    const s = setup({ anatomy: () => lib });
+    const job: ProductionJob = { ...JOB, brief: 'A sticker sheet', plan: { ...JOB.plan!, parts: [...parts, 'mouth'].map((name) => ({ name, app: 'Illustrator' as const, detail: '' })) } };
+    const id = await toConceptReview(s, job);
+    expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
+    await s.orch.idle();
+    const prompt = s.creatorRuns[0].prompt;
+    const block = prompt.slice(prompt.indexOf('Anatomy packs per asset:'));
+    expect(block.length).toBeLessThanOrEqual(40000);
+    expect(block).not.toContain('[stylisation-ladder]');
+    const notes = ((await readJson(path.join(tmp, 'jobs', id, 'status.json'))).orchestration.anatomyNotes ?? []).join('\n');
+    expect(notes).toMatch(/Drawing run 1: .*stylisation-ladder/);
+    expect(notes).toMatch(/Verifier.*mouth-teeth-tongue/);
   });
 
   it('a job without an anatomy library, or with no matching asset, works as before', async () => {

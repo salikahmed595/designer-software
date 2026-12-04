@@ -80,7 +80,7 @@
     "hair-neck": {
       "file": "packs/hair-neck.json",
       "source": "hair-neck.md",
-      "sourceSha": "9fb496b740feebd6d871143437656b55d56c2c19b273f026f213e6b33fc17855"
+      "sourceSha": "f1e438aa716ed7937db5868a38acf733407f3cfb35de6bbf2bbb664c60d46581"
     },
     "hands": {
       "file": "packs/hands.json",
@@ -90,7 +90,7 @@
     "head-face-eyes": {
       "file": "packs/head-face-eyes.json",
       "source": "head-face-eyes.md",
-      "sourceSha": "eae76defb4442d4b7cece217e43970e858ff88f2faa88b2a4d0e817d38629962"
+      "sourceSha": "e1affda84e8daac1e0408bcb87badf3a96d779ad7f0c6e9b08fd80088c647df2"
     },
     "holding-objects-and-groups": {
       "file": "packs/holding-objects-and-groups.json",
@@ -100,7 +100,7 @@
     "hoofed-animals": {
       "file": "packs/hoofed-animals.json",
       "source": "species/hoofed-animals.md",
-      "sourceSha": "9f9b065a4012f15e41c26d5274f5f8b648f969fe8d008552425c84e4cdf78909"
+      "sourceSha": "f40f7ee90d515071641535078ab005410b5881ed82df84b9f5214f8e3c2515bf"
     },
     "insects-spiders": {
       "file": "packs/insects-spiders.json",
@@ -619,7 +619,7 @@
       "insects-spiders"
     ],
     "camel": [
-      "hoofed-animals"
+      "creatures"
     ],
     "canine": [
       "canines"
@@ -724,7 +724,7 @@
       "reptiles-amphibians"
     ],
     "giraffe": [
-      "hoofed-animals"
+      "creatures"
     ],
     "goat": [
       "hoofed-animals"

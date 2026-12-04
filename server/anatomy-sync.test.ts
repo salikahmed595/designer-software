@@ -87,3 +87,15 @@ describe('npm run anatomy:sync', () => {
     expect(sync(src, '--out', out, '--check').status).not.toBe(0);
   });
 });
+
+describe('G3: camel and giraffe are creatures, not hoofed animals', () => {
+  it('maps camel and giraffe to creatures, horse still to hoofed-animals', async () => {
+    await fs.writeFile(path.join(src, 'species', 'hoofed-animals.md'), rule('Hoofed', '- hooves', '- hooves wrong (yes = defect)'));
+    await fs.writeFile(path.join(src, 'creatures.md'), rule('Creatures', '- tails', '- tail wrong (yes = defect)'));
+    expect(sync(src, '--out', out).status).toBe(0);
+    const index = await readJson(path.join(out, 'index.json'));
+    expect(index.species.camel).toEqual(['creatures']);
+    expect(index.species.giraffe).toEqual(['creatures']);
+    expect(index.species.horse).toEqual(['hoofed-animals']);
+  });
+});
