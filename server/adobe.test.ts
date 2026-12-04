@@ -14,7 +14,11 @@ describe('parseCheck', () => {
     expect(r.message).toMatch(/Install Adobe Photoshop 2023/);
   });
   it('explains a connector that could not run at all', () => {
-    expect(parseCheck('illustrator', null, '').message).toMatch(/Illustrator 2022 connector .* could not run/);
+    expect(parseCheck('illustrator', null, '').message).toMatch(/Illustrator 2024 connector .* could not run/);
+  });
+  it('keeps the app and version the connector reports (S6: it is Illustrator 2024 on this PC)', () => {
+    const reply = JSON.stringify({ ok: true, result: { ok: true, app: 'Adobe Illustrator 2024', message: 'Adobe Illustrator 2024 found.' } });
+    expect(parseCheck('illustrator', 0, reply)).toMatchObject({ ok: true, name: 'Illustrator 2024' });
   });
   it('never treats garbage output as success', () => {
     expect(parseCheck('illustrator', 0, 'hello').ok).toBe(false);
@@ -25,7 +29,13 @@ describe('adobeSummary', () => {
   it('is connected only when both 2023 apps pass', () => {
     const s = adobeSummary([{ app: 'photoshop', ok: true, message: '' }, { app: 'illustrator', ok: true, message: '' }]);
     expect(s.ok).toBe(true);
-    expect(s.detail).toMatch(/Photoshop 2023 and Illustrator 2022/);
+    expect(s.detail).toMatch(/Photoshop 2023 and Illustrator 2024/);
+  });
+  // S6 first real run (2026-12-04): this PC's connector drives Illustrator 2024, but the status line said 2022.
+  it('names the versions the connectors actually reported', () => {
+    const s = adobeSummary([{ app: 'photoshop', ok: true, message: '', name: 'Photoshop 2023' }, { app: 'illustrator', ok: true, message: '', name: 'Illustrator 2028' }]);
+    expect(s.detail).toMatch(/Photoshop 2023 and Illustrator 2028/);
+    expect(s.detail).not.toMatch(/2022|2024/);
   });
   it('lists what to install and asks for a restart', () => {
     const s = adobeSummary([{ app: 'photoshop', ok: true, message: '' }, { app: 'illustrator', ok: false, message: 'Install Adobe Illustrator 2022.' }]);
@@ -93,7 +103,7 @@ describe('ensureAdobe', () => {
     const { exec } = fakeExec((bin) => (bin === 'where' ? { code: 1, stdout: '' } : { code: 0, stdout: okReply('Adobe Photoshop 2023') }));
     const out = await ensureAdobe({ claudeBin: 'claude', roots: ['C:\\u'], registered: { photoshop: 'C:\\ps.exe' }, exec });
     expect(out.ok).toBe(false);
-    expect(out.detail).toMatch(/Illustrator 2022 connector \(cli-anything-illustrator\) is not installed/);
+    expect(out.detail).toMatch(/Illustrator 2024 connector \(cli-anything-illustrator\) is not installed/);
   });
 
   it('reports a missing 2023 app with the connector’s install message', async () => {

@@ -728,6 +728,38 @@ describe('stages → verification → final review → export', () => {
     expect(state(s.orch, id)).toBe('FINAL_REVIEW');
   });
 
+  // S6 first real run (2026-12-04): a stage blocked after its corrections was resumed by the designer with a note,
+  // but its attempt count stayed over the limit, so the very next failed verdict blocked it again at once
+  // ("Still failing after 2 corrections") — a designer resume bought exactly one try instead of a fresh budget.
+  it('a designer resume of a blocked stage gives it a fresh correction budget', async () => {
+    let fails = 0;
+    const s = setup({
+      maxStageCorrections: 1,
+      runVerifier: async (run) => {
+        const verdicts: Verdict[] = run.items.map((i) => ({ asset: i.asset, stage: i.stage, pass: true, defects: [] }));
+        const fox = verdicts.find((x) => x.asset === 'fox' && x.stage === 'comp');
+        if (fox && fails < 3) {
+          fails++;
+          fox.pass = false;
+          fox.defects = [`[major] fox claw ${fails}: not finished. Expected: a full claw. Fix: redraw claw ${fails}`];
+        }
+        return { ok: true, verdicts };
+      },
+    });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    // fail 1 → correction; fail 2 → over the limit of 1 → blocked, the designer is asked
+    expect(state(s.orch, id)).toBe('HUMAN_INTERVENTION_REQUIRED');
+    expect(s.orch.get(id)!.orchestration!.registry.find((a) => a.id === 'fox')!.stages.comp.status).toBe('blocked');
+    expect((await s.orch.resume(id, 'Finish the claws')).ok).toBe(true);
+    await s.orch.idle();
+    // fail 3 is the first failure of the new budget: corrected again, not blocked; then it passes and reaches Gate 1
+    expect(fails).toBe(3);
+    expect(state(s.orch, id)).toBe('PASS_REVIEW');
+    expect(s.orch.get(id)!.orchestration!.passCandidate?.pass).toBe('comp');
+  });
+
   it('a tool failure the agent reports is recorded as blocked with the exact reason', async () => {
     const s = setup({ creator: { fail: { asset: 'background', stage: 'sketch', reason: 'Photoshop connector has no brush tool' } } });
     const id = await toConceptReview(s);
