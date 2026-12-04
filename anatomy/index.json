@@ -27,6 +27,11 @@
       "source": "species/birds.md",
       "sourceSha": "6f62e9abd9ca68e77a9cc24f4ff4cfe0e6a6ef8417da15c3a125a99f7797914b"
     },
+    "body-types-ages": {
+      "file": "packs/body-types-ages.json",
+      "source": "body-types-ages.md",
+      "sourceSha": "945ebb657d813234a60d8a394f8477fdcd058c8a7e2a27989e4cb4cbaaa38963"
+    },
     "canines": {
       "file": "packs/canines.json",
       "source": "species/canines.md",
@@ -72,10 +77,15 @@
       "source": "species/felines.md",
       "sourceSha": "d69ac7b395eb7651aadaee63606091b25875033219f3bf6942d58a4748837d08"
     },
+    "hair-neck": {
+      "file": "packs/hair-neck.json",
+      "source": "hair-neck.md",
+      "sourceSha": "9fb496b740feebd6d871143437656b55d56c2c19b273f026f213e6b33fc17855"
+    },
     "hands": {
       "file": "packs/hands.json",
       "source": "hands.md",
-      "sourceSha": "4d4513884fd3ea1550954f705c8238ee966f6fcb900fd235a514b3a5ef88cc64"
+      "sourceSha": "d4ff58eaf23fe62ff29d7a0fc4f9398037b8f7e9a48f785bd9504669d1e222d2"
     },
     "head-face-eyes": {
       "file": "packs/head-face-eyes.json",
@@ -86,6 +96,11 @@
       "file": "packs/holding-objects-and-groups.json",
       "source": "holding-objects-and-groups.md",
       "sourceSha": "314edeca13f450d16c67a1074e326d0e121b0dcbeea3c9021d84de319ea90f3a"
+    },
+    "hoofed-animals": {
+      "file": "packs/hoofed-animals.json",
+      "source": "species/hoofed-animals.md",
+      "sourceSha": "9f9b065a4012f15e41c26d5274f5f8b648f969fe8d008552425c84e4cdf78909"
     },
     "insects-spiders": {
       "file": "packs/insects-spiders.json",
@@ -110,22 +125,22 @@
     "mouth-teeth-tongue": {
       "file": "packs/mouth-teeth-tongue.json",
       "source": "mouth-teeth-tongue.md",
-      "sourceSha": "0cb66a84384a08a710c3f907c8ded9d7c18476ab7b35cfb6994f82c4e2b41275"
+      "sourceSha": "f535f47a1edff80df0f129b56afe0fccba24bf68be40d7b108bb6c9f61443b03"
     },
     "poses-library": {
       "file": "packs/poses-library.json",
       "source": "poses-library.md",
-      "sourceSha": "2acf51bb075b50cd2ee2c19dd9cd9cdc61f56938f5c3529335900be6f4815c46"
+      "sourceSha": "bbc1d306cd5e47267a141c786061cde37b47ae958cfc2c1609c15e82cf155aaa"
     },
     "proportions": {
       "file": "packs/proportions.json",
       "source": "proportions.md",
-      "sourceSha": "962d6339f133b95c840f2a8daa14b6e077ac134666da25c8ad867d6ad48e4dcd"
+      "sourceSha": "a4e6bc077ca0772a1434336d19dfec3835d83f129be1377b860fe300b83bdcaa"
     },
     "reptiles-amphibians": {
       "file": "packs/reptiles-amphibians.json",
       "source": "species/reptiles-amphibians.md",
-      "sourceSha": "07a4d59654eb4225892ba9d95f5a68582226296736086f26aa984bc127d51ff8"
+      "sourceSha": "006798fe7427ffba50531ddecdebb7c71cc9dabd1ab9a85101e14dcf4542baa5"
     },
     "robots-objects": {
       "file": "packs/robots-objects.json",
@@ -150,7 +165,7 @@
     "stylisation-ladder": {
       "file": "packs/stylisation-ladder.json",
       "source": "stylisation-ladder.md",
-      "sourceSha": "0d2dbde5877416f4c89131213a5d1df6a3268831eb6f41b44319cadce25fade3"
+      "sourceSha": "3c350b0f145e5682b7ced1a8f9e42267a93d0a747c27943c5e6767e5da9798e8"
     },
     "walk-run-cycles": {
       "file": "packs/walk-run-cycles.json",
@@ -166,11 +181,29 @@
     "arm": [
       "arms-shoulders-torso"
     ],
+    "baby": [
+      "body-types-ages"
+    ],
+    "bangs": [
+      "hair-neck"
+    ],
+    "beard": [
+      "hair-neck"
+    ],
+    "bite": [
+      "mouth-teeth-tongue"
+    ],
+    "biting": [
+      "mouth-teeth-tongue"
+    ],
     "body": [
       "arms-shoulders-torso"
     ],
     "boot": [
       "feet-toes-footwear"
+    ],
+    "braid": [
+      "hair-neck"
     ],
     "brow": [
       "head-face-eyes"
@@ -180,6 +213,12 @@
     ],
     "chest": [
       "arms-shoulders-torso"
+    ],
+    "child": [
+      "body-types-ages"
+    ],
+    "chubby": [
+      "body-types-ages"
     ],
     "claw": [
       "hands"
@@ -207,6 +246,9 @@
     ],
     "elbow": [
       "arms-shoulders-torso"
+    ],
+    "elderly": [
+      "body-types-ages"
     ],
     "emotion": [
       "expressions"
@@ -258,10 +300,22 @@
     "forearm": [
       "arms-shoulders-torso"
     ],
+    "fringe": [
+      "hair-neck"
+    ],
+    "grandma": [
+      "body-types-ages"
+    ],
+    "grandpa": [
+      "body-types-ages"
+    ],
     "grasp": [
       "holding-objects-and-groups"
     ],
     "grin": [
+      "mouth-teeth-tongue"
+    ],
+    "grinning": [
       "mouth-teeth-tongue"
     ],
     "grip": [
@@ -272,6 +326,9 @@
     ],
     "gums": [
       "mouth-teeth-tongue"
+    ],
+    "hair": [
+      "hair-neck"
     ],
     "hand": [
       "hands"
@@ -306,11 +363,20 @@
     "jaw": [
       "mouth-teeth-tongue"
     ],
+    "kid": [
+      "body-types-ages"
+    ],
     "knee": [
       "legs-weight-balance"
     ],
     "lash": [
       "head-face-eyes"
+    ],
+    "laugh": [
+      "mouth-teeth-tongue"
+    ],
+    "laughing": [
+      "mouth-teeth-tongue"
     ],
     "leg": [
       "legs-weight-balance"
@@ -324,11 +390,23 @@
     "mane": [
       "creatures"
     ],
+    "moustache": [
+      "hair-neck"
+    ],
     "mouth": [
       "mouth-teeth-tongue"
     ],
+    "muscular": [
+      "body-types-ages"
+    ],
+    "mustache": [
+      "hair-neck"
+    ],
     "muzzle": [
       "ears-nose"
+    ],
+    "neck": [
+      "hair-neck"
     ],
     "nose": [
       "ears-nose"
@@ -348,11 +426,11 @@
     "paw": [
       "hands"
     ],
-    "plate": [
-      "creatures"
+    "petite": [
+      "body-types-ages"
     ],
-    "plates": [
-      "creatures"
+    "ponytail": [
+      "hair-neck"
     ],
     "pose": [
       "poses-library"
@@ -362,6 +440,12 @@
     ],
     "pupil": [
       "head-face-eyes"
+    ],
+    "roar": [
+      "mouth-teeth-tongue"
+    ],
+    "roaring": [
+      "mouth-teeth-tongue"
     ],
     "robe": [
       "clothing-folds"
@@ -375,14 +459,17 @@
     "sandal": [
       "feet-toes-footwear"
     ],
-    "scale": [
-      "creatures"
-    ],
     "scales": [
       "creatures"
     ],
     "scarf": [
       "clothing-folds"
+    ],
+    "scream": [
+      "mouth-teeth-tongue"
+    ],
+    "screaming": [
+      "mouth-teeth-tongue"
     ],
     "shirt": [
       "clothing-folds"
@@ -392,6 +479,12 @@
     ],
     "shoulder": [
       "arms-shoulders-torso"
+    ],
+    "shout": [
+      "mouth-teeth-tongue"
+    ],
+    "shouting": [
+      "mouth-teeth-tongue"
     ],
     "skirt": [
       "clothing-folds"
@@ -420,6 +513,9 @@
     "tail": [
       "creatures"
     ],
+    "teen": [
+      "body-types-ages"
+    ],
     "teeth": [
       "mouth-teeth-tongue"
     ],
@@ -428,6 +524,9 @@
     ],
     "thumb": [
       "hands"
+    ],
+    "toddler": [
+      "body-types-ages"
     ],
     "toe": [
       "legs-weight-balance",
@@ -462,6 +561,12 @@
     ],
     "wrist": [
       "hands"
+    ],
+    "yawn": [
+      "mouth-teeth-tongue"
+    ],
+    "yawning": [
+      "mouth-teeth-tongue"
     ]
   },
   "species": {
@@ -504,11 +609,17 @@
     "bug": [
       "insects-spiders"
     ],
+    "bull": [
+      "hoofed-animals"
+    ],
     "bunny": [
       "small-mammals"
     ],
     "butterfly": [
       "insects-spiders"
+    ],
+    "camel": [
+      "hoofed-animals"
     ],
     "canine": [
       "canines"
@@ -528,6 +639,9 @@
     "corgi": [
       "canines"
     ],
+    "cow": [
+      "hoofed-animals"
+    ],
     "crab": [
       "sea-creatures"
     ],
@@ -543,6 +657,9 @@
     "cyborg": [
       "robots-objects"
     ],
+    "deer": [
+      "hoofed-animals"
+    ],
     "demon": [
       "fantasy-humanoids"
     ],
@@ -557,6 +674,9 @@
     ],
     "dolphin": [
       "sea-creatures"
+    ],
+    "donkey": [
+      "hoofed-animals"
     ],
     "dragon": [
       "dragons"
@@ -603,6 +723,12 @@
     "gecko": [
       "reptiles-amphibians"
     ],
+    "giraffe": [
+      "hoofed-animals"
+    ],
+    "goat": [
+      "hoofed-animals"
+    ],
     "goblin": [
       "fantasy-humanoids"
     ],
@@ -620,6 +746,9 @@
     ],
     "hedgehog": [
       "small-mammals"
+    ],
+    "horse": [
+      "hoofed-animals"
     ],
     "husky": [
       "canines"
@@ -645,6 +774,9 @@
     "kitty": [
       "felines"
     ],
+    "lamb": [
+      "hoofed-animals"
+    ],
     "leopard": [
       "felines"
     ],
@@ -665,6 +797,9 @@
     ],
     "monster": [
       "creatures"
+    ],
+    "moose": [
+      "hoofed-animals"
     ],
     "moth": [
       "insects-spiders"
@@ -699,8 +834,14 @@
     "phoenix": [
       "birds"
     ],
+    "pig": [
+      "hoofed-animals"
+    ],
     "pigeon": [
       "birds"
+    ],
+    "pony": [
+      "hoofed-animals"
     ],
     "pup": [
       "canines"
@@ -720,6 +861,9 @@
     "raven": [
       "birds"
     ],
+    "reindeer": [
+      "hoofed-animals"
+    ],
     "reptile": [
       "reptiles-amphibians"
     ],
@@ -734,6 +878,9 @@
     ],
     "shark": [
       "sea-creatures"
+    ],
+    "sheep": [
+      "hoofed-animals"
     ],
     "shiba": [
       "canines"
@@ -774,6 +921,9 @@
     "turtle": [
       "reptiles-amphibians"
     ],
+    "unicorn": [
+      "hoofed-animals"
+    ],
     "vampire": [
       "fantasy-humanoids"
     ],
@@ -785,6 +935,9 @@
     ],
     "wyvern": [
       "dragons"
+    ],
+    "zebra": [
+      "hoofed-animals"
     ]
   },
   "ladder": "stylisation-ladder",
