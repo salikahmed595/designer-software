@@ -93,6 +93,7 @@ const DOCK_APPS = ['Photoshop', 'Illustrator'] as const;
 const DRAWING_STATES = new Set<string>(['PRODUCTION', 'STAGE_VERIFYING', 'STAGE_CORRECTING', 'ASSEMBLY', 'FINAL_QA', 'EXPORTING']);
 import type { Role } from './models';
 import { readStudioRules } from './rules';
+import { loadAnatomyLibrary } from './anatomy';
 import { forbidsAi } from '../src/state/orchestration';
 import { ensureDesignAssets } from './assets';
 import {
@@ -249,6 +250,8 @@ export function productionBridge(): Plugin {
     jobsDir,
     referencesDir: path.resolve(process.env.LUMORA_REFERENCES_DIR ?? 'production/references'),
     studioRules: () => readStudioRules(path.resolve(process.env.LUMORA_RULES_FILE ?? 'production/rules.md')),
+    // the anatomy packs committed in anatomy/ (npm run anatomy:sync); read per job, frozen into it
+    anatomy: () => loadAnatomyLibrary(path.resolve(process.env.LUMORA_ANATOMY_DIR ?? 'anatomy')),
     maxStageCorrections: maxStageCorrections(process.env),
     canRun: () => runner !== 'off',
     paused: () => limits.paused(),
