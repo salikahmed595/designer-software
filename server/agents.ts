@@ -11,6 +11,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { STAGE_LABEL } from '../src/state/orchestration';
 import { rulesBlock } from './rules';
+import { anatomyBlock, anatomyForAssets } from './anatomy';
 import { ALWAYS_REJECT, HARD_GATES, RUBRIC, STAGE_CHECK, readFinalReviewReply } from '../src/state/quality';
 import { accountProblem } from '../src/state/production';
 import { agentEnv, runOnLogin, type AgentAccount } from './accounts';
@@ -44,6 +45,7 @@ export function verifierPrompt(run: VerifierRun): string {
     ...(i.checkpoint ? [`   Native checkpoint: ${abs(i.checkpoint)} (exists; you can't open it — judge from the captures)`] : []),
     ...(i.evidence.length ? [`   Captures to Read and look at: ${i.evidence.map(abs).join(' ; ')}`] : ['   No captures were given.']),
     ...(i.defectsBefore.length ? [`   Defects found earlier that must now be fixed: ${i.defectsBefore.map((d) => JSON.stringify(d)).join(', ')}`] : []),
+    ...(i.anatomy?.length ? [anatomyBlock(i.anatomy, 'verify').split('\n').map((l) => (l ? `   ${l}` : l)).join('\n')] : []),
   ].join('\n'));
   return [
     'You are the Independent Verifier of the master orchestration (skill universal-artwork-production-agent). You draw nothing and change nothing: you only Read files and reply.',
@@ -85,6 +87,7 @@ export function finalReviewPrompt(run: FinalReviewRun): string {
     `Style contract (data): ${JSON.stringify(run.contract)}`,
     `Asset list (data): ${JSON.stringify(run.assets)}`,
     rulesBlock(run.rules),
+    ...(run.anatomy?.length && anatomyForAssets(run.anatomy, 'verify') ? [anatomyForAssets(run.anatomy, 'verify')] : []),
     run.concept
       ? `Approved concept (reference only — similar direction, not pixel identity; Read it): ${run.concept}`
       : 'There is no approved concept image.',

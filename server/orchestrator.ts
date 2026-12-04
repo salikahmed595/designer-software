@@ -35,6 +35,7 @@ import { appFor, engineOf, type EngineId } from '../src/state/engines';
 import { psdLayerCountOfFile } from './files';
 import { findConceptCopies, guardConfig, jobPaths, productionMcpConfig, productionSettings, sha256File, type JobPaths } from './gate';
 import { rulesBlock } from './rules';
+import { anatomyForAssets, freezeAnatomy, pickAnatomy, readFrozenAnatomy, type AnatomyLibrary, type AnatomyPack, type AssetAnatomy } from './anatomy';
 import type { LimitHit } from './limits';
 import { FEEDBACK_STAGES, STAGE_LABEL, type FeedbackStage } from '../src/state/feedback';
 import {
@@ -57,6 +58,8 @@ export type StoredJobData = Omit<ProductionJob, 'reference' | 'moreReferences'> 
   moreReferences?: Array<{ file: string; ext: string; role: string }>;
   /** the studio rules (rules.md) as they were when the job was made; copied to brief/rules.md */
   studioRules?: string | null;
+  /** anatomy pack names per asset id, frozen when the job was made; the packs themselves are in brief/anatomy/<assetId>.md */
+  anatomy?: Record<string, string[]>;
 };
 
 export interface CreatorRun {
@@ -67,6 +70,8 @@ export interface CreatorRun {
 }
 export interface VerifierItem {
   asset: string; name: string; app: string; stage: Stage; claimed: 'passed' | 'not_applicable'; reason: string | null; evidence: string[]; checkpoint: string | null; defectsBefore: string[];
+  /** the anatomy packs frozen for this asset (the verifier gets only their Defects) */
+  anatomy?: AnatomyPack[];
 }
 export interface VerifierRun {
   jobId: string; paths: JobPaths; items: VerifierItem[]; contract: StyleContract | null; brief: string; run: number; signal: AbortSignal;
@@ -90,6 +95,8 @@ export interface FinalReviewRun {
   references: string[];
   /** the studio rules (rules.md) for this job, or null when there are none */
   rules?: string | null;
+  /** the anatomy packs frozen per asset (only assets that have some); the reviewer gets only their Defects */
+  anatomy?: AssetAnatomy[];
 }
 
 /** What the concept maker is asked for: the art direction, the canvas, the planned assets and the client references. */
@@ -159,6 +166,8 @@ export interface OrchestratorDeps {
   maxRuns?: number;
   /** the studio rules file (rules.md), read when a job is made; null when there is none */
   studioRules?: () => Promise<string | null>;
+  /** the anatomy packs (anatomy/, from npm run anatomy:sync), read when a job is made; null or absent = none */
+  anatomy?: () => AnatomyLibrary | null;
 }
 
 export type ActionResult = { ok: true; job: JobView } | { ok: false; status: number; error: string };
@@ -343,6 +352,23 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     return block ? `\n\n${block}` : '';
   };
 
+  /** The anatomy packs frozen for each of the job's planned assets (only assets that have some). */
+  async function jobAnatomy(rec: Rec): Promise<AssetAnatomy[]> {
+    if (!rec.job.anatomy || !Object.keys(rec.job.anatomy).length) return [];
+    const dir = path.join(rec.paths.brief, 'anatomy');
+    const out: AssetAnatomy[] = [];
+    for (const a of buildRegistry(rec.job.plan, rec.job)) {
+      if (!rec.job.anatomy[a.id]?.length) continue;
+      const packs = await readFrozenAnatomy(dir, a.id);
+      if (packs.length) out.push({ id: a.id, name: a.name, packs });
+    }
+    return out;
+  }
+  const anatomyText = (assets: AssetAnatomy[], mode: 'draw' | 'verify'): string => {
+    const block = anatomyForAssets(assets, mode);
+    return block ? `\n\n${block}` : '';
+  };
+
   /** Flow diagram steps 2–3: one round = up to three thumbnails (A, B, C), each retried until it passes its checks. */
   async function conceptRound(rec: Rec, feedback: string | null): Promise<void> {
     const options = THUMBNAIL_OPTIONS.slice(0, thumbnailCount());
@@ -350,6 +376,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     rec.o = { ...rec.o, concept: { ...rec.o.concept, round } };
     let passed = 0;
     let lastProblems: string[] = [];
+    const anatomyDraw = anatomyText(await jobAnatomy(rec), 'draw');
     for (const option of options) {
       let lastError: string | null = null;
       const hint = options.length > 1 ? THUMBNAIL_HINT[option] : null;
@@ -368,7 +395,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
           if (cancelled(rec)) return;
           rec.abort = new AbortController();
           const img: ConceptResult = await deps.generateConcept({
-            prompt: `${conceptPrompt(rec.o.styleContract!, rec.job, notes)}${conceptSettings(rec)}\n\n${rulesBlock(rec.job.studioRules)}`, size, attempt, jobId: rec.id,
+            prompt: `${conceptPrompt(rec.o.styleContract!, rec.job, notes)}${conceptSettings(rec)}\n\n${rulesBlock(rec.job.studioRules)}${anatomyDraw}`, size, attempt, jobId: rec.id,
             canvas: { width: cw, height: ch },
             parts: buildRegistry(rec.job.plan, rec.job).map((a) => ({ id: a.id, name: a.name, detail: a.detail })),
             references: [
@@ -591,9 +618,10 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const goal = rec.o.goal ?? goalFromBrief(rec.job);
     const questionsLeft = Math.max(0, MAX_QUESTIONS_PER_PASS - (rec.o.questionsThisPass ?? 0));
     const settingsBlock = rec.o.settings ? renderSettings(rec.o.settings) : '';
+    const anatomy = await jobAnatomy(rec);
     const prompt = `${renderGoal(goal)}\n\n${settingsBlock ? `${settingsBlock}\n\n` : ''}${askBlock(questionsLeft)}\n\n${lessons ? `${lessons}\n\n` : ''}${buildOrchestratedPrompt({ ...jobOf(rec), reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint, pass })}
 
-${rulesBlock(rec.job.studioRules)}`;
+${rulesBlock(rec.job.studioRules)}${anatomyText(anatomy, 'draw')}`;
     await fs.writeFile(path.join(p.control, `prompt-run-${run}.txt`), prompt);
     await save(rec);
     if (cancelled(rec)) return;
@@ -636,6 +664,7 @@ ${rulesBlock(rec.job.studioRules)}`;
     const items: VerifierItem[] = registry.flatMap((a) => STAGES.filter((s) => a.stages[s].status === 'verifying').map((s) => ({
       asset: a.id, name: a.name, app: appFor(engine.id, a.app), stage: s, claimed: a.stages[s].checkpoint ? 'passed' as const : 'not_applicable' as const,
       reason: a.stages[s].reason, evidence: a.stages[s].evidence, checkpoint: a.stages[s].checkpoint?.file ?? null, defectsBefore: a.stages[s].defects,
+      anatomy: anatomy.find((x) => x.id === a.id)?.packs ?? [],
     })));
     if (cancelled(rec)) return;
     rec.abort = new AbortController();
@@ -792,6 +821,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
       text: rec.job.text, brief: reviewBrief(rec), contract: rec.o.styleContract,
       assets: rec.o.registry.map((a) => ({ id: a.id, name: a.name, app: appFor(engine.id, a.app), detail: a.detail })),
       concept: path.join(p.root, conceptFile), references: await referenceFiles(rec.job), rules: rec.job.studioRules ?? null,
+      anatomy: await jobAnatomy(rec),
     });
     rec.abort = null;
     return result;
@@ -903,7 +933,14 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     }
     const studioRules = deps.studioRules ? await deps.studioRules().catch(() => null) : null;
     if (studioRules) await fs.writeFile(path.join(paths.brief, 'rules.md'), studioRules);
-    const data: StoredJobData = { ...rest, skills: withOrchestration(job.skills), reference: reference ? { file: `reference.${reference.ext}`, ext: reference.ext, role: reference.role } : null, moreReferences: moreStored, studioRules };
+    // Anatomy packs per planned asset, frozen now (brief/anatomy/<assetId>.md): a later sync never changes this job.
+    const library = deps.anatomy ? (() => { try { return deps.anatomy!(); } catch { return null; } })() : null;
+    const anatomy: Record<string, string[]> = {};
+    for (const a of library ? buildRegistry(job.plan, job) : []) {
+      const frozen = await freezeAnatomy(path.join(paths.brief, 'anatomy'), a, pickAnatomy(a.name, { brief: job.brief, styleName: job.styleName }, library));
+      if (frozen.length) anatomy[a.id] = frozen;
+    }
+    const data: StoredJobData = { ...rest, skills: withOrchestration(job.skills), reference: reference ? { file: `reference.${reference.ext}`, ext: reference.ext, role: reference.role } : null, moreReferences: moreStored, studioRules, anatomy };
     await writeJson(path.join(paths.brief, 'job.json'), data);
     const contract = styleContractFor(job, job.plan, ART_STYLES.find((s) => s.id === job.styleId)?.description ?? '');
     await writeJson(path.join(paths.plans, 'style_contract.json'), contract);

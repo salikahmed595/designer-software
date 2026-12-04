@@ -12,6 +12,8 @@ import type { ProductionJob } from '../src/state/production';
 import { mockConcept, mockCreate, mockPng, mockReviewFinal, mockVerify, type MockCreatorOptions } from './mock-runner';
 import { createOrchestrator, type CreatorRun, type FinalReviewRun, type OrchestratorDeps, type VerifierRun } from './orchestrator';
 import type { FinalReviewReply } from '../src/state/quality';
+import { FIXTURE } from './anatomy.fixture';
+import type { AnatomyLibrary } from './anatomy';
 
 const JOB: ProductionJob = {
   styleId: 'anime-cel', styleName: 'Anime cel', handmade: null, skills: [{ name: '2d-pfp', role: 'style' }], ratio: 'Square', canvas: { width: 2000, height: 2000 },
@@ -1640,5 +1642,61 @@ describe('designer controls per job (slice B)', () => {
     expect(stageStatus('fox')).not.toBe('passed');
     expect(stageStatus('background')).toBe('passed');
     expect(redo.corrections.join(' ')).toMatch(/fox.*Ear tip is too sharp.*at 30% from the left and 20% from the top of the preview/);
+  });
+});
+
+describe('anatomy packs per asset', () => {
+  const GODZILLA: ProductionJob = {
+    ...JOB, brief: 'A chibi Godzilla emote',
+    plan: { ...JOB.plan!, parts: [{ name: 'Steam puffs', app: 'Photoshop', detail: '' }, { name: 'Mouth, teeth and tongue', app: 'Illustrator', detail: '' }] },
+  };
+  const MOUTH = 'mouth-teeth-and-tongue';
+
+  it('freezes the picked packs per asset at job creation, and gives them to the preview, the drawing agent and both reviewers', async () => {
+    const s = setup({ anatomy: () => FIXTURE });
+    const id = await toConceptReview(s, GODZILLA);
+    const root = path.join(tmp, 'jobs', id);
+    const job = await readJson(path.join(root, 'brief', 'job.json'));
+    expect(job.anatomy).toEqual({ [MOUTH]: ['mouth-teeth-tongue', 'reptiles-amphibians', 'stylisation-ladder'] });
+    expect(await fs.readFile(path.join(root, 'brief', 'anatomy', `${MOUTH}.md`), 'utf8')).toContain('Teeth follow one row');
+    expect(existsSync(path.join(root, 'brief', 'anatomy', 'steam-puffs.md'))).toBe(false);
+    // the preview gets the Card (draw), never the Defects
+    expect(s.conceptCalls[0].prompt).toContain('Teeth follow one row');
+    expect(s.conceptCalls[0].prompt).not.toContain('Teeth differ in size');
+    expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
+    await s.orch.idle();
+    await gates(s, id);
+    expect(s.creatorRuns[0].prompt).toContain('Teeth follow one row');
+    expect(s.creatorRuns[0].prompt).toMatch(/studio reference data/i);
+    const mouthItems = s.verifierRuns[0].items.filter((i) => i.asset === MOUTH);
+    expect(mouthItems.length).toBeGreaterThan(0);
+    for (const i of mouthItems) expect(i.anatomy?.map((p) => p.name)).toEqual(['mouth-teeth-tongue', 'reptiles-amphibians', 'stylisation-ladder']);
+    for (const i of s.verifierRuns[0].items.filter((x) => x.asset === 'steam-puffs')) expect(i.anatomy ?? []).toEqual([]);
+    expect(reviewRuns[0].anatomy?.map((a) => a.id)).toEqual([MOUTH]);
+  });
+
+  it('a frozen pack survives a re-sync: a running job keeps the rules it started with', async () => {
+    let lib: AnatomyLibrary = FIXTURE;
+    const s = setup({ anatomy: () => lib });
+    const id = await toConceptReview(s, GODZILLA);
+    // the studio re-syncs: the mouth card changes and the ladder goes away
+    lib = { ...FIXTURE, ladder: null, packs: { ...FIXTURE.packs, 'mouth-teeth-tongue': { ...FIXTURE.packs['mouth-teeth-tongue'], card: '- NEW CARD', defects: '- NEW DEFECT (yes = defect)', sourceSha: 'b'.repeat(64) } } };
+    expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
+    await s.orch.idle();
+    expect(s.creatorRuns[0].prompt).toContain('Teeth follow one row');
+    expect(s.creatorRuns[0].prompt).not.toContain('NEW CARD');
+    const item = s.verifierRuns[0].items.find((i) => i.asset === MOUTH)!;
+    expect(item.anatomy?.find((p) => p.name === 'mouth-teeth-tongue')?.defects).toContain('Teeth differ in size');
+    expect(item.anatomy?.map((p) => p.name)).toContain('stylisation-ladder');
+    // a new job picks up the new packs
+    const id2 = await toConceptReview(s, GODZILLA);
+    expect((await readJson(path.join(tmp, 'jobs', id2, 'brief', 'job.json'))).anatomy[MOUTH]).toEqual(['mouth-teeth-tongue', 'reptiles-amphibians']);
+  });
+
+  it('a job without an anatomy library, or with no matching asset, works as before', async () => {
+    const s = setup();
+    const id = await toConceptReview(s, GODZILLA);
+    expect((await readJson(path.join(tmp, 'jobs', id, 'brief', 'job.json'))).anatomy ?? {}).toEqual({});
+    expect(s.conceptCalls[0].prompt).not.toMatch(/studio reference data/i);
   });
 });

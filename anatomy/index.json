@@ -1,0 +1,747 @@
+{
+  "version": 1,
+  "note": "Made by `npm run anatomy:sync` from the studio rules/anatomy folder. Do not edit by hand.",
+  "packs": {
+    "adult-human-likeness": {
+      "file": "packs/adult-human-likeness.json",
+      "source": "adult-human-likeness.md",
+      "sourceSha": "059f413aa33f012ddd6cd71ad914f467807f4602da07eeadcbad88d673e8ca60"
+    },
+    "anthro": {
+      "file": "packs/anthro.json",
+      "source": "species/anthro.md",
+      "sourceSha": "fc016546af585d2c3cc98df26568e09223e3b8479cf3671e2c8d177e529843c3"
+    },
+    "arms-shoulders-torso": {
+      "file": "packs/arms-shoulders-torso.json",
+      "source": "arms-shoulders-torso.md",
+      "sourceSha": "3381a772f84ecf41d2634848b7644cf2ee7ef447762bb54190df84a1c9a0ba99"
+    },
+    "bears": {
+      "file": "packs/bears.json",
+      "source": "species/bears.md",
+      "sourceSha": "085c5114ee8903900bd32d56bf7b227103bcbcbd455a61ce0ad0261f8575f0de"
+    },
+    "birds": {
+      "file": "packs/birds.json",
+      "source": "species/birds.md",
+      "sourceSha": "6f62e9abd9ca68e77a9cc24f4ff4cfe0e6a6ef8417da15c3a125a99f7797914b"
+    },
+    "canines": {
+      "file": "packs/canines.json",
+      "source": "species/canines.md",
+      "sourceSha": "7bda2d9477b790650a158092e9f3c32c490e7befdd0221651070609f899f5ee3"
+    },
+    "clothing-folds": {
+      "file": "packs/clothing-folds.json",
+      "source": "clothing-folds.md",
+      "sourceSha": "058473bed43cd85b2ffef5e1c8c4c4969d30636997c32754ef46c4ebe63c25f8"
+    },
+    "creatures": {
+      "file": "packs/creatures.json",
+      "source": "creatures.md",
+      "sourceSha": "e28e21e78925f65ac6bac7d9e02a402ab1fc2e267e0b74e4bf44d6e8bc37b3ce"
+    },
+    "dragons": {
+      "file": "packs/dragons.json",
+      "source": "species/dragons.md",
+      "sourceSha": "bc6fa0347ed52e6807b15d00cf54585ee1404b3b04ed8ab40b4a401270d93069"
+    },
+    "ears-nose": {
+      "file": "packs/ears-nose.json",
+      "source": "ears-nose.md",
+      "sourceSha": "0e0d48ccf910903a82ab40a291686895243aa851f6a40d3cd3e0233eabc15ae5"
+    },
+    "expressions": {
+      "file": "packs/expressions.json",
+      "source": "expressions.md",
+      "sourceSha": "44ee203cd64ba59b74d14ec0d84fb6f1c16cb6baaada1db10373e46878f71bf5"
+    },
+    "fantasy-humanoids": {
+      "file": "packs/fantasy-humanoids.json",
+      "source": "species/fantasy-humanoids.md",
+      "sourceSha": "30461cd8bc02900af83b68c652d8bd43112372199e625b7ad011e60b2cd9f679"
+    },
+    "feet-toes-footwear": {
+      "file": "packs/feet-toes-footwear.json",
+      "source": "feet-toes-footwear.md",
+      "sourceSha": "edc1b629434831b3fefaee47eb3076d405bacf488680432cef3978143e993729"
+    },
+    "felines": {
+      "file": "packs/felines.json",
+      "source": "species/felines.md",
+      "sourceSha": "d69ac7b395eb7651aadaee63606091b25875033219f3bf6942d58a4748837d08"
+    },
+    "hands": {
+      "file": "packs/hands.json",
+      "source": "hands.md",
+      "sourceSha": "4d4513884fd3ea1550954f705c8238ee966f6fcb900fd235a514b3a5ef88cc64"
+    },
+    "head-face-eyes": {
+      "file": "packs/head-face-eyes.json",
+      "source": "head-face-eyes.md",
+      "sourceSha": "eae76defb4442d4b7cece217e43970e858ff88f2faa88b2a4d0e817d38629962"
+    },
+    "holding-objects-and-groups": {
+      "file": "packs/holding-objects-and-groups.json",
+      "source": "holding-objects-and-groups.md",
+      "sourceSha": "314edeca13f450d16c67a1074e326d0e121b0dcbeea3c9021d84de319ea90f3a"
+    },
+    "insects-spiders": {
+      "file": "packs/insects-spiders.json",
+      "source": "species/insects-spiders.md",
+      "sourceSha": "2e6884ff98e3b2f5a1bda6fe5074b5b86d3d045fb249674a75eabe88bbdf6864"
+    },
+    "legs-weight-balance": {
+      "file": "packs/legs-weight-balance.json",
+      "source": "legs-weight-balance.md",
+      "sourceSha": "35e7fb19e4b0b0955b2af041df8a4e30669edf80b93a8186ee52f94cfeb247ae"
+    },
+    "mascots-cartoon": {
+      "file": "packs/mascots-cartoon.json",
+      "source": "species/mascots-cartoon.md",
+      "sourceSha": "b94ecad51cf3e1fbd29741e556cddc9086c2e1d76784e864fff0eb838cb7757e"
+    },
+    "measured-proportions": {
+      "file": "packs/measured-proportions.json",
+      "source": "measured-proportions.md",
+      "sourceSha": "923af71f92d530319943fb0a0f1f6af61f9e6d4473af7d473042fa0d2c83b45f"
+    },
+    "mouth-teeth-tongue": {
+      "file": "packs/mouth-teeth-tongue.json",
+      "source": "mouth-teeth-tongue.md",
+      "sourceSha": "0cb66a84384a08a710c3f907c8ded9d7c18476ab7b35cfb6994f82c4e2b41275"
+    },
+    "poses-library": {
+      "file": "packs/poses-library.json",
+      "source": "poses-library.md",
+      "sourceSha": "2acf51bb075b50cd2ee2c19dd9cd9cdc61f56938f5c3529335900be6f4815c46"
+    },
+    "proportions": {
+      "file": "packs/proportions.json",
+      "source": "proportions.md",
+      "sourceSha": "962d6339f133b95c840f2a8daa14b6e077ac134666da25c8ad867d6ad48e4dcd"
+    },
+    "reptiles-amphibians": {
+      "file": "packs/reptiles-amphibians.json",
+      "source": "species/reptiles-amphibians.md",
+      "sourceSha": "07a4d59654eb4225892ba9d95f5a68582226296736086f26aa984bc127d51ff8"
+    },
+    "robots-objects": {
+      "file": "packs/robots-objects.json",
+      "source": "species/robots-objects.md",
+      "sourceSha": "54c960dcdf146955b390dbea571269feafb2c29064a67f15a8233fd7d7638b7b"
+    },
+    "sea-creatures": {
+      "file": "packs/sea-creatures.json",
+      "source": "species/sea-creatures.md",
+      "sourceSha": "d76fcd4158ca3a23f3ec762c2d07f03f2c0f1e030f8f418d0caad78f74a6c819"
+    },
+    "skulls": {
+      "file": "packs/skulls.json",
+      "source": "species/skulls.md",
+      "sourceSha": "8c28406ad716ce56c6acb7b50a3ff3c00fe48b2415a750cbf95cd8ef6094bb9f"
+    },
+    "small-mammals": {
+      "file": "packs/small-mammals.json",
+      "source": "species/small-mammals.md",
+      "sourceSha": "eb33c59afab994514379f1194c1d5e44cd6a7e4ccd521b66b48a2b34c5411818"
+    },
+    "stylisation-ladder": {
+      "file": "packs/stylisation-ladder.json",
+      "source": "stylisation-ladder.md",
+      "sourceSha": "0d2dbde5877416f4c89131213a5d1df6a3268831eb6f41b44319cadce25fade3"
+    },
+    "walk-run-cycles": {
+      "file": "packs/walk-run-cycles.json",
+      "source": "walk-run-cycles.md",
+      "sourceSha": "632290dcd861aa4b069a75490bbdc51eb2237499492e113ba495cfaab5cd37b5"
+    }
+  },
+  "parts": {
+    "ankle": [
+      "legs-weight-balance",
+      "feet-toes-footwear"
+    ],
+    "arm": [
+      "arms-shoulders-torso"
+    ],
+    "body": [
+      "arms-shoulders-torso"
+    ],
+    "boot": [
+      "feet-toes-footwear"
+    ],
+    "brow": [
+      "head-face-eyes"
+    ],
+    "cape": [
+      "clothing-folds"
+    ],
+    "chest": [
+      "arms-shoulders-torso"
+    ],
+    "claw": [
+      "hands"
+    ],
+    "cloth": [
+      "clothing-folds"
+    ],
+    "clothes": [
+      "clothing-folds"
+    ],
+    "clothing": [
+      "clothing-folds"
+    ],
+    "coat": [
+      "clothing-folds"
+    ],
+    "dress": [
+      "clothing-folds"
+    ],
+    "ear": [
+      "ears-nose"
+    ],
+    "elbow": [
+      "arms-shoulders-torso"
+    ],
+    "emotion": [
+      "expressions"
+    ],
+    "expression": [
+      "expressions"
+    ],
+    "eye": [
+      "head-face-eyes"
+    ],
+    "eyebrow": [
+      "head-face-eyes"
+    ],
+    "eyelash": [
+      "head-face-eyes"
+    ],
+    "eyes": [
+      "head-face-eyes"
+    ],
+    "face": [
+      "head-face-eyes"
+    ],
+    "fang": [
+      "mouth-teeth-tongue"
+    ],
+    "fangs": [
+      "mouth-teeth-tongue"
+    ],
+    "feet": [
+      "legs-weight-balance",
+      "feet-toes-footwear"
+    ],
+    "finger": [
+      "hands"
+    ],
+    "fist": [
+      "hands"
+    ],
+    "foot": [
+      "legs-weight-balance",
+      "feet-toes-footwear"
+    ],
+    "forearm": [
+      "arms-shoulders-torso"
+    ],
+    "grasp": [
+      "holding-objects-and-groups"
+    ],
+    "grin": [
+      "mouth-teeth-tongue"
+    ],
+    "grip": [
+      "holding-objects-and-groups"
+    ],
+    "gum": [
+      "mouth-teeth-tongue"
+    ],
+    "gums": [
+      "mouth-teeth-tongue"
+    ],
+    "hand": [
+      "hands"
+    ],
+    "head": [
+      "head-face-eyes"
+    ],
+    "heel": [
+      "feet-toes-footwear"
+    ],
+    "hip": [
+      "arms-shoulders-torso"
+    ],
+    "holding": [
+      "holding-objects-and-groups"
+    ],
+    "hoodie": [
+      "clothing-folds"
+    ],
+    "iris": [
+      "head-face-eyes"
+    ],
+    "jacket": [
+      "clothing-folds"
+    ],
+    "jaw": [
+      "mouth-teeth-tongue"
+    ],
+    "knee": [
+      "legs-weight-balance"
+    ],
+    "lash": [
+      "head-face-eyes"
+    ],
+    "leg": [
+      "legs-weight-balance"
+    ],
+    "lip": [
+      "mouth-teeth-tongue"
+    ],
+    "lips": [
+      "mouth-teeth-tongue"
+    ],
+    "mouth": [
+      "mouth-teeth-tongue"
+    ],
+    "muzzle": [
+      "ears-nose"
+    ],
+    "nose": [
+      "ears-nose"
+    ],
+    "nostril": [
+      "ears-nose"
+    ],
+    "outfit": [
+      "clothing-folds"
+    ],
+    "palm": [
+      "hands"
+    ],
+    "pants": [
+      "clothing-folds"
+    ],
+    "paw": [
+      "hands"
+    ],
+    "pose": [
+      "poses-library"
+    ],
+    "posing": [
+      "poses-library"
+    ],
+    "pupil": [
+      "head-face-eyes"
+    ],
+    "robe": [
+      "clothing-folds"
+    ],
+    "run": [
+      "walk-run-cycles"
+    ],
+    "running": [
+      "walk-run-cycles"
+    ],
+    "sandal": [
+      "feet-toes-footwear"
+    ],
+    "scarf": [
+      "clothing-folds"
+    ],
+    "shirt": [
+      "clothing-folds"
+    ],
+    "shoe": [
+      "feet-toes-footwear"
+    ],
+    "shoulder": [
+      "arms-shoulders-torso"
+    ],
+    "skirt": [
+      "clothing-folds"
+    ],
+    "sleeve": [
+      "clothing-folds"
+    ],
+    "smile": [
+      "mouth-teeth-tongue"
+    ],
+    "sneaker": [
+      "feet-toes-footwear"
+    ],
+    "snout": [
+      "ears-nose"
+    ],
+    "stride": [
+      "walk-run-cycles"
+    ],
+    "teeth": [
+      "mouth-teeth-tongue"
+    ],
+    "thigh": [
+      "legs-weight-balance"
+    ],
+    "thumb": [
+      "hands"
+    ],
+    "toe": [
+      "legs-weight-balance",
+      "feet-toes-footwear"
+    ],
+    "tongue": [
+      "mouth-teeth-tongue"
+    ],
+    "tooth": [
+      "mouth-teeth-tongue"
+    ],
+    "torso": [
+      "arms-shoulders-torso"
+    ],
+    "trousers": [
+      "clothing-folds"
+    ],
+    "waist": [
+      "arms-shoulders-torso"
+    ],
+    "walk": [
+      "walk-run-cycles"
+    ],
+    "walking": [
+      "walk-run-cycles"
+    ],
+    "wrist": [
+      "hands"
+    ]
+  },
+  "species": {
+    "alligator": [
+      "reptiles-amphibians"
+    ],
+    "amphibian": [
+      "reptiles-amphibians"
+    ],
+    "android": [
+      "robots-objects"
+    ],
+    "angel": [
+      "fantasy-humanoids"
+    ],
+    "ant": [
+      "insects-spiders"
+    ],
+    "anthro": [
+      "anthro"
+    ],
+    "axolotl": [
+      "reptiles-amphibians"
+    ],
+    "bear": [
+      "bears"
+    ],
+    "beast": [
+      "creatures"
+    ],
+    "bee": [
+      "insects-spiders"
+    ],
+    "beetle": [
+      "insects-spiders"
+    ],
+    "bird": [
+      "birds"
+    ],
+    "bug": [
+      "insects-spiders"
+    ],
+    "bunny": [
+      "small-mammals"
+    ],
+    "butterfly": [
+      "insects-spiders"
+    ],
+    "canine": [
+      "canines"
+    ],
+    "cat": [
+      "felines"
+    ],
+    "chameleon": [
+      "reptiles-amphibians"
+    ],
+    "cheetah": [
+      "felines"
+    ],
+    "chicken": [
+      "birds"
+    ],
+    "corgi": [
+      "canines"
+    ],
+    "crab": [
+      "sea-creatures"
+    ],
+    "creature": [
+      "creatures"
+    ],
+    "crocodile": [
+      "reptiles-amphibians"
+    ],
+    "crow": [
+      "birds"
+    ],
+    "cyborg": [
+      "robots-objects"
+    ],
+    "demon": [
+      "fantasy-humanoids"
+    ],
+    "dino": [
+      "reptiles-amphibians"
+    ],
+    "dinosaur": [
+      "reptiles-amphibians"
+    ],
+    "dog": [
+      "canines"
+    ],
+    "dolphin": [
+      "sea-creatures"
+    ],
+    "dragon": [
+      "dragons"
+    ],
+    "drake": [
+      "dragons"
+    ],
+    "droid": [
+      "robots-objects"
+    ],
+    "duck": [
+      "birds"
+    ],
+    "dwarf": [
+      "fantasy-humanoids"
+    ],
+    "eagle": [
+      "birds"
+    ],
+    "elf": [
+      "fantasy-humanoids"
+    ],
+    "fairy": [
+      "fantasy-humanoids"
+    ],
+    "feline": [
+      "felines"
+    ],
+    "ferret": [
+      "small-mammals"
+    ],
+    "fish": [
+      "sea-creatures"
+    ],
+    "fox": [
+      "canines"
+    ],
+    "frog": [
+      "reptiles-amphibians"
+    ],
+    "furry": [
+      "anthro"
+    ],
+    "gecko": [
+      "reptiles-amphibians"
+    ],
+    "goblin": [
+      "fantasy-humanoids"
+    ],
+    "godzilla": [
+      "reptiles-amphibians"
+    ],
+    "grizzly": [
+      "bears"
+    ],
+    "hamster": [
+      "small-mammals"
+    ],
+    "hawk": [
+      "birds"
+    ],
+    "hedgehog": [
+      "small-mammals"
+    ],
+    "husky": [
+      "canines"
+    ],
+    "iguana": [
+      "reptiles-amphibians"
+    ],
+    "insect": [
+      "insects-spiders"
+    ],
+    "jellyfish": [
+      "sea-creatures"
+    ],
+    "kaiju": [
+      "reptiles-amphibians"
+    ],
+    "kemono": [
+      "anthro"
+    ],
+    "kitten": [
+      "felines"
+    ],
+    "kitty": [
+      "felines"
+    ],
+    "leopard": [
+      "felines"
+    ],
+    "lion": [
+      "felines"
+    ],
+    "lizard": [
+      "reptiles-amphibians"
+    ],
+    "lynx": [
+      "felines"
+    ],
+    "mascot": [
+      "mascots-cartoon"
+    ],
+    "mech": [
+      "robots-objects"
+    ],
+    "monster": [
+      "creatures"
+    ],
+    "moth": [
+      "insects-spiders"
+    ],
+    "mouse": [
+      "small-mammals"
+    ],
+    "octopus": [
+      "sea-creatures"
+    ],
+    "orc": [
+      "fantasy-humanoids"
+    ],
+    "otter": [
+      "small-mammals"
+    ],
+    "owl": [
+      "birds"
+    ],
+    "panda": [
+      "bears"
+    ],
+    "panther": [
+      "felines"
+    ],
+    "parrot": [
+      "birds"
+    ],
+    "penguin": [
+      "birds"
+    ],
+    "phoenix": [
+      "birds"
+    ],
+    "pigeon": [
+      "birds"
+    ],
+    "pup": [
+      "canines"
+    ],
+    "puppy": [
+      "canines"
+    ],
+    "rabbit": [
+      "small-mammals"
+    ],
+    "raccoon": [
+      "small-mammals"
+    ],
+    "rat": [
+      "small-mammals"
+    ],
+    "raven": [
+      "birds"
+    ],
+    "reptile": [
+      "reptiles-amphibians"
+    ],
+    "robot": [
+      "robots-objects"
+    ],
+    "seal": [
+      "sea-creatures"
+    ],
+    "serpent": [
+      "reptiles-amphibians"
+    ],
+    "shark": [
+      "sea-creatures"
+    ],
+    "shiba": [
+      "canines"
+    ],
+    "skeleton": [
+      "skulls"
+    ],
+    "skull": [
+      "skulls"
+    ],
+    "snake": [
+      "reptiles-amphibians"
+    ],
+    "spider": [
+      "insects-spiders"
+    ],
+    "squid": [
+      "sea-creatures"
+    ],
+    "squirrel": [
+      "small-mammals"
+    ],
+    "tiger": [
+      "felines"
+    ],
+    "toad": [
+      "reptiles-amphibians"
+    ],
+    "tortoise": [
+      "reptiles-amphibians"
+    ],
+    "trex": [
+      "reptiles-amphibians"
+    ],
+    "troll": [
+      "fantasy-humanoids"
+    ],
+    "turtle": [
+      "reptiles-amphibians"
+    ],
+    "vampire": [
+      "fantasy-humanoids"
+    ],
+    "whale": [
+      "sea-creatures"
+    ],
+    "wolf": [
+      "canines"
+    ],
+    "wyvern": [
+      "dragons"
+    ]
+  },
+  "ladder": "stylisation-ladder",
+  "skipped": []
+}

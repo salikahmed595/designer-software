@@ -7,6 +7,7 @@ import { DEFAULT_MODELS } from './models';
 import { jobPaths } from './gate';
 import type { ConceptRequest, FinalReviewRun, VerifierRun } from './orchestrator';
 import { ALWAYS_REJECT, HARD_GATES, RUBRIC, STAGE_CHECK } from '../src/state/quality';
+import { FIXTURE } from './anatomy.fixture';
 
 let tmp: string;
 beforeAll(async () => {
@@ -86,6 +87,25 @@ describe('the final art reviewer prompt', () => {
     expect(finalReviewPrompt(review({ rules: '- Never add lens flare' }))).toMatch(/Studio rules \(rules\.md\)[\s\S]*- Never add lens flare/);
     expect(verifierPrompt(run({ rules: '- Never add lens flare' }))).toMatch(/Studio rules \(rules\.md\)[\s\S]*- Never add lens flare/);
     expect(verifierPrompt(run({ rules: null }))).toMatch(/no studio rules file/i);
+  });
+
+  it('gives the verifier the anatomy Defects of each item’s asset (never the Card), and the final reviewer all of them', () => {
+    const mouth = FIXTURE.packs['mouth-teeth-tongue'];
+    const lizard = FIXTURE.packs['reptiles-amphibians'];
+    const items = run().items.map((i) => ({ ...i, asset: 'mouth', name: 'Mouth, teeth and tongue', anatomy: [mouth, lizard] }));
+    const p = verifierPrompt(run({ items: [...items, { ...items[0], asset: 'sky', name: 'Sky', anatomy: [] }] }));
+    expect(p).toContain('Teeth differ in size or spacing with no pattern (yes = defect)');
+    expect(p).toContain('reptiles-amphibians defect?');
+    expect(p).not.toContain('Teeth follow one row');
+    expect(p).toMatch(/studio reference data/i);
+    // per item: the mouth items carry it, the sky item does not
+    const sky = p.slice(p.indexOf('asset "sky"'));
+    expect(sky.slice(0, sky.indexOf('Reply with JSON'))).not.toContain('Teeth differ');
+    expect(verifierPrompt(run())).not.toMatch(/studio reference data/i);
+    const f = finalReviewPrompt(review({ anatomy: [{ id: 'mouth', name: 'Mouth', packs: [mouth] }, { id: 'eyes', name: 'Eyes', packs: [FIXTURE.packs['head-face-eyes']] }] }));
+    expect(f).toContain('Teeth differ in size or spacing');
+    expect(f).toContain('head-face-eyes defect?');
+    expect(f).not.toContain('Teeth follow one row');
   });
 
   it('lists the professional references when there are some, and says honestly when there are none', () => {
