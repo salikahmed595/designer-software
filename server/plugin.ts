@@ -9,6 +9,9 @@
  *   POST /api/production/plan          Claude reads the brief and returns a design plan for the designer to check (draws nothing)
  *   GET  /api/production/health        which runner is active
  *   GET  /api/production/skills        whether each skill named in production/skills.json is installed
+ *   GET  /api/production/intake                 the intake packets in production/intake/ (valid or not)
+ *   GET  /api/production/intake/:order          one packet: mapping, style/size proposal, checked pictures
+ *   POST /api/production/intake/:order/confirm  the designer's choice → a job through the POST jobs path
  *
  * Every AI-assisted job runs through the master orchestration (./orchestrator.ts, skill
  * universal-artwork-production-agent): Claude vector preview (reference only) -> designer approval -> native production in
@@ -82,6 +85,8 @@ import { createRefiner } from './refiner';
 import { createCapture } from './capture';
 import { agentLayout, cleanScreenSetting, createScreens } from './screens';
 import { createHandsOff } from './hands-off';
+import { createIntake, intakeRoute } from './intake';
+import type { JobSettings } from '../src/state/job-settings';
 
 /** Live dock: the two apps shown on the right of every page, and the job states in which the agent is at work. */
 const DOCK_APPS = ['Photoshop', 'Illustrator'] as const;
@@ -282,6 +287,12 @@ export function productionBridge(): Plugin {
           return structureChecker({ command: cli })(r);
         },
       }),
+  });
+
+  /** S3: intake packets written by the portal reader (Lumora only reads them); confirm makes the job through POST jobs. */
+  const intake = createIntake({
+    dir: path.resolve(process.env.LUMORA_INTAKE_DIR ?? 'production/intake'),
+    submitJob: (request, settings) => submitJob(request, settings),
   });
 
   const ready = (async () => {
@@ -615,11 +626,20 @@ export function productionBridge(): Plugin {
       const list: JobView[] = listJobs([...[...jobs.values()].map(({ dir: _dir, ...view }) => view), ...orch.list()]);
       return send(res, 200, { jobs: list, unreadable: orch.unreadable() });
     }
+    const intakeHit = intakeRoute(req.method, route);
+    if (intakeHit?.kind === 'list') {
+      const r = await intake.list();
+      return send(res, r.status, r.body);
+    }
+    if (intakeHit?.kind === 'detail') {
+      const r = await intake.detail(intakeHit.order);
+      return send(res, r.status, r.body);
+    }
 
     const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|pass\/approve|pass\/reject|final\/approve|final\/reject|resume|cancel|change|pause|guide|answer|goal|rewind|redo|settings)$/.exec(route);
     const improve = /^(?:skills\/([a-z0-9][a-z0-9-]{0,63})\/(improve|rollback)|proposals\/([a-f0-9]{12})\/(approve|reject))$/.exec(route);
     const appFocus = /^apps\/(photoshop|illustrator)\/focus$/.exec(route);
-    if (req.method !== 'POST' || (!action && !improve && !appFocus && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models', 'feedback', 'brief-presets', 'brief/analyse', 'brief/write', 'screens'].includes(route))) return handleFiles(req, res, route);
+    if (req.method !== 'POST' || (!action && !improve && !appFocus && intakeHit?.kind !== 'confirm' && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models', 'feedback', 'brief-presets', 'brief/analyse', 'brief/write', 'screens'].includes(route))) return handleFiles(req, res, route);
     // Every POST is JSON. Browsers can't send JSON to another site without asking first, which blocks other websites.
     if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: 'Send JSON.' });
     let body: unknown;
@@ -654,6 +674,11 @@ export function productionBridge(): Plugin {
         : what === 'redo' ? await orch.redoPart(id, { asset: b.asset, stage: b.stage, note: b.note })
         : await orch.cancel(id);
       return r.ok ? send(res, 200, { job: r.job }) : send(res, r.status, { error: r.error });
+    }
+
+    if (intakeHit?.kind === 'confirm') {
+      const r = await intake.confirm(intakeHit.order, body);
+      return send(res, r.status, r.body);
     }
 
     if (route === 'feedback') {
@@ -771,9 +796,21 @@ export function productionBridge(): Plugin {
     }
 
     // POST jobs
+    const made = await submitJob(body);
+    return send(res, made.status, made.body);
+  }
+
+  /**
+   * POST jobs: the one path every new job takes (the job form and the intake confirm). It checks the request
+   * (validateJobRequest), resolves skills, sends AI-forbidden briefs to the hand-made route, and refuses missing
+   * skills or drawing apps that are not ready. `settings` (intake confirm only, already cleaned) are on the job
+   * before its first round; a hand-made job runs no agent, so it takes none.
+   */
+  async function submitJob(body: unknown, settings?: JobSettings): Promise<{ status: number; body: { job?: JobView; error?: string } }> {
+    const reply = (status: number, b: { job?: JobView; error?: string }) => ({ status, body: b });
     const { map, installed } = await skillsState();
     const checked = validateJobRequest(map, body);
-    if (!checked.ok) return send(res, 400, { error: checked.errors.join(' ') });
+    if (!checked.ok) return reply(400, { error: checked.errors.join(' ') });
     // A real agent can't draw with a skill that isn't installed — say so now instead of failing later.
     // (A strict hand-made job runs no agent, so a missing skill only means its steps are left out of the sheet.)
     // A brief that forbids AI never reaches the AI flow: it becomes a hand-made job (no concept, no agent).
@@ -781,22 +818,22 @@ export function productionBridge(): Plugin {
     if (aiForbidden) {
       const human: ProductionJob = { ...checked.job, skills: [{ name: HAND_MADE_SKILL, role: 'artwork' }], handmade: { mode: 'strict', add: [], remove: [] } };
       const { dir: _d, ...humanView } = await createJob(human, 'This brief does not allow AI, so it went to the hand-made route: no concept was generated and no agent will draw it. A designer draws it from the job sheet.');
-      return send(res, 201, { job: humanView });
+      return reply(201, { job: humanView });
     }
     if (runner === 'claude' && checked.job.handmade?.mode !== 'strict') {
       const have = new Set(installed.map((s) => s.name));
       const names = [ORCHESTRATION_SKILL, ...checked.job.skills.map((s) => s.name)].filter((n, i, all) => all.indexOf(n) === i);
       const missing = names.filter((n) => skillStatus(n, have) === 'missing').map((n) => `“${n}”`);
       if (missing.length > 0) {
-        return send(res, 409, { error: `The skill ${missing.join(' and ')} is not installed on this computer, so this can’t be drawn yet. Pick another one on the Skills screen.` });
+        return reply(409, { error: `The skill ${missing.join(' and ')} is not installed on this computer, so this can’t be drawn yet. Pick another one on the Skills screen.` });
       }
     }
     // The designer picked the drawing apps for this job: if that pair is not connected, say so now and stop.
     const notReady = checked.job.handmade?.mode === 'strict' ? null : engineRefusal(runner, engines, checked.job.engine);
-    if (notReady) return send(res, 409, { error: notReady });
-    if (!checked.job.handmade) return send(res, 201, { job: await orch.create(checked.job) });
+    if (notReady) return reply(409, { error: notReady });
+    if (!checked.job.handmade) return reply(201, { job: await orch.create(checked.job, settings) });
     const { dir: _dir, ...view } = await createJob(checked.job);
-    return send(res, 201, { job: view });
+    return reply(201, { job: view });
   }
 
   /**
