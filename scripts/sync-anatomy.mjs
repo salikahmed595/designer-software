@@ -45,7 +45,9 @@ export const PART_KEYWORDS = {
   'holding-objects-and-groups': ['holding', 'grip', 'grasp'],
   'walk-run-cycles': ['walk', 'walking', 'run', 'running', 'stride'],
   'poses-library': ['pose', 'posing'],
-    // no "plate(s)" (licence plate, name plates) and no "scale" (scale bar): "dorsal" and "scales" cover them
+  // no "plate(s)" (licence plate, name plates) and no "scale" (scale bar): "dorsal" and "scales" cover them;
+  // "back plates" / "back spikes" are read as "dorsal", and "palm tree", "treasure chest", "gaming mouse", "wax seal"…
+  // are dropped before matching (server/anatomy.ts NOT_ANATOMY)
   creatures: ['tail', 'dorsal', 'spine', 'spines', 'scales', 'horn', 'horns', 'wing', 'wings', 'mane', 'fin', 'fins'],
 };
 
@@ -57,7 +59,7 @@ export const SPECIES_KEYWORDS = {
   canines: ['dog', 'puppy', 'pup', 'wolf', 'fox', 'husky', 'corgi', 'shiba', 'canine'],
   bears: ['bear', 'panda', 'grizzly'],
   birds: ['bird', 'owl', 'eagle', 'hawk', 'parrot', 'penguin', 'chicken', 'duck', 'crow', 'raven', 'pigeon', 'phoenix'],
-  'hoofed-animals': ['horse', 'pony', 'donkey', 'deer', 'reindeer', 'moose', 'cow', 'bull', 'goat', 'sheep', 'lamb', 'pig', 'unicorn', 'zebra', 'giraffe', 'camel'],
+  'hoofed-animals': ['horse', 'pony', 'donkey', 'deer', 'reindeer', 'moose', 'cow', 'bull', 'goat', 'sheep', 'lamb', 'pig', 'unicorn', 'zebra'],
   'small-mammals': ['mouse', 'rat', 'hamster', 'rabbit', 'bunny', 'squirrel', 'ferret', 'hedgehog', 'otter', 'raccoon'],
   'sea-creatures': ['fish', 'shark', 'whale', 'dolphin', 'octopus', 'squid', 'crab', 'jellyfish', 'seal'],
   'insects-spiders': ['insect', 'bug', 'spider', 'bee', 'ant', 'beetle', 'butterfly', 'moth'],
@@ -66,7 +68,8 @@ export const SPECIES_KEYWORDS = {
   skulls: ['skull', 'skeleton'],
   anthro: ['anthro', 'furry', 'kemono'],
   'mascots-cartoon': ['mascot'],
-  creatures: ['creature', 'monster', 'beast'],
+  // camel feet are pads and a giraffe is no farm hoof: both use the general creatures pack
+  creatures: ['creature', 'monster', 'beast', 'camel', 'giraffe'],
 };
 
 const sha256 = (s) => createHash('sha256').update(s, 'utf8').digest('hex');

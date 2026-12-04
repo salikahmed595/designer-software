@@ -16,6 +16,8 @@ export const MAX_DRAW_PACK_CHARS: number = LIMITS.card;
 export const MAX_VERIFY_PACK_CHARS: number = LIMITS.defects;
 /** the job-wide block several assets share (the concept preview, the final review), header included */
 export const MAX_ANATOMY_BLOCK_CHARS = 6000;
+/** the drawing run's whole anatomy block, header and asset list included; over it whole packs are cut */
+export const MAX_DRAW_RUN_ANATOMY_CHARS = 40000;
 
 export interface AnatomyPack { name: string; card: string; defects: string; sourceSha: string }
 export interface AnatomyLibrary {
@@ -75,8 +77,17 @@ export function loadAnatomyLibrary(dir: string): AnatomyLibrary | null {
   }
 }
 
-/** Lower-case whole words, in order. "body text" / "body copy" (a layout word) is not a body; "old man" / "old woman" read as "elderly". */
-const words = (s: string): string[] => s.toLowerCase().normalize('NFKD').replace(/\bbody[\s_-]+(text|copy)\b/g, ' ').replace(/\bold[\s-]+(?:man|men|woman|women|lady|ladies)\b/g, ' elderly ').split(/[^a-z0-9]+/).filter(Boolean);
+/** Phrases whose words are no body part or animal: "body text", "palm tree", "treasure chest", "gaming mouse", "wax seal"… */
+const NOT_ANATOMY = /\b(?:body[\s_-]+(?:text|copy)|palm[\s_-]+trees?|treasure[\s_-]+chests?|(?:gaming|computer|wireless|optical)[\s_-]+(?:mouse|mice)|seal[\s_-]+(?:badges?|stamps?)|wax[\s_-]+seals?)\b/g;
+/**
+ * Lower-case whole words, in order. NOT_ANATOMY phrases are dropped; "old man" / "old woman" read as "elderly";
+ * "back plates" / "back spikes" read as "dorsal" (a creature part).
+ */
+const words = (s: string): string[] => s.toLowerCase().normalize('NFKD')
+  .replace(NOT_ANATOMY, ' ')
+  .replace(/\bold[\s-]+(?:man|men|woman|women|lady|ladies)\b/g, ' elderly ')
+  .replace(/\bback[\s_-]+(?:plates?|spikes?)\b/g, ' dorsal ')
+  .split(/[^a-z0-9]+/).filter(Boolean);
 /**
  * The packs a whole word maps to, trying simple plurals: "-es" only after s, x, z, ch or sh (boxes → box), otherwise
  * "-s" (brows → brow). So "runes" is never "run" and "rates" never "rat".
@@ -92,34 +103,73 @@ const firstMatches = (map: Record<string, string[]>, text: string): string[] => 
 const HUMAN = new Set([
   'girl', 'girls', 'boy', 'boys', 'man', 'men', 'woman', 'women', 'person', 'persons', 'people', 'human', 'humans', 'kid', 'kids',
   'child', 'children', 'streamer', 'streamers', 'lady', 'ladies', 'guy', 'guys', 'baby', 'babies', 'teen', 'teens', 'teenager', 'gamer', 'vtuber',
+  'elderly', 'grandpa', 'grandpas', 'grandma', 'grandmas', 'grandfather', 'grandmother', 'granny', 'toddler', 'toddlers', 'infant', 'infants',
+  'adult', 'adults', 'newborn', 'mom', 'dad', 'mother', 'father', 'grandparent', 'grandparents',
+]);
+/**
+ * Person roles: a person when the asset itself is named so ("Wizard", "Knight > Hand"). Not read in the brief, where
+ * they often name an animal ("a fox knight", "the lion king").
+ */
+const ROLE = new Set([
+  'wizard', 'witch', 'knight', 'princess', 'prince', 'king', 'queen', 'hero', 'heroine', 'warrior', 'ninja', 'samurai', 'idol', 'student', 'chef',
+  'pirate', 'soldier', 'cowboy', 'cowgirl',
+]);
+const isPerson = (w: string): boolean => HUMAN.has(w) || ROLE.has(w);
+/** Filler and style words a whole-character name may carry ("Chibi Godzilla", "Godzilla character"). */
+const FILLER = new Set(['chibi', 'cute', 'baby', 'little', 'tiny', 'small', 'big', 'kawaii', 'character', 'mascot', 'emote', 'emotes', 'the', 'a', 'an', 'my', 'our']);
+/** Species packs whose head is not a human head: the human head pack's checks would clash with them. */
+const NON_HUMANOID = new Set([
+  'reptiles-amphibians', 'dragons', 'felines', 'canines', 'birds', 'bears', 'small-mammals', 'sea-creatures', 'insects-spiders', 'hoofed-animals', 'creatures',
 ]);
 /** Names that mean the whole character (the no-plan default is "Main subject"). */
 const WHOLE = new Set(['main subject', 'subject', 'character', 'main character', 'whole character', 'full character']);
 /** An open mouth in the brief or the asset's detail: a whole character then needs the mouth pack. */
-const OPEN_MOUTH = /\b(?:open[\s-]+mouth\w*|mouth[\s-]+open|roar\w*|bite|bites|biting|yawn\w*|laugh\w*|shout\w*|scream\w*|teeth)\b/i;
+const OPEN_MOUTH = /\b(?:open[\s-]+mouth\w*|mouth[\s-]+(?:is[\s-]+|wide[\s-]+)?open|roar\w*|bite|bites|biting|yawn\w*|laugh\w*|shout\w*|scream\w*|teeth|fangs?)\b/i;
+/** A closed mouth, said outright ("closed mouth", "mouth closed", "mouth shut"). */
+const CLOSED_MOUTH = /\b(?:(?:closed|shut)[\s-]+mouth\w*|mouth[\s-]+(?:is[\s-]+|stays[\s-]+|kept[\s-]+)?(?:closed|shut))\b/i;
+/** A negated open-mouth word ("no teeth showing", "not roaring", "without fangs"): it does not open the mouth. */
+const NEGATED_OPEN = /\b(?:no|not|never|without|isn'?t|aren'?t|doesn'?t|don'?t|non)[\s-]+(?:[a-z']+[\s-]+){0,2}?(?:open[\s-]+mouth\w*|roar\w*|bit\w*|yawn\w*|laugh\w*|shout\w*|scream\w*|teeth|fangs?)\b/gi;
+/** 'open', 'closed', or null when the text does not say. */
+function mouthState(text: string): 'open' | 'closed' | null {
+  const rest = text.replace(NEGATED_OPEN, ' ');
+  const negated = rest !== text;
+  if (CLOSED_MOUTH.test(rest)) return 'closed';
+  if (OPEN_MOUTH.test(rest)) return 'open';
+  return negated ? 'closed' : null;
+}
 const HEAD_PACK = 'head-face-eyes';
 const MOUTH_PACK = 'mouth-teeth-tongue';
 const LADDER_PACK = 'stylisation-ladder';
 
 export interface AnatomyAsset { name: string; detail?: string | null }
 
-/** The whole character: "Main subject", "Character", or a name that is only species words ("Godzilla"). */
+/**
+ * The whole character: "Main subject", "Character", or a name that is only species or person words once filler and
+ * style words are ignored ("Godzilla", "Chibi Godzilla", "Godzilla character", "Girl", "Streamer girl", "Wizard").
+ */
 function isWholeCharacter(name: string, lib: AnatomyLibrary): boolean {
   const last = (name.split('>').map((s) => s.trim()).filter(Boolean).pop() ?? '').toLowerCase().replace(/\s+/g, ' ');
   if (WHOLE.has(last)) return true;
-  const w = words(last);
-  return w.length > 0 && w.every((x) => lookup(lib.species, x).length > 0);
+  const all = words(last);
+  const w = all.filter((x) => !FILLER.has(x));
+  if (!w.length) return all.some((x) => x === 'character' || x === 'mascot' || x === 'emote' || x === 'emotes');
+  return w.every((x) => isPerson(x) || lookup(lib.species, x).length > 0);
 }
 
 /**
  * The packs for one asset, at most 3, from its name and its detail text.
- * - A whole character (main subject, character, a name that is the species): head-face-eyes, mouth-teeth-tongue when
- *   the brief or detail shows an open mouth (roar, bite, yawn, laugh, shout, scream, teeth), the species, then the
- *   stylisation ladder (dropped first when there is no room).
+ * - The species: from the asset's own name and detail first (a species word there wins over a person word, so "Baby
+ *   Godzilla" stays a reptile). The brief and style are used only when the asset names no person (girl, old man,
+ *   grandpa, wizard…) and the brief names no person either (a "Head" in an "anime girl streamer" brief borrows no animal).
+ * - The mouth is open when the asset's own name or detail says so (negation respected: "mouth closed", "no teeth
+ *   showing"); the brief is read only for a whole character, and only when the asset itself does not say.
+ * - A whole character (main subject, character, a species or person name, filler ignored): for a non-humanoid species
+ *   (reptiles, dragons, felines…): the species, the mouth pack when open, the ladder — never the human head pack.
+ *   Otherwise head-face-eyes, the mouth pack when open, the species, the ladder (dropped first when there is no room).
+ * - A head or eyes asset of a non-humanoid species (the asset names no person): the species, the ladder, then
+ *   head-face-eyes if it still fits.
  * - Otherwise: the first body-part match, the species, the ladder, then any further part matches.
- * The species comes from the asset's own name and detail first; the brief and style are used only when the asset names
- * no person (girl, boy, man, woman, streamer…). An asset that names no body part and no species (a background, steam
- * puffs, a title) gets none.
+ * An asset that names no body part and no species (a background, steam puffs, a title) gets none.
  */
 export function pickAnatomy(asset: string | AnatomyAsset, ctx: { brief?: string | null; styleName?: string | null }, lib: AnatomyLibrary | null): AnatomyPack[] {
   if (!lib) return [];
@@ -127,15 +177,20 @@ export function pickAnatomy(asset: string | AnatomyAsset, ctx: { brief?: string 
   const detail = typeof asset === 'string' ? '' : asset.detail ?? '';
   const own = `${name}\n${detail}`;
   const ownSpecies = firstMatches(lib.species, own);
-  const human = words(own).some((w) => HUMAN.has(w));
-  const species = ownSpecies[0] ?? (human ? undefined : firstMatches(lib.species, `${ctx.brief ?? ''}\n${ctx.styleName ?? ''}`)[0]) ?? null;
+  const human = !ownSpecies.length && words(own).some(isPerson);
+  const briefText = `${ctx.brief ?? ''}\n${ctx.styleName ?? ''}`;
+  const briefHuman = words(ctx.brief ?? '').some((w) => HUMAN.has(w));
+  const species = ownSpecies[0] ?? (human || briefHuman ? undefined : firstMatches(lib.species, briefText)[0]) ?? null;
+  const animal = species !== null && NON_HUMANOID.has(species) && !human;
   let order: Array<string | null | undefined>;
   if (isWholeCharacter(name, lib)) {
-    order = [HEAD_PACK, OPEN_MOUTH.test(`${ctx.brief ?? ''}\n${detail}`) ? MOUTH_PACK : null, species, lib.ladder];
+    const state = mouthState(own) ?? mouthState(ctx.brief ?? '');
+    const mouth = state === 'open' ? MOUTH_PACK : null;
+    order = animal ? [species, mouth, lib.ladder] : [HEAD_PACK, mouth, species, lib.ladder];
   } else {
     const parts = [...new Set([...firstMatches(lib.parts, name), ...firstMatches(lib.parts, detail)])];
     if (!parts.length && !ownSpecies.length) return [];
-    order = [parts[0], species, lib.ladder, ...parts.slice(1)];
+    order = animal && parts[0] === HEAD_PACK ? [species, lib.ladder, ...parts] : [parts[0], species, lib.ladder, ...parts.slice(1)];
   }
   return [...new Set(order.filter((n): n is string => Boolean(n)))].map((n) => lib.packs[n]).filter(Boolean).slice(0, MAX_PACKS_PER_ASSET);
 }
@@ -179,9 +234,14 @@ function packsBlock(packs: AnatomyPack[], mode: AnatomyMode, budget: number): An
   return { text, cut };
 }
 
-/** One asset's block (the verifier's items): draw = the Cards, verify = only the Defects, each pack whole up to its own limit. '' when there are none. */
+/** One asset's block (the verifier's items) and the packs cut to their own limit: draw = the Cards, verify = only the Defects. */
+export function anatomyBlockReport(packs: AnatomyPack[], mode: AnatomyMode): AnatomyText {
+  return packsBlock(packs, mode, Number.POSITIVE_INFINITY);
+}
+
+/** anatomyBlockReport, text only ('' when there are none). */
 export function anatomyBlock(packs: AnatomyPack[], mode: AnatomyMode): string {
-  return packsBlock(packs, mode, Number.POSITIVE_INFINITY).text;
+  return anatomyBlockReport(packs, mode).text;
 }
 
 /**
@@ -190,7 +250,7 @@ export function anatomyBlock(packs: AnatomyPack[], mode: AnatomyMode): string {
  * review, which every asset shares); the drawing run passes Infinity so every Card reaches it in full. `cut` names
  * the packs that lost text.
  */
-export function anatomyForAssetsReport(assets: AssetAnatomy[], mode: AnatomyMode, opts: { maxChars?: number } = {}): AnatomyText {
+export function anatomyForAssetsReport(assets: AssetAnatomy[], mode: AnatomyMode, opts: { maxChars?: number; wholePacks?: boolean } = {}): AnatomyText {
   const max = opts.maxChars ?? MAX_ANATOMY_BLOCK_CHARS;
   const used = assets.filter((a) => a.packs.length > 0);
   if (!used.length) return { text: '', cut: [] };
@@ -207,6 +267,23 @@ export function anatomyForAssetsReport(assets: AssetAnatomy[], mode: AnatomyMode
   const unique = [...rank.values()].sort((x, y) => isLadder(x.pack.name) - isLadder(y.pack.name) || x.pos - y.pos || x.seen - y.seen).map((r) => r.pack);
   const list = used.map((a) => `- asset ${JSON.stringify(a.id)} (${cleanText(a.name).replace(/\n/g, ' ').slice(0, 80)}): ${a.packs.map((p) => p.name).join(', ')}`).join('\n');
   const head = `Anatomy packs per asset:\n${list}\n\n`;
+  if (opts.wholePacks) {
+    // the drawing run: every kept pack is whole; over the cap, whole packs go, lowest priority (the ladder) first
+    const kept = [...unique];
+    const dropped: string[] = [];
+    let block = packsBlock(kept, mode, Number.POSITIVE_INFINITY);
+    while (head.length + block.text.length > max && kept.length > 1) {
+      dropped.push(kept.pop()!.name);
+      block = packsBlock(kept, mode, Number.POSITIVE_INFINITY);
+    }
+    let text = `${head}${block.text}`;
+    const cut = new Set([...dropped, ...block.cut]);
+    if (text.length > max) {
+      text = cutLines(text, max);
+      for (const p of kept) if (!text.includes(`[${p.name}]\n`)) cut.add(p.name);
+    }
+    return { text, cut: [...cut] };
+  }
   const block = packsBlock(unique, mode, max - head.length);
   let text = `${head}${block.text}`;
   const cut = new Set(block.cut);
@@ -219,7 +296,7 @@ export function anatomyForAssetsReport(assets: AssetAnatomy[], mode: AnatomyMode
 }
 
 /** anatomyForAssetsReport, text only. */
-export function anatomyForAssets(assets: AssetAnatomy[], mode: AnatomyMode, opts: { maxChars?: number } = {}): string {
+export function anatomyForAssets(assets: AssetAnatomy[], mode: AnatomyMode, opts: { maxChars?: number; wholePacks?: boolean } = {}): string {
   return anatomyForAssetsReport(assets, mode, opts).text;
 }
 

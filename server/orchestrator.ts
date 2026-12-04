@@ -35,7 +35,7 @@ import { appFor, engineOf, type EngineId } from '../src/state/engines';
 import { psdLayerCountOfFile } from './files';
 import { findConceptCopies, guardConfig, jobPaths, productionMcpConfig, productionSettings, sha256File, type JobPaths } from './gate';
 import { rulesBlock } from './rules';
-import { anatomyForAssetsReport, freezeAnatomy, pickAnatomy, readFrozenAnatomy, type AnatomyLibrary, type AnatomyPack, type AssetAnatomy } from './anatomy';
+import { MAX_DRAW_RUN_ANATOMY_CHARS, anatomyBlockReport, anatomyForAssetsReport, freezeAnatomy, pickAnatomy, readFrozenAnatomy, type AnatomyLibrary, type AnatomyPack, type AssetAnatomy } from './anatomy';
 import type { LimitHit } from './limits';
 import { FEEDBACK_STAGES, STAGE_LABEL, type FeedbackStage } from '../src/state/feedback';
 import {
@@ -366,10 +366,11 @@ export function createOrchestrator(deps: OrchestratorDeps) {
   }
   /**
    * The anatomy block for a prompt. `maxChars`: the shared block's limit (the concept preview: 6,000 for every asset);
-   * Infinity gives every Card in full (the drawing run). Any pack that lost text is noted in the job status.
+   * the drawing run passes 40,000 with wholePacks (every kept Card in full; over the cap whole packs go, the lowest
+   * priority first). Any pack that lost text is noted in the job status.
    */
-  const anatomyText = (rec: Rec, assets: AssetAnatomy[], mode: 'draw' | 'verify', where: string, maxChars?: number): string => {
-    const r = anatomyForAssetsReport(assets, mode, maxChars === undefined ? {} : { maxChars });
+  const anatomyText = (rec: Rec, assets: AssetAnatomy[], mode: 'draw' | 'verify', where: string, maxChars?: number, wholePacks = false): string => {
+    const r = anatomyForAssetsReport(assets, mode, { ...(maxChars === undefined ? {} : { maxChars }), wholePacks });
     noteAnatomyCut(rec, where, r.cut);
     return r.text ? `\n\n${r.text}` : '';
   };
@@ -633,7 +634,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const anatomy = await jobAnatomy(rec);
     const prompt = `${renderGoal(goal)}\n\n${settingsBlock ? `${settingsBlock}\n\n` : ''}${askBlock(questionsLeft)}\n\n${lessons ? `${lessons}\n\n` : ''}${buildOrchestratedPrompt({ ...jobOf(rec), reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint, pass })}
 
-${rulesBlock(rec.job.studioRules)}${anatomyText(rec, anatomy, 'draw', `Drawing run ${run}`, Number.POSITIVE_INFINITY)}`;
+${rulesBlock(rec.job.studioRules)}${anatomyText(rec, anatomy, 'draw', `Drawing run ${run}`, MAX_DRAW_RUN_ANATOMY_CHARS, true)}`;
     await fs.writeFile(path.join(p.control, `prompt-run-${run}.txt`), prompt);
     await save(rec);
     if (cancelled(rec)) return;
@@ -678,6 +679,11 @@ ${rulesBlock(rec.job.studioRules)}${anatomyText(rec, anatomy, 'draw', `Drawing r
       reason: a.stages[s].reason, evidence: a.stages[s].evidence, checkpoint: a.stages[s].checkpoint?.file ?? null, defectsBefore: a.stages[s].defects,
       anatomy: anatomy.find((x) => x.id === a.id)?.packs ?? [],
     })));
+    // the verifier gets each item's Defects held to their own limit: log any pack that had to be cut
+    for (const id of new Set(items.map((i) => i.asset))) {
+      const packs = items.find((i) => i.asset === id)?.anatomy ?? [];
+      if (packs.length) noteAnatomyCut(rec, `Verifier (run ${run}, asset ${id})`, anatomyBlockReport(packs, 'verify').cut);
+    }
     if (cancelled(rec)) return;
     rec.abort = new AbortController();
     const verdict = items.length > 0
