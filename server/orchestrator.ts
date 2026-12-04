@@ -14,7 +14,7 @@
  *   logs/transitions.jsonl, logs/verification.jsonl
  *   exports/, final_report.json    written only after the designer approved one exact version
  */
-import { cleanSettings, pinText, renderSettings } from '../src/state/job-settings';
+import { cleanSettings, pinText, renderSettings, type JobSettings } from '../src/state/job-settings';
 import { createHash, randomBytes } from 'node:crypto';
 import { briefForAI } from '../src/state/brief-refine';
 import { existsSync, promises as fs } from 'node:fs';
@@ -337,6 +337,12 @@ export function createOrchestrator(deps: OrchestratorDeps) {
 
   const thumbnailCount = (): number => Math.max(1, Math.min(deps.thumbnails ?? THUMBNAILS, THUMBNAIL_OPTIONS.length));
 
+  /** the designer's job settings (canvas, palette, fonts, text) for the concept maker; empty when there are none */
+  const conceptSettings = (rec: Rec): string => {
+    const block = rec.o.settings ? renderSettings(rec.o.settings) : '';
+    return block ? `\n\n${block}` : '';
+  };
+
   /** Flow diagram steps 2–3: one round = up to three thumbnails (A, B, C), each retried until it passes its checks. */
   async function conceptRound(rec: Rec, feedback: string | null): Promise<void> {
     const options = THUMBNAIL_OPTIONS.slice(0, thumbnailCount());
@@ -362,7 +368,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
           if (cancelled(rec)) return;
           rec.abort = new AbortController();
           const img: ConceptResult = await deps.generateConcept({
-            prompt: `${conceptPrompt(rec.o.styleContract!, rec.job, notes)}\n\n${rulesBlock(rec.job.studioRules)}`, size, attempt, jobId: rec.id,
+            prompt: `${conceptPrompt(rec.o.styleContract!, rec.job, notes)}${conceptSettings(rec)}\n\n${rulesBlock(rec.job.studioRules)}`, size, attempt, jobId: rec.id,
             canvas: { width: cw, height: ch },
             parts: buildRegistry(rec.job.plan, rec.job).map((a) => ({ id: a.id, name: a.name, detail: a.detail })),
             references: [
@@ -881,7 +887,8 @@ Where the designer's goal or answers differ from the approved preview, the goal 
   const find = (id: string) => (JOB_ID.test(id) ? recs.get(id) : undefined);
   const cleanNote = (s: unknown, max = 1000) => (typeof s === 'string' ? s.replace(/[\u0000-\u0008\u000b-\u001f]/g, ' ').trim().slice(0, max) : '');
 
-  async function create(job: ProductionJob): Promise<JobView> {
+  /** `settings`: the designer's settings known before the job starts (intake confirm), so the first thumbnail round sees them. */
+  async function create(job: ProductionJob, settings?: JobSettings): Promise<JobView> {
     await ready;
     const id = randomBytes(6).toString('hex');
     const paths = jobPaths(path.join(jobsDir, id));
@@ -907,6 +914,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
       live: emptyLive(), send: null, pausing: null, guideSeq: 0,
     };
     recs.set(id, rec);
+    if (settings) rec.o = { ...rec.o, settings };
     move(rec, 'ART_DIRECTION_READY', 'server', 'Brief checked; style contract written from the approved plan', ['brief/job.json', 'plans/style_contract.json']);
     rec.o = { ...rec.o, styleContract: contract };
     await save(rec);

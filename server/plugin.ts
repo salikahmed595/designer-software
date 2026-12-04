@@ -86,6 +86,7 @@ import { createCapture } from './capture';
 import { agentLayout, cleanScreenSetting, createScreens } from './screens';
 import { createHandsOff } from './hands-off';
 import { createIntake, intakeRoute } from './intake';
+import type { JobSettings } from '../src/state/job-settings';
 
 /** Live dock: the two apps shown on the right of every page, and the job states in which the agent is at work. */
 const DOCK_APPS = ['Photoshop', 'Illustrator'] as const;
@@ -291,13 +292,7 @@ export function productionBridge(): Plugin {
   /** S3: intake packets written by the portal reader (Lumora only reads them); confirm makes the job through POST jobs. */
   const intake = createIntake({
     dir: path.resolve(process.env.LUMORA_INTAKE_DIR ?? 'production/intake'),
-    submitJob: (request) => submitJob(request),
-    // a hand-made job (AI-forbidden brief) runs no agent, so it has no settings to apply
-    applySettings: async (id, settings) => {
-      if (!orch.has(id)) return { ok: true };
-      const r = await orch.setSettings(id, settings);
-      return r.ok ? { ok: true } : { ok: false, status: r.status, error: r.error };
-    },
+    submitJob: (request, settings) => submitJob(request, settings),
   });
 
   const ready = (async () => {
@@ -808,9 +803,10 @@ export function productionBridge(): Plugin {
   /**
    * POST jobs: the one path every new job takes (the job form and the intake confirm). It checks the request
    * (validateJobRequest), resolves skills, sends AI-forbidden briefs to the hand-made route, and refuses missing
-   * skills or drawing apps that are not ready.
+   * skills or drawing apps that are not ready. `settings` (intake confirm only, already cleaned) are on the job
+   * before its first round; a hand-made job runs no agent, so it takes none.
    */
-  async function submitJob(body: unknown): Promise<{ status: number; body: { job?: JobView; error?: string } }> {
+  async function submitJob(body: unknown, settings?: JobSettings): Promise<{ status: number; body: { job?: JobView; error?: string } }> {
     const reply = (status: number, b: { job?: JobView; error?: string }) => ({ status, body: b });
     const { map, installed } = await skillsState();
     const checked = validateJobRequest(map, body);
@@ -835,7 +831,7 @@ export function productionBridge(): Plugin {
     // The designer picked the drawing apps for this job: if that pair is not connected, say so now and stop.
     const notReady = checked.job.handmade?.mode === 'strict' ? null : engineRefusal(runner, engines, checked.job.engine);
     if (notReady) return reply(409, { error: notReady });
-    if (!checked.job.handmade) return reply(201, { job: await orch.create(checked.job) });
+    if (!checked.job.handmade) return reply(201, { job: await orch.create(checked.job, settings) });
     const { dir: _dir, ...view } = await createJob(checked.job);
     return reply(201, { job: view });
   }

@@ -32,10 +32,9 @@ export interface JobSubmitResult { status: number; body: { job?: { id: string };
 export interface IntakeDeps {
   /** production/intake */
   dir: string;
-  /** the bridge's own job path: the same checks the job form goes through */
-  submitJob(request: unknown): Promise<JobSubmitResult>;
-  /** saves the designer's settings (canvas, palette, fonts…) on the new job */
-  applySettings(jobId: string, settings: JobSettings): Promise<{ ok: true } | { ok: false; status: number; error: string }>;
+  /** the bridge's own job path (the same checks the job form goes through), with the cleaned settings the job
+   *  must have before its first round */
+  submitJob(request: unknown, settings: JobSettings): Promise<JobSubmitResult>;
 }
 
 export type IntakeRoute = { kind: 'list' } | { kind: 'detail'; order: string } | { kind: 'confirm'; order: string };
@@ -216,11 +215,9 @@ export function createIntake(deps: IntakeDeps) {
     }
     // the engine goes to the job checks exactly as sent, so a wrong value is refused there instead of guessed
     const request = { ...attachReferenceImages(mapping.request, references, dataUrls), engine };
-    const made = await deps.submitJob(request);
+    const made = await deps.submitJob(request, settings.value);
     const jobId = made.body.job?.id;
     if (made.status >= 300 || !jobId) return fail(made.status >= 400 ? made.status : 500, made.body.error ?? 'The job could not be made.');
-    const applied = await deps.applySettings(jobId, settings.value);
-    if (!applied.ok) return fail(applied.status, `The job was made, but its settings could not be saved: ${applied.error}`);
     return { status: 201, body: { jobId } };
   }
 

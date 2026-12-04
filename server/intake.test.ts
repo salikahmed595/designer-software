@@ -7,7 +7,7 @@ import { request as httpRequest, createServer, type Server } from 'node:http';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { IntakeConfirmBody, IntakeDetailReply, IntakeListReply } from '../src/state/intake-api';
 import type { JobView } from '../src/state/production';
@@ -15,6 +15,27 @@ import type { IntakePacket } from '../src/state/intake';
 import { sniffImage } from './intake';
 import { productionBridge } from './plugin';
 import fixture from '../src/state/__fixtures__/intake-UP-502.json';
+
+/** What the demo runner's concept maker is asked (the first thumbnail round), per job. */
+const conceptCalls = vi.hoisted(() => [] as Array<{ jobId: string; prompt: string }>);
+vi.mock('./mock-runner', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./mock-runner')>();
+  return {
+    ...real,
+    mockConcept: (r: Parameters<typeof real.mockConcept>[0] & { jobId: string; prompt: string }) => {
+      conceptCalls.push({ jobId: r.jobId, prompt: r.prompt });
+      return real.mockConcept(r);
+    },
+  };
+});
+async function firstConceptPrompt(jobId: string): Promise<string> {
+  for (let i = 0; i < 200; i++) {
+    const hit = conceptCalls.find((c) => c.jobId === jobId);
+    if (hit) return hit.prompt;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`no concept run for job ${jobId}`);
+}
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64, 1), Buffer.from([0xff, 0xd9])]);
@@ -449,6 +470,24 @@ describe('POST intake/<order>/confirm', () => {
     expect(bad.status).toBe(422);
     expect(bad.json.error).toMatch(/quantity/i);
     expect((await call('POST', 'intake/UP-404/confirm', { body: confirmBody() })).status).toBe(404);
+  });
+
+  it('the first thumbnail round already sees the confirmed canvas and the brand palette', async () => {
+    await writePacket('UP-502', up502(), up502Refs());
+    const r = await call('POST', 'intake/UP-502/confirm', { body: confirmBody() });
+    expect(r.status).toBe(201);
+    const prompt = await firstConceptPrompt(r.json.jobId);
+    expect(prompt).toMatch(/JOB SETTINGS/);
+    expect(prompt).toContain('1120 × 1120 px');
+    expect(prompt).toContain('#FF6A1A, #1A1A2E');
+  });
+
+  it('the normal job form path is unchanged: no settings block in its first round', async () => {
+    const r = await call('POST', 'jobs', { body: { templateId: 'static-emotes', styleId: 'chibi', ratio: 'Square', brief: 'Three chibi emotes.', text: '', reference: null, moreReferences: [] } });
+    expect(r.status).toBe(201);
+    const prompt = await firstConceptPrompt(r.json.job.id);
+    expect(prompt).not.toMatch(/JOB SETTINGS/);
+    expect((await jobById(r.json.job.id)).orchestration?.settings).toBeUndefined();
   });
 
   it('a job with no pictures is fine', async () => {
