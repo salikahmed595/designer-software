@@ -144,6 +144,7 @@ describe('the real synced packs', () => {
   it.each([
     ['Mouth, teeth and tongue', 'chibi Godzilla', ['mouth-teeth-tongue', 'reptiles-amphibians', 'stylisation-ladder']],
     ['Eyes and brows', 'chibi Godzilla', ['head-face-eyes', 'reptiles-amphibians', 'stylisation-ladder']],
+    ['Dorsal plates, tail and outer rim', 'chibi Godzilla', ['creatures', 'reptiles-amphibians', 'stylisation-ladder']],
     ['Steam puffs', 'chibi Godzilla', []],
   ])('"%s" with brief "%s"', (asset, brief, want) => {
     expect(pickAnatomy(asset, { brief, styleName: 'Chibi' }, lib).map((p) => p.name)).toEqual(want);

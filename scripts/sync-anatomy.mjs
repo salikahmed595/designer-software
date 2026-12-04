@@ -38,6 +38,7 @@ export const PART_KEYWORDS = {
   'holding-objects-and-groups': ['holding', 'grip', 'grasp'],
   'walk-run-cycles': ['walk', 'walking', 'run', 'running', 'stride'],
   'poses-library': ['pose', 'posing'],
+  creatures: ['tail', 'dorsal', 'plate', 'plates', 'spine', 'spines', 'scale', 'scales', 'horn', 'horns', 'wing', 'wings', 'mane', 'fin', 'fins'],
 };
 
 /** Species words in the asset name, brief or style → the species pack. */

@@ -196,6 +196,9 @@
     "coat": [
       "clothing-folds"
     ],
+    "dorsal": [
+      "creatures"
+    ],
     "dress": [
       "clothing-folds"
     ],
@@ -236,8 +239,14 @@
       "legs-weight-balance",
       "feet-toes-footwear"
     ],
+    "fin": [
+      "creatures"
+    ],
     "finger": [
       "hands"
+    ],
+    "fins": [
+      "creatures"
     ],
     "fist": [
       "hands"
@@ -282,6 +291,12 @@
     "hoodie": [
       "clothing-folds"
     ],
+    "horn": [
+      "creatures"
+    ],
+    "horns": [
+      "creatures"
+    ],
     "iris": [
       "head-face-eyes"
     ],
@@ -305,6 +320,9 @@
     ],
     "lips": [
       "mouth-teeth-tongue"
+    ],
+    "mane": [
+      "creatures"
     ],
     "mouth": [
       "mouth-teeth-tongue"
@@ -330,6 +348,12 @@
     "paw": [
       "hands"
     ],
+    "plate": [
+      "creatures"
+    ],
+    "plates": [
+      "creatures"
+    ],
     "pose": [
       "poses-library"
     ],
@@ -350,6 +374,12 @@
     ],
     "sandal": [
       "feet-toes-footwear"
+    ],
+    "scale": [
+      "creatures"
+    ],
+    "scales": [
+      "creatures"
     ],
     "scarf": [
       "clothing-folds"
@@ -378,8 +408,17 @@
     "snout": [
       "ears-nose"
     ],
+    "spine": [
+      "creatures"
+    ],
+    "spines": [
+      "creatures"
+    ],
     "stride": [
       "walk-run-cycles"
+    ],
+    "tail": [
+      "creatures"
     ],
     "teeth": [
       "mouth-teeth-tongue"
@@ -414,6 +453,12 @@
     ],
     "walking": [
       "walk-run-cycles"
+    ],
+    "wing": [
+      "creatures"
+    ],
+    "wings": [
+      "creatures"
     ],
     "wrist": [
       "hands"
