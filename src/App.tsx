@@ -1,10 +1,11 @@
-import { useEffect, useReducer, useRef } from 'react';
+import { useEffect, useReducer, useRef, useState } from 'react';
 import { GlassHeader } from './glass/ui';
 import { HomePage, type PageProps } from './glass/pages';
 import { BriefPage, JobsPage, useProductionBridge } from './glass/Produce';
 import { SkillsPage, useSkills } from './glass/Skills';
 import { HandmadeBriefPage } from './glass/Handmade';
 import { LiveDock } from './glass/LiveDock';
+import { IntakePage } from './glass/Intake';
 import { isHandmade } from './state/catalog';
 import { STORAGE_KEY, flowReducer, loadFlow, serialize } from './state/flow';
 
@@ -25,6 +26,8 @@ export default function App() {
   // One copy of the skill map for the whole app, so a change on the Skills screen shows on the brief at once.
   const skills = useSkills();
   const fileRef = useRef<HTMLInputElement>(null);
+  // "From the portal" (slice S4): a screen over Home, so the saved brief flow is untouched
+  const [portal, setPortal] = useState(false);
   const firstRender = useRef(true);
 
   // Keep the unfinished brief on this device (the uploaded reference image is never stored).
@@ -44,7 +47,7 @@ export default function App() {
     }
     document.getElementById('top')?.scrollIntoView?.({ block: 'start' });
     document.getElementById('page-title')?.focus({ preventScroll: true });
-  }, [state.page, state.brief.templateId]);
+  }, [state.page, state.brief.templateId, portal]);
 
   useEffect(() => {
     if (!state.notice) return;
@@ -62,21 +65,31 @@ export default function App() {
     reader.readAsDataURL(file);
   };
 
-  const props: PageProps = { state, dispatch, onAddReference: () => fileRef.current?.click() };
+  const props: PageProps = { state, dispatch, onAddReference: () => fileRef.current?.click(), onOpenPortal: () => setPortal(true) };
+  const go = (action: 'goHome' | 'openJobs' | 'openSkills') => () => {
+    setPortal(false);
+    dispatch({ type: action });
+  };
+  const onIntakeConfirmed = () => {
+    setPortal(false);
+    dispatch({ type: 'openJobs' });
+    void bridge.refresh();
+  };
 
   return (
     <div id="top" className="app-shell">
       <a href="#main" className="skip-link">Skip to content</a>
-      <GlassHeader page={state.page} activeJobs={bridge.activeJobs} onHome={() => dispatch({ type: 'goHome' })} onJobs={() => dispatch({ type: 'openJobs' })} onSkills={() => dispatch({ type: 'openSkills' })} subscriptionOnly={bridge.health?.subscriptionOnly === true} adobe={bridge.health?.adobe} onReconnect={bridge.reconnect} reconnecting={bridge.health?.reconnecting === true} />
+      <GlassHeader page={state.page} activeJobs={bridge.activeJobs} onHome={go('goHome')} onJobs={go('openJobs')} onSkills={go('openSkills')} subscriptionOnly={bridge.health?.subscriptionOnly === true} adobe={bridge.health?.adobe} onReconnect={bridge.reconnect} reconnecting={bridge.health?.reconnecting === true} />
 
       <main id="main">
-        <div key={`${state.page}-${state.brief.templateId ?? ''}`} className="page-enter">
-          {state.page === 'home' && <HomePage {...props} />}
-          {state.page === 'brief' && (isHandmade(state.brief.templateId)
+        <div key={portal ? 'portal' : `${state.page}-${state.brief.templateId ?? ''}`} className="page-enter">
+          {portal && <IntakePage onConfirmed={onIntakeConfirmed} />}
+          {!portal && state.page === 'home' && <HomePage {...props} />}
+          {!portal && state.page === 'brief' && (isHandmade(state.brief.templateId)
             ? <HandmadeBriefPage {...props} bridge={bridge} />
             : <BriefPage {...props} bridge={bridge} skillMap={skills.data?.map ?? null} />)}
-          {state.page === 'jobs' && <JobsPage {...props} bridge={bridge} />}
-          {state.page === 'skills' && <SkillsPage {...props} skills={skills} />}
+          {!portal && state.page === 'jobs' && <JobsPage {...props} bridge={bridge} />}
+          {!portal && state.page === 'skills' && <SkillsPage {...props} skills={skills} />}
         </div>
       </main>
 
