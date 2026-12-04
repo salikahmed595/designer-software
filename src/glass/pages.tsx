@@ -8,12 +8,14 @@ export interface PageProps {
   state: FlowState;
   dispatch: Dispatch<FlowAction>;
   onAddReference: () => void;
+  /** opens the "From the portal" screen (orders read from the portal) */
+  onOpenPortal?: () => void;
 }
 
 type Tab = 'popular' | CategoryId;
 
 /** Step 1 — one screen, one click: pick the artwork the client needs. */
-export function HomePage({ state, dispatch }: PageProps) {
+export function HomePage({ state, dispatch, onOpenPortal }: PageProps) {
   const [tab, setTab] = useState<Tab>('popular');
   const [query, setQuery] = useState('');
   const searching = query.trim() !== '';
@@ -38,6 +40,9 @@ export function HomePage({ state, dispatch }: PageProps) {
           <h1 id="page-title" tabIndex={-1}>What does the client need?</h1>
           <p className="stage-sub">Pick the artwork. Next you’ll add the style and the client’s brief, and the agent draws it.</p>
         </div>
+        {onOpenPortal && (
+          <button type="button" className="btn" onClick={onOpenPortal}>From the portal <span aria-hidden>→</span></button>
+        )}
       </div>
 
       {inProgress && (state.brief.prompt.trim() !== '' || state.brief.artStyleId) && (
