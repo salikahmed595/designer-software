@@ -150,6 +150,21 @@ describe('Intake: the confirm screen', () => {
     expect(kit).toHaveTextContent('SPEEDRUN');
   });
 
+  it('an emote with no size in the brief fills the drawing canvas (1120), not the tiny upload size', async () => {
+    const plain = packetFrom({ ...fixture });
+    const { posts } = serve({ detail: () => json(detail(plain)) });
+    const { user, onConfirmed } = await openPacket(/UP-502/);
+    const size = screen.getByRole('group', { name: /size/i });
+    expect(within(size).getByLabelText(/width/i)).toHaveValue(1120);
+    expect(within(size).getByLabelText(/height/i)).toHaveValue(1120);
+    expect(within(size).getByTestId('size-source')).toHaveTextContent(SUGGESTED);
+    expect(size).toHaveTextContent(/exports 112 \/ 56 \/ 28/);
+    await user.selectOptions(within(screen.getByRole('group', { name: /art style/i })).getByRole('combobox'), 'chibi');
+    await user.click(screen.getByRole('button', { name: /^confirm/i }));
+    await waitFor(() => expect(onConfirmed).toHaveBeenCalled());
+    expect(posts[0].body.canvas).toEqual({ width: 1120, height: 1120 });
+  });
+
   it('shows the pictures with roles, and the left-out ones can be swapped in up to 6', async () => {
     serve();
     const { user } = await openPacket(/UP-502/);

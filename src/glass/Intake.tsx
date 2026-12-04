@@ -178,8 +178,12 @@ function ConfirmScreen({ order, onBack, onConfirmed }: { order: string; onBack: 
 function ConfirmForm({ order, data, onConfirmed }: { order: string; data: IntakeDetailReply; onConfirmed: (jobId: string) => void }) {
   const { packet, mapping, proposal, images } = data;
   const [styleId, setStyleId] = useState<string>(proposal.style.styleId ?? '');
-  const [width, setWidth] = useState(proposal.size.width ? String(proposal.size.width) : '');
-  const [height, setHeight] = useState(proposal.size.height ? String(proposal.size.height) : '');
+  // The canvas the agent draws on: an item with a bigger working canvas (emotes: 1120, exported down to 112/56/28)
+  // starts at that size, never at the tiny upload size.
+  const startW = proposal.size.workingCanvas ?? proposal.size.width;
+  const startH = proposal.size.workingCanvas ?? proposal.size.height;
+  const [width, setWidth] = useState(startW ? String(startW) : '');
+  const [height, setHeight] = useState(startH ? String(startH) : '');
   const [engine, setEngine] = useState<EngineId>(mapping.request.engine ?? DEFAULT_ENGINE);
   const [ratio, setRatio] = useState<Ratio>(mapping.request.ratio);
   const [used, setUsed] = useState<Ref[]>(mapping.references);
@@ -188,7 +192,7 @@ function ConfirmForm({ order, data, onConfirmed }: { order: string; data: Intake
   const [sendError, setSendError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const sizeChanged = width !== (proposal.size.width ? String(proposal.size.width) : '') || height !== (proposal.size.height ? String(proposal.size.height) : '');
+  const sizeChanged = width !== (startW ? String(startW) : '') || height !== (startH ? String(startH) : '');
   const sizeLabel = sizeChanged ? 'changed by you' : proposal.size.source === FROM_BRIEF ? FROM_BRIEF : proposal.size.source === SUGGESTED ? SUGGESTED : 'not in the brief: please type a size';
   const template = getTemplate(mapping.item.templateId);
   const full = used.length >= MAX_JOB_REFS;
