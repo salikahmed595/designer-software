@@ -159,3 +159,21 @@ describe('proposeIntake (slice S2)', () => {
     expect(r.size).toMatchObject({ width: 112, source: SUGGESTED });
   });
 });
+
+describe('size proposal when the portal gives no platform', () => {
+  it('reads the platform from the brief text', () => {
+    const r = proposeSize('Three hype emotes for my Kick and Discord chat', '', 'Emote Static');
+    expect(r).toMatchObject({ width: 128, source: SUGGESTED });
+  });
+  it('an emote order with no platform anywhere gets the Twitch standard and says it assumed Twitch', () => {
+    const r = proposeSize('Make three emotes: cheeky blush, angry rage, hype', '', 'Emote Static');
+    expect(r).toMatchObject({ width: 112, height: 112, exports: [112, 56, 28], workingCanvas: 1120, source: SUGGESTED });
+    expect(r.reason).toMatch(/no platform named; assumed Twitch/i);
+  });
+  it('a badge order with no platform gets the Twitch badge standard', () => {
+    expect(proposeSize('A sword sub badge', '', 'Sub Badges')).toMatchObject({ width: 72, source: SUGGESTED });
+  });
+  it('a named platform still wins over the default', () => {
+    expect(proposeSize('emotes', 'discord', 'Emote Static')).toMatchObject({ width: 128 });
+  });
+});

@@ -189,23 +189,43 @@ function kindOf(item: string): Kind | null {
   return null;
 }
 
-function platformStandard(platform: string, item: string): Standard | null {
+const PLATFORMS = ['twitch', 'kick', 'youtube', 'discord'] as const;
+/** The studio's default platform for emotes and badges when nobody names one (most clients stream on Twitch). */
+const DEFAULT_PLATFORM: Partial<Record<Kind, string>> = { emote: 'twitch', badge: 'twitch' };
+
+/** Platform standard for the item. The portal's platform wins; else a platform named in the brief that has a
+ *  standard for this kind; else the studio default (stated in the reason as an assumption). */
+function platformStandard(platform: string, item: string, brief: string): { std: Standard; assumed: string | null } | null {
   const kind = kindOf(item);
   if (!kind) return null;
-  return STANDARDS[`${platform}:${kind}`] ?? STANDARDS[`*:${kind}`] ?? null;
+  const direct = platform ? STANDARDS[`${platform}:${kind}`] : undefined;
+  if (direct) return { std: direct, assumed: null };
+  if (!platform) {
+    const text = brief.toLowerCase();
+    for (const p of PLATFORMS) {
+      const std = new RegExp(`\\b${p}\\b`).test(text) ? STANDARDS[`${p}:${kind}`] : undefined;
+      if (std) return { std, assumed: null };
+    }
+  }
+  const any = STANDARDS[`*:${kind}`];
+  if (any) return { std: any, assumed: null };
+  const fallback = !platform && DEFAULT_PLATFORM[kind] ? STANDARDS[`${DEFAULT_PLATFORM[kind]}:${kind}`] : undefined;
+  return fallback ? { std: fallback, assumed: DEFAULT_PLATFORM[kind]! } : null;
 }
 
 export function proposeSize(brief: string, platform?: string, item?: string): SizeProposal {
   const fromBrief = sizeInBrief((brief ?? '').slice(0, READ_LIMIT));
   if (fromBrief) return fromBrief;
 
-  const std = platformStandard((platform ?? '').trim().toLowerCase(), (item ?? '').trim().toLowerCase());
-  if (std) {
+  const found = platformStandard((platform ?? '').trim().toLowerCase(), (item ?? '').trim().toLowerCase(), (brief ?? '').slice(0, READ_LIMIT));
+  if (found) {
+    const { std, assumed } = found;
     const exports = std.exports ?? [];
     const extra = exports.length ? ` (exports ${exports.join(' / ')} px${std.workingCanvas ? `, drawn at ${std.workingCanvas} px` : ''})` : '';
+    const note = assumed ? `; no platform named; assumed ${assumed[0].toUpperCase()}${assumed.slice(1)}` : '';
     return {
       width: std.width, height: std.height, exports, ...(std.workingCanvas ? { workingCanvas: std.workingCanvas } : {}),
-      source: SUGGESTED, reason: `${std.width} × ${std.height} px, the ${std.label} standard${extra}; suggested, not in the brief`,
+      source: SUGGESTED, reason: `${std.width} × ${std.height} px, the ${std.label} standard${extra}${note}; suggested, not in the brief`,
     };
   }
   return { width: null, height: null, exports: [], source: 'unknown', reason: 'No size in the brief and no standard for this item; please type one.' };
