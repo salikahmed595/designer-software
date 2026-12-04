@@ -64,7 +64,7 @@ import path from 'node:path';
 import type { Plugin } from 'vite';
 import { agentEnv, runOnLogin, subscriptionPreflight, unusedAccountVars } from './accounts';
 import { readRegisteredServers } from './adobe';
-import { APP_LABEL, createAppWatch, currentLights, reconnectAdobe, runningApps, type AdobeLight, type Reconnected } from './adobe-live';
+import { APP_LABEL, createAppWatch, currentLights, probeRunningApps, reconnectAdobe, runningApps, type AdobeLight, type Reconnected } from './adobe-live';
 import { ensureCraft, readCraftServers } from './craft';
 import { productionAllowedTools } from './gate';
 import { checkLocalRequest } from './local-only';
@@ -387,7 +387,7 @@ export function productionBridge(): Plugin {
 
   /** Slice A: while an Adobe job draws, an app that closes pauses it ("reopen it and press Resume"). */
   const appWatch = createAppWatch({
-    probe: () => runningApps(),
+    probe: () => probeRunningApps(),
     active: () => runner === 'claude' && orch.list().some((j) => j.engine === 'adobe' && j.orchestration?.state === 'PRODUCTION'),
     onClosed: (app) => {
       closedApp = APP_LABEL[app];

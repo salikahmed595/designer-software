@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { appLight, createAppWatch, currentLights, parseTasklist, reconnectAdobe, type AdobeLight } from './adobe-live';
+import { appLight, createAppWatch, currentLights, parseTasklist, probeRunningApps, reconnectAdobe, type AdobeLight } from './adobe-live';
 import type { AppReadiness, Exec } from './adobe';
 
 const OK = (app: 'photoshop' | 'illustrator'): AppReadiness => ({ app, ok: true, message: 'installed' });
@@ -206,5 +206,32 @@ describe('Reconnect: a slow cold start (slice A, found on this PC)', () => {
     expect(r.ok).toBe(false);
     // a startup warning (e.g. Photoshop's "graphics processor is incompatible" check) blocks the connection until it is closed
     expect(r.lights[0]).toMatchObject({ light: 'amber', reason: expect.stringMatching(/Server execution failed\. Open Photoshop yourself, close any startup warning in it \(tick "Do not show again"\), then press Reconnect\./) });
+  });
+});
+
+describe('app watch probe: a failed or empty tasklist says nothing (found in the first real run)', () => {
+  const exec = (code: number | null, stdout: string): Exec => async () => ({ code, stdout, stderr: '' });
+  const row = (name: string) => `"${name}","42","Console","1","900,000 K"\r\n`;
+  const rows = row('System') + row('Illustrator.exe') + row('Photoshop.exe');
+  it('throws when tasklist fails, so the watch does not report the apps closed', async () => {
+    await expect(probeRunningApps(exec(1, ''))).rejects.toThrow();
+    await expect(probeRunningApps(exec(null, ''))).rejects.toThrow();
+  });
+  it('throws when tasklist prints no rows', async () => {
+    await expect(probeRunningApps(exec(0, '  \r\n'))).rejects.toThrow();
+  });
+  it('reads a real list', async () => {
+    expect((await probeRunningApps(exec(0, rows))).illustrator).toBe(true);
+  });
+  it('a watch fed by this probe never reports an app closed after one failed tasklist', async () => {
+    vi.useFakeTimers();
+    const closed: string[] = [];
+    let calls = 0;
+    const w = createAppWatch({ probe: () => { calls += 1; return probeRunningApps(calls === 2 ? exec(1, '') : exec(0, rows)); }, active: () => true, onClosed: (a) => closed.push(a), intervalMs: 10 });
+    for (let i = 0; i < 5; i++) await vi.advanceTimersByTimeAsync(10);
+    w.stop();
+    vi.useRealTimers();
+    expect(calls).toBeGreaterThan(2);
+    expect(closed).toEqual([]);
   });
 });

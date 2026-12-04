@@ -39,6 +39,16 @@ export async function runningApps(exec: Exec = execProgram): Promise<Running> {
   return parseTasklist(r.code === 0 ? r.stdout : '');
 }
 
+/**
+ * For the app watch: the apps running now, or a throw when tasklist failed, timed out or printed nothing. A failed
+ * probe must never read as "every app closed" (that paused a real job with a false "Illustrator closed").
+ */
+export async function probeRunningApps(exec: Exec = execProgram): Promise<Running> {
+  const r = await exec('tasklist', ['/FO', 'CSV', '/NH']);
+  if (r.code !== 0 || !r.stdout.trim()) throw new Error('tasklist gave no answer');
+  return parseTasklist(r.stdout);
+}
+
 /** A connector's `--json app info` reply: ok, or the connector's own reason. */
 export function parseInfo(app: AdobeApp, code: number | null, stdout: string): { ok: boolean; message: string } {
   try {
