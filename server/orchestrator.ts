@@ -1098,7 +1098,13 @@ Where the designer's goal or answers differ from the approved preview, the goal 
       await save(rec);
       track(() => conceptRound(rec, note || null), rec);
     } else {
-      const registry = unblock(rec.o.registry);
+      // The designer chose to go on: a blocked stage gets a fresh correction budget (attempts and the not-improving
+      // history start again), or its next failed verdict would block it again at once (S6 first real run, 2026-12-04).
+      // Its open defects stay, so the next run still fixes exactly them; the same defect twice still blocks.
+      const registry = unblock(rec.o.registry.map((a) => ({
+        ...a,
+        stages: Object.fromEntries(Object.entries(a.stages).map(([k, r]) => [k, r.status === 'blocked' ? { ...r, attempt: 0, serious: [] } : r])) as typeof a.stages,
+      })));
       if (rec.o.resumeSession && note) rec.o = { ...rec.o, resumeMessage: `${rec.o.resumeMessage ?? 'Continue the run from where you stopped.'}\nThe designer adds: ${note}` };
       rec.o = { ...rec.o, blocker: null, resumeTo: null, registry, runBase: rec.o.productionRuns, corrections: [...openDefects(registry, activeStages(rec.o.pass ?? 'comp')), ...(note ? [`Designer: ${note}`] : [])] };
       await save(rec);

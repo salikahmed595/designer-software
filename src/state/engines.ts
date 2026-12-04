@@ -1,6 +1,6 @@
 /**
  * Drawing engines: the pair of apps a job is drawn in. The designer picks one per job.
- *   adobe: Adobe Photoshop 2023 + Illustrator 2022, through the cli-anything connectors.
+ *   adobe: Adobe Photoshop 2023 + Illustrator 2024 (the versions the installed connectors drive), through the cli-anything connectors.
  *   craft: PhotoCraft + VectorCraft (ArtCraft), headless engines with their own MCP servers.
  *
  * Plans and the asset registry keep the role names "Photoshop" (raster / painted) and "Illustrator" (vector), so

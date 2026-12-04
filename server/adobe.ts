@@ -2,7 +2,7 @@
  * Adobe readiness for the drawing agent (dev server only, this computer only).
  *
  * The agent draws through two MCP connectors, `photoshop` and `illustrator` (the cli-anything-* programs).
- * Those connectors are pinned to Photoshop 2023 and Illustrator 2022 and never open another version
+ * Those connectors are pinned to one version each (on this PC: Photoshop 2023 and Illustrator 2024) and never open another
  * (a newer install can ask for a licence key). At startup this module:
  *   1. reads which connectors are registered with Claude Code (~/.claude.json, user scope),
  *   2. registers a missing one automatically (`claude mcp add --scope user …`) when its program is installed,
@@ -14,9 +14,14 @@ import { CLOSE_GRACE_MS, killTree } from './kill';
 
 export type AdobeApp = 'photoshop' | 'illustrator';
 export const ADOBE_APPS: readonly AdobeApp[] = ['photoshop', 'illustrator'];
-const LABEL: Record<AdobeApp, string> = { photoshop: 'Photoshop 2023', illustrator: 'Illustrator 2022' };
+/** Shown until a connector reports its app; the installed connectors drive Photoshop 2023 and Illustrator 2024. */
+const LABEL: Record<AdobeApp, string> = { photoshop: 'Photoshop 2023', illustrator: 'Illustrator 2024' };
 
-export interface AppReadiness { app: AdobeApp; ok: boolean; message: string; registeredNow?: boolean }
+export interface AppReadiness {
+  app: AdobeApp; ok: boolean; message: string; registeredNow?: boolean;
+  /** the app and version the connector reported (e.g. "Illustrator 2024"), when it said */
+  name?: string;
+}
 export interface AdobeReadiness { ok: boolean; detail: string; results: AppReadiness[] }
 export type Exec = (bin: string, args: string[]) => Promise<{ code: number | null; stdout: string }>;
 
@@ -24,8 +29,11 @@ export type Exec = (bin: string, args: string[]) => Promise<{ code: number | nul
 export function parseCheck(app: AdobeApp, code: number | null, stdout: string): AppReadiness {
   const last = stdout.trim().split(/\r?\n/).pop() ?? '';
   try {
-    const reply = JSON.parse(last) as { ok?: unknown; error?: unknown; result?: { ok?: unknown; message?: unknown } };
-    if (reply.ok === true && reply.result?.ok === true) return { app, ok: true, message: String(reply.result.message ?? '') };
+    const reply = JSON.parse(last) as { ok?: unknown; error?: unknown; result?: { ok?: unknown; message?: unknown; app?: unknown } };
+    if (reply.ok === true && reply.result?.ok === true) {
+      const name = typeof reply.result.app === 'string' ? reply.result.app.replace(/^Adobe\s+/i, '').trim() : '';
+      return { app, ok: true, message: String(reply.result.message ?? ''), ...(name ? { name } : {}) };
+    }
     if (reply.ok === false && typeof reply.error === 'string') return { app, ok: false, message: reply.error };
   } catch {
     /* not JSON */
@@ -37,7 +45,8 @@ export function parseCheck(app: AdobeApp, code: number | null, stdout: string): 
 export function adobeSummary(results: AppReadiness[]): { ok: boolean; detail: string } {
   const bad = results.filter((r) => !r.ok);
   if (!bad.length) {
-    return { ok: true, detail: 'Connected: the agent will draw in Photoshop 2023 and Illustrator 2022 on this computer (other versions are never opened).' };
+    const [ps, ai] = ADOBE_APPS.map((a) => results.find((r) => r.app === a)?.name ?? LABEL[a]);
+    return { ok: true, detail: `Connected: the agent will draw in ${ps} and ${ai} on this computer (other versions are never opened).` };
   }
   return { ok: false, detail: `${bad.map((r) => r.message).join(' ')} Then restart the studio app.` };
 }
