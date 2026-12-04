@@ -1,10 +1,11 @@
 import { existsSync, promises as fs, readFileSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   MAX_ANATOMY_BLOCK_CHARS, MAX_DRAW_PACK_CHARS, MAX_VERIFY_PACK_CHARS, anatomyBlock, anatomyForAssets, freezeAnatomy, loadAnatomyLibrary,
-  pickAnatomy, readFrozenAnatomy, type AnatomyLibrary, type AnatomyPack,
+  anatomyForAssetsReport, pickAnatomy, readFrozenAnatomy, type AnatomyLibrary, type AnatomyPack,
 } from './anatomy';
 import { FIXTURE, pack } from './anatomy.fixture';
 
@@ -17,7 +18,7 @@ describe('pickAnatomy: which anatomy packs an asset gets', () => {
     ['Eyes and brows', 'a cosy cafe', ['head-face-eyes', 'stylisation-ladder']],
     ['Steam puffs', 'chibi Godzilla', []],
     ['Background', 'a fox knight', []],
-    ['Fox', 'a fox knight', ['canines', 'stylisation-ladder']],
+    ['Fox', 'a fox knight', ['head-face-eyes', 'canines', 'stylisation-ladder']], // a name that is the species = the whole character
     ['Left leg', 'a dog', ['legs-weight-balance', 'canines', 'stylisation-ladder']],
     ['HANDS', '', ['hands', 'stylisation-ladder']],
   ];
@@ -62,8 +63,9 @@ describe('anatomyBlock: the text agents get', () => {
     for (const n of [1, 2, 3, 4]) {
       const draw = anatomyBlock(packs.slice(0, n), 'draw');
       const verify = anatomyBlock(packs.slice(0, n), 'verify');
-      expect(draw.length).toBeLessThanOrEqual(MAX_ANATOMY_BLOCK_CHARS);
-      expect(verify.length).toBeLessThanOrEqual(MAX_ANATOMY_BLOCK_CHARS);
+      // one asset's block holds each pack to its own limit (at most 3 packs per asset)
+      expect(draw.length).toBeLessThanOrEqual(400 + n * (MAX_DRAW_PACK_CHARS + 10));
+      expect(verify.length).toBeLessThanOrEqual(400 + n * (MAX_VERIFY_PACK_CHARS + 10));
       // every kept rule line is whole
       for (const l of [...draw.split('\n'), ...verify.split('\n')]) if (l.startsWith('- rule')) expect(l).toMatch(/^- rule \d+ x{90}$/);
     }
@@ -154,6 +156,121 @@ describe('the real synced packs', () => {
     const v = anatomyBlock(packs, 'verify');
     expect(v).toContain(lib!.packs['mouth-teeth-tongue'].defects.split('\n')[0]);
     expect(v.length).toBeLessThanOrEqual(MAX_ANATOMY_BLOCK_CHARS);
-    expect(anatomyBlock(packs, 'draw').length).toBeLessThanOrEqual(MAX_ANATOMY_BLOCK_CHARS);
+    expect(anatomyBlock(packs, 'draw').length).toBeLessThanOrEqual(400 + packs.length * (MAX_DRAW_PACK_CHARS + 30));
+  });
+});
+
+/* ---------- review fixes (G2) ---------- */
+
+const GODZILLA_PLAN = [
+  { id: 'head', name: 'Head', detail: 'big round chibi head' },
+  { id: 'body', name: 'Body', detail: 'stubby body, belly plates' },
+  { id: 'mouth', name: 'Mouth', detail: 'open roaring mouth with little teeth' },
+  { id: 'eyes', name: 'Eyes', detail: 'two big eyes' },
+  { id: 'tail', name: 'Tail', detail: 'short tail with dorsal spikes' },
+];
+
+describe('finding 1: every picked pack survives the job-wide block', () => {
+  const lib = loadAnatomyLibrary(path.resolve(__dirname, '..', 'anatomy'))!;
+  const assets = GODZILLA_PLAN.map((a) => ({ id: a.id, name: a.name, packs: pickAnatomy(a, { brief: 'a roaring chibi Godzilla emote', styleName: 'Chibi' }, lib) }));
+
+  it('the concept block (6,000 chars in all) keeps the first Card line of every picked pack, cut on line boundaries', () => {
+    const used = [...new Set(assets.flatMap((a) => a.packs.map((p) => p.name)))];
+    expect(used).toContain('mouth-teeth-tongue');
+    const r = anatomyForAssetsReport(assets, 'draw', { maxChars: MAX_ANATOMY_BLOCK_CHARS });
+    expect(r.text.length).toBeLessThanOrEqual(MAX_ANATOMY_BLOCK_CHARS);
+    for (const n of used) expect(r.text).toContain(lib.packs[n].card.split('\n')[0]);
+    // over budget: the cut packs are named
+    expect(r.cut.length).toBeGreaterThan(0);
+    for (const c of r.cut) expect(used).toContain(c);
+    // part packs come before species, the ladder last
+    const order = used.filter((n) => r.text.includes(`[${n}]`)).sort((a, b) => r.text.indexOf(`[${a}]`) - r.text.indexOf(`[${b}]`));
+    expect(order[order.length - 1]).toBe('stylisation-ladder');
+    expect(r.text.indexOf('[mouth-teeth-tongue]')).toBeLessThan(r.text.indexOf('[reptiles-amphibians]'));
+  });
+
+  it('without a total cap (the drawing run) every Card is given in full', () => {
+    const r = anatomyForAssetsReport(assets, 'draw', { maxChars: Number.POSITIVE_INFINITY });
+    for (const a of assets) for (const p of a.packs) expect(r.text).toContain(p.card);
+    expect(r.cut).toEqual([]);
+  });
+
+  it('one asset\'s block carries its own Cards in full (3 packs × 2,500)', () => {
+    const line = (i: number) => `- rule ${i} ${'x'.repeat(90)}`;
+    const full = Array.from({ length: 200 }, (_, i) => line(i)).join('\n');
+    const card = cutLinesForTest(full, MAX_DRAW_PACK_CHARS);
+    const packs = ['a', 'b', 'c'].map((n) => pack(n, card, card));
+    const draw = anatomyBlock(packs, 'draw');
+    expect(draw.split(card).length - 1).toBe(3);
+  });
+});
+
+function cutLinesForTest(text: string, max: number): string {
+  let out = '';
+  for (const l of text.split('\n')) { const n = out ? `${out}\n${l}` : l; if (n.length > max) break; out = n; }
+  return out;
+}
+
+describe('finding 2: whole-character assets and the detail text', () => {
+  it.each([
+    ['Main subject', '', 'a roaring chibi Godzilla', ['head-face-eyes', 'mouth-teeth-tongue', 'reptiles-amphibians']],
+    ['Character', '', 'a calm chibi Godzilla', ['head-face-eyes', 'reptiles-amphibians', 'stylisation-ladder']],
+    ['Godzilla', '', 'Godzilla biting a skyscraper', ['head-face-eyes', 'mouth-teeth-tongue', 'reptiles-amphibians']],
+    ['Godzilla', 'open mouth, tiny teeth', 'chibi kaiju', ['head-face-eyes', 'mouth-teeth-tongue', 'reptiles-amphibians']],
+    ['Main subject', '', 'a girl laughing', ['head-face-eyes', 'mouth-teeth-tongue', 'stylisation-ladder']],
+  ])('"%s" (detail "%s", brief "%s")', (name, detail, brief, want) => {
+    expect(names(pickAnatomy({ name, detail }, { brief, styleName: 'Chibi' }, FIXTURE))).toEqual(want);
+  });
+
+  it('matches the detail text too', () => {
+    expect(names(pickAnatomy({ name: 'Top part', detail: 'the dog paw' }, { brief: '', styleName: '' }, FIXTURE))).toEqual(['hands', 'canines', 'stylisation-ladder']);
+    expect(names(pickAnatomy({ name: 'Steam puffs', detail: 'soft white puffs' }, { brief: 'chibi Godzilla', styleName: '' }, FIXTURE))).toEqual([]);
+  });
+});
+
+describe('finding 3: no species leak, no false part or species words (real packs)', () => {
+  const lib = loadAnatomyLibrary(path.resolve(__dirname, '..', 'anatomy'))!;
+  const pick = (name: string, brief = 'a chibi Godzilla emote', detail = '') => names(pickAnatomy({ name, detail }, { brief, styleName: 'Chibi' }, lib));
+  it('a human asset in a Godzilla brief gets no reptile pack', () => {
+    const got = pick('Girl > Laughing face', 'a girl hugging Godzilla');
+    expect(got).not.toContain('reptiles-amphibians');
+    expect(got).toContain('head-face-eyes');
+    expect(pick('Streamer face', 'streamer with a Godzilla plush')).not.toContain('reptiles-amphibians');
+  });
+  it.each(['Body text', 'Licence plate', 'Name plates', 'Scale bar', 'Runes', 'Rates table', 'Mousepad', 'Sealed envelope'])('"%s" gets no pack', (name) => {
+    expect(pick(name, 'a cosy cafe')).toEqual([]);
+  });
+  it('dorsal plates and scales still count', () => {
+    expect(pick('Dorsal plates')).toContain('creatures');
+    expect(pick('Scales')).toContain('creatures');
+    expect(pick('Body')).toContain('arms-shoulders-torso');
+  });
+  it('the mouth keywords include roar, bite, yawn, laugh, shout, scream and grin', () => {
+    for (const w of ['Roar', 'Bite', 'Yawn', 'Laugh', 'Shout', 'Scream', 'Grin']) expect(pick(w)).toContain('mouth-teeth-tongue');
+  });
+});
+
+describe('finding 4: one shared Defects limit', () => {
+  it('runtime and sync use the same 1,200', async () => {
+    const out = spawnSync(process.execPath, ['--input-type=module', '-e', "import('./scripts/sync-anatomy.mjs').then((m) => console.log(JSON.stringify([m.CARD_LIMIT, m.DEFECTS_LIMIT])))"], { cwd: path.resolve(__dirname, '..'), encoding: 'utf8' });
+    const [card, defects] = JSON.parse(out.stdout) as [number, number];
+    expect(MAX_VERIFY_PACK_CHARS).toBe(1200);
+    expect(defects).toBe(MAX_VERIFY_PACK_CHARS);
+    expect(card).toBe(MAX_DRAW_PACK_CHARS);
+  });
+});
+
+describe('new packs: hair-neck, body-types-ages, hoofed-animals (real packs)', () => {
+  const lib = loadAnatomyLibrary(path.resolve(__dirname, '..', 'anatomy'))!;
+  const pick = (name: string, brief = '', detail = '') => names(pickAnatomy({ name, detail }, { brief, styleName: '' }, lib));
+  it('matches whole words only, and body types only from the asset itself', () => {
+    expect(pick('Ponytail')).toContain('hair-neck');
+    expect(pick('Beard and neck')).toContain('hair-neck');
+    expect(pick('Old man > Face')).toContain('body-types-ages');
+    expect(pick('Arm', '', 'muscular arm')).toContain('body-types-ages');
+    expect(pick('Head', 'a chubby baby')).not.toContain('body-types-ages');
+    expect(pick('Horse')).toContain('hoofed-animals');
+    expect(pick('Head', 'a unicorn foal')).toContain('hoofed-animals');
+    for (const n of ['Horseshoe', 'Pigment swatch', 'Bullet points', 'Deerstalker hat']) expect(pick(n, 'a cosy cafe')).toEqual([]);
   });
 });

@@ -76,4 +76,14 @@ describe('npm run anatomy:sync', () => {
     expect(bad.status).not.toBe(0);
     expect(bad.stderr).toMatch(/not found|missing|does not exist/i);
   });
+
+  it('fails (does not just warn) when a source Card or Defects is over the limit, and writes nothing', async () => {
+    const long = Array.from({ length: 30 }, (_, i) => `- defect check ${i} ${'x'.repeat(60)} (yes = defect)`).join('\n');
+    await fs.writeFile(path.join(src, 'hands.md'), rule('Hands', '- five fingers', long));
+    const r = sync(src, '--out', out);
+    expect(r.status).not.toBe(0);
+    expect(r.stdout + r.stderr).toMatch(/hands\.md[\s\S]*Defects[\s\S]*1200/);
+    await expect(fs.stat(path.join(out, 'index.json'))).rejects.toThrow();
+    expect(sync(src, '--out', out, '--check').status).not.toBe(0);
+  });
 });

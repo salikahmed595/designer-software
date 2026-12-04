@@ -1,0 +1,5 @@
+{
+  "note": "Shared by scripts/sync-anatomy.mjs and server/anatomy.ts: the most characters one anatomy pack may have. Sync fails on a source over these.",
+  "card": 2500,
+  "defects": 1200
+}

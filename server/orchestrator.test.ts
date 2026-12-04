@@ -13,7 +13,7 @@ import { mockConcept, mockCreate, mockPng, mockReviewFinal, mockVerify, type Moc
 import { createOrchestrator, type CreatorRun, type FinalReviewRun, type OrchestratorDeps, type VerifierRun } from './orchestrator';
 import type { FinalReviewReply } from '../src/state/quality';
 import { FIXTURE } from './anatomy.fixture';
-import type { AnatomyLibrary } from './anatomy';
+import { loadAnatomyLibrary, type AnatomyLibrary } from './anatomy';
 
 const JOB: ProductionJob = {
   styleId: 'anime-cel', styleName: 'Anime cel', handmade: null, skills: [{ name: '2d-pfp', role: 'style' }], ratio: 'Square', canvas: { width: 2000, height: 2000 },
@@ -1691,6 +1691,26 @@ describe('anatomy packs per asset', () => {
     // a new job picks up the new packs
     const id2 = await toConceptReview(s, GODZILLA);
     expect((await readJson(path.join(tmp, 'jobs', id2, 'brief', 'job.json'))).anatomy[MOUTH]).toEqual(['mouth-teeth-tongue', 'reptiles-amphibians']);
+  });
+
+  it('a 5-asset Godzilla plan: every picked pack reaches the prompt that draws that asset, and a cut is logged', async () => {
+    const lib = loadAnatomyLibrary(path.resolve(__dirname, '..', 'anatomy'))!;
+    const s = setup({ anatomy: () => lib });
+    const job: ProductionJob = {
+      ...JOB, brief: 'A roaring chibi Godzilla emote', styleName: 'Chibi',
+      plan: { ...JOB.plan!, parts: ['Head', 'Body', 'Mouth', 'Eyes', 'Tail'].map((name) => ({ name, app: 'Illustrator' as const, detail: '' })) },
+    };
+    const id = await toConceptReview(s, job);
+    const root = path.join(tmp, 'jobs', id);
+    const frozen = (await readJson(path.join(root, 'brief', 'job.json'))).anatomy as Record<string, string[]>;
+    expect(frozen.mouth).toContain('mouth-teeth-tongue');
+    const all = [...new Set(Object.values(frozen).flat())];
+    for (const n of all) expect(s.conceptCalls[0].prompt).toContain(lib.packs[n].card.split('\n')[0]);
+    const status = await readJson(path.join(root, 'status.json'));
+    expect((status.orchestration.anatomyNotes ?? []).join(' ')).toMatch(/cut/i);
+    expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
+    await s.orch.idle();
+    for (const n of all) expect(s.creatorRuns[0].prompt).toContain(lib.packs[n].card);
   });
 
   it('a job without an anatomy library, or with no matching asset, works as before', async () => {

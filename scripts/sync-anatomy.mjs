@@ -7,7 +7,8 @@
  * "## Defects" (yes/no checks for a reviewer; yes = defect). This writes:
  *   anatomy/packs/<name>.json   {name, card, defects, sourceSha}
  *   anatomy/index.json          the packs, the part and species keyword maps, and the files that were skipped
- * Files without both sections are skipped and listed. The source folder is read only, never changed.
+ * Files without both sections are skipped and listed. A Card or Defects over the shared limit (server/anatomy-limits.json)
+ * fails the sync (and --check) and writes nothing. The source folder is read only, never changed.
  * --check writes nothing and exits 1 when the committed packs no longer match the source (hash differs, pack
  * added or removed). The anatomy/ folder is committed, so the app and its tests never need the source folder.
  */
@@ -19,14 +20,17 @@ import { fileURLToPath } from 'node:url';
 export const DEFAULT_SRC = 'D:\\Salik\\software2.0 - Salik-omair\\rules\\anatomy';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_OUT = path.resolve(HERE, '..', 'anatomy');
-export const CARD_LIMIT = 2500;
-export const DEFECTS_LIMIT = 1200;
+/** One shared limit file with the app (server/anatomy-limits.json): a source over it fails the sync. */
+const LIMITS = JSON.parse(readFileSync(path.resolve(HERE, '..', 'server', 'anatomy-limits.json'), 'utf8'));
+export const CARD_LIMIT = LIMITS.card;
+export const DEFECTS_LIMIT = LIMITS.defects;
 export const LADDER = 'stylisation-ladder';
 const NAME = /^[a-z0-9][a-z0-9-]{0,59}$/;
 
 /** Body-part words in an asset's name → the packs it needs (a word may need two packs). */
 export const PART_KEYWORDS = {
-  'mouth-teeth-tongue': ['mouth', 'teeth', 'tooth', 'tongue', 'jaw', 'lip', 'lips', 'fang', 'fangs', 'gum', 'gums', 'smile', 'grin'],
+  'mouth-teeth-tongue': ['mouth', 'teeth', 'tooth', 'tongue', 'jaw', 'lip', 'lips', 'fang', 'fangs', 'gum', 'gums', 'smile', 'grin', 'grinning',
+    'roar', 'roaring', 'bite', 'biting', 'yawn', 'yawning', 'laugh', 'laughing', 'shout', 'shouting', 'scream', 'screaming'],
   hands: ['hand', 'fist', 'finger', 'thumb', 'palm', 'paw', 'claw', 'wrist'],
   'head-face-eyes': ['eye', 'eyes', 'brow', 'eyebrow', 'eyelash', 'lash', 'pupil', 'iris', 'face', 'head'],
   'ears-nose': ['ear', 'nose', 'snout', 'muzzle', 'nostril'],
@@ -34,11 +38,15 @@ export const PART_KEYWORDS = {
   'feet-toes-footwear': ['foot', 'feet', 'toe', 'shoe', 'boot', 'sneaker', 'sandal', 'heel', 'ankle'],
   'arms-shoulders-torso': ['arm', 'shoulder', 'torso', 'chest', 'elbow', 'forearm', 'body', 'waist', 'hip'],
   'clothing-folds': ['clothing', 'clothes', 'shirt', 'jacket', 'coat', 'dress', 'hoodie', 'cape', 'robe', 'sleeve', 'outfit', 'skirt', 'pants', 'trousers', 'scarf', 'cloth'],
+  'hair-neck': ['hair', 'ponytail', 'braid', 'bangs', 'fringe', 'beard', 'moustache', 'mustache', 'neck'],
+  // only from the asset's own name or detail (an elderly person, a muscular arm); "old man" / "old woman" are read as "elderly"
+  'body-types-ages': ['baby', 'toddler', 'child', 'kid', 'teen', 'elderly', 'grandma', 'grandpa', 'muscular', 'chubby', 'petite'],
   expressions: ['expression', 'emotion'],
   'holding-objects-and-groups': ['holding', 'grip', 'grasp'],
   'walk-run-cycles': ['walk', 'walking', 'run', 'running', 'stride'],
   'poses-library': ['pose', 'posing'],
-  creatures: ['tail', 'dorsal', 'plate', 'plates', 'spine', 'spines', 'scale', 'scales', 'horn', 'horns', 'wing', 'wings', 'mane', 'fin', 'fins'],
+    // no "plate(s)" (licence plate, name plates) and no "scale" (scale bar): "dorsal" and "scales" cover them
+  creatures: ['tail', 'dorsal', 'spine', 'spines', 'scales', 'horn', 'horns', 'wing', 'wings', 'mane', 'fin', 'fins'],
 };
 
 /** Species words in the asset name, brief or style → the species pack. */
@@ -49,6 +57,7 @@ export const SPECIES_KEYWORDS = {
   canines: ['dog', 'puppy', 'pup', 'wolf', 'fox', 'husky', 'corgi', 'shiba', 'canine'],
   bears: ['bear', 'panda', 'grizzly'],
   birds: ['bird', 'owl', 'eagle', 'hawk', 'parrot', 'penguin', 'chicken', 'duck', 'crow', 'raven', 'pigeon', 'phoenix'],
+  'hoofed-animals': ['horse', 'pony', 'donkey', 'deer', 'reindeer', 'moose', 'cow', 'bull', 'goat', 'sheep', 'lamb', 'pig', 'unicorn', 'zebra', 'giraffe', 'camel'],
   'small-mammals': ['mouse', 'rat', 'hamster', 'rabbit', 'bunny', 'squirrel', 'ferret', 'hedgehog', 'otter', 'raccoon'],
   'sea-creatures': ['fish', 'shark', 'whale', 'dolphin', 'octopus', 'squid', 'crab', 'jellyfish', 'seal'],
   'insects-spiders': ['insect', 'bug', 'spider', 'bee', 'ant', 'beetle', 'butterfly', 'moth'],
@@ -105,15 +114,15 @@ export function buildSnapshot(src) {
   if (!existsSync(src) || !statSync(src).isDirectory()) throw new Error(`The anatomy source folder was not found: ${src}`);
   const packs = {};
   const skipped = [];
-  const warnings = [];
+  const errors = [];
   for (const { file, source, name } of ruleFiles(src)) {
     if (!NAME.test(name)) { skipped.push({ source, reason: 'the file name is not a plain lower-case name' }); continue; }
     if (packs[name]) { skipped.push({ source, reason: `a pack named "${name}" already exists` }); continue; }
     const text = readFileSync(file, 'utf8');
     const r = parseRuleFile(text);
     if (!r.ok) { skipped.push({ source, reason: r.reason }); continue; }
-    if (r.card.length > CARD_LIMIT) warnings.push(`${source}: the Card is ${r.card.length} characters (limit ${CARD_LIMIT}); agents get it cut`);
-    if (r.defects.length > DEFECTS_LIMIT) warnings.push(`${source}: the Defects are ${r.defects.length} characters (limit ${DEFECTS_LIMIT}); agents get them cut`);
+    if (r.card.length > CARD_LIMIT) errors.push(`${source}: the Card is ${r.card.length} characters (limit ${CARD_LIMIT}); shorten it in the source`);
+    if (r.defects.length > DEFECTS_LIMIT) errors.push(`${source}: the Defects are ${r.defects.length} characters (limit ${DEFECTS_LIMIT}); shorten them in the source`);
     packs[name] = { pack: { name, card: r.card, defects: r.defects, sourceSha: sha256(text.replace(/\r\n?/g, '\n')) }, source };
   }
   const map = (table) => {
@@ -133,7 +142,7 @@ export function buildSnapshot(src) {
     ladder: packs[LADDER] ? LADDER : null,
     skipped,
   };
-  return { index, packs: Object.fromEntries(Object.entries(packs).map(([n, p]) => [n, p.pack])), warnings };
+  return { index, packs: Object.fromEntries(Object.entries(packs).map(([n, p]) => [n, p.pack])), errors };
 }
 
 const json = (v) => `${JSON.stringify(v, null, 2)}\n`;
@@ -174,7 +183,11 @@ function main(argv) {
   const src = path.resolve(positional[0] || process.env.ANATOMY_SRC || DEFAULT_SRC);
   let snap;
   try { snap = buildSnapshot(src); } catch (e) { console.error(e.message); return 2; }
-  for (const w of snap.warnings) console.log(`warning: ${w}`);
+  if (snap.errors.length) {
+    // fail, do not just warn: an over-limit pack would reach the agents cut short
+    console.error(`The anatomy source has packs over the limit; nothing was written:\n${snap.errors.map((e) => `- ${e}`).join('\n')}`);
+    return 1;
+  }
   if (check) {
     const problems = checkSnapshot(out, snap);
     if (problems.length) {
