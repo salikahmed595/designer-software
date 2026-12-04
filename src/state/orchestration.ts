@@ -197,6 +197,23 @@ export interface StyleContract {
 
 export interface FinalCandidate { version: string; files: Array<{ name: string; sha256: string }>; createdAt: number }
 
+/**
+ * A decision the designer made in the studio (a resume note, a gate note, an approval over the verifier). The designer
+ * and the AI own every gate together and the designer has the final say, so the reviewers get these as authoritative.
+ * `asset` is the part it is about (null = the whole job).
+ */
+export interface DesignerDecision {
+  at: number;
+  source: 'resume' | 'gate' | 'final' | 'override';
+  asset: string | null;
+  pass: Pass | null;
+  note: string;
+}
+/** The newest decisions kept on the job (older ones stay in the history). */
+export const MAX_DESIGNER_DECISIONS = 30;
+export const addDecision = (o: Orchestration, d: DesignerDecision): Orchestration =>
+  ({ ...o, designerDecisions: [...(o.designerDecisions ?? []), d].slice(-MAX_DESIGNER_DECISIONS) });
+
 export interface Orchestration {
   state: JobState;
   history: Transition[];
@@ -246,6 +263,10 @@ export interface Orchestration {
   /** the drawing session the next run continues (after Pause or an answer), and what it is told */
   resumeSession?: string | null;
   resumeMessage?: string | null;
+  /** the designer's decisions (resume notes, gate notes, approvals over the verifier), newest last */
+  designerDecisions?: DesignerDecision[];
+  /** approvals the designer gave over the verifier: who, why, which pass and which stages were open */
+  overrides?: Array<{ by: 'designer'; at: number; note: string; pass: Pass; stages: string[] }>;
 }
 
 export function newOrchestration(at: number): Orchestration {
@@ -452,6 +473,17 @@ export interface Verdict { asset: string; stage: Stage; pass: boolean; defects: 
 const withStage = (a: AssetRecord, s: Stage, r: Partial<StageRecord>): AssetRecord => ({ ...a, stages: { ...a.stages, [s]: { ...a.stages[s], ...r } } });
 
 /**
+ * Why a stage has no report after a run: the run ended (turn cap, time limit, an early stop) before it got there.
+ * Full real run 2026-12-04, finding 2: such parts were marked blocked and needed a designer just to be drawn at all.
+ */
+export const NOT_STARTED = 'Not started: the drawing run ended before it reached this part. The next run continues with it; no correction is spent.';
+/** A stage the run was asked to do but never reached: back to where it was (pending, or correcting with its defects). */
+const notReached = (r: StageRecord): Partial<StageRecord> => ({ status: r.defects.length > 0 ? 'correcting' : 'pending', reason: NOT_STARTED });
+/** The assets with a stage of the active passes that the last run never reached. */
+export const notStarted = (registry: AssetRecord[], active: readonly Stage[] = STAGES): string[] =>
+  registry.filter((a) => STAGES.some((s) => active.includes(s) && a.stages[s].reason === NOT_STARTED && !stageDone(a.stages[s].status))).map((a) => a.id);
+
+/**
  * Apply the agent's stage reports. A claim never passes a stage by itself: with real evidence it becomes
  * "verifying" (the independent verifier decides); without evidence, out of order or failed, it is "blocked".
  */
@@ -469,10 +501,12 @@ export function applyStageReports(registry: AssetRecord[], reports: Record<strin
       const report = reports[a.id]?.[stage];
       if (!earlierOk) {
         if (report) a = withStage(a, stage, { status: 'blocked', reason: 'An earlier stage is not finished, so this stage cannot be accepted yet (no skipping stages).' });
+        else if (rec.status === 'executing') a = withStage(a, stage, notReached(rec));
         continue;
       }
       if (!report) {
-        a = withStage(a, stage, { status: 'blocked', reason: 'No report for this stage: it was not executed or not evaluated.' });
+        // never reached by this run: not a failure, so no block and no correction spent; the next run continues
+        a = withStage(a, stage, notReached(rec));
         earlierOk = false;
         continue;
       }
@@ -600,6 +634,7 @@ export const unblock = (registry: AssetRecord[]): AssetRecord[] =>
 export const openDefects = (registry: AssetRecord[], active: readonly Stage[] = STAGES): string[] =>
   registry.flatMap((a) => STAGES.filter((s) => active.includes(s)).flatMap((s) => {
     const r = a.stages[s];
+    if (r.status === 'pending' && r.reason === NOT_STARTED) return [`${a.id} / ${STAGE_LABEL[s]}: ${NOT_STARTED}`];
     if (r.status !== 'correcting' && r.status !== 'blocked' && r.status !== 'invalidated') return [];
     const what = r.status === 'invalidated' ? ['redo: an earlier stage changed'] : [...r.defects, ...(r.reason ? [r.reason] : [])];
     return what.map((d) => `${a.id} / ${STAGE_LABEL[s]}: ${d}`);

@@ -24,7 +24,8 @@ import {
   approvePass as approvePassRule, passInfo, passStages, type Pass,
   buildRegistry, conceptPrompt, conceptQa, markExecuting, newOrchestration, conceptSize, openDefects, pngSize, registrySummary,
   reopenStages, styleContractFor, transition, unblock, viewStatus,
-  type Actor, type CheckedReport, type ConceptQa, type ConceptVersion, type JobState, type Orchestration, type Stage, type StyleContract, type Verdict,
+  addDecision, notStarted,
+  type Actor, type CheckedReport, type ConceptQa, type ConceptVersion, type DesignerDecision, type JobState, type Orchestration, type Stage, type StyleContract, type Verdict,
 } from '../src/state/orchestration';
 import {
   BREAKDOWN_FILES, DELIVERY_PNG, SOURCE_FILES, buildOrchestratedPrompt, judgeResult, withOrchestration, type Blueprint,
@@ -67,6 +68,8 @@ export interface CreatorRun {
   /** slice C: the live channel (stream-json in and out) and the session to continue (prompt is then the message) */
   live?: LiveChannel;
   resumeSession?: string | null;
+  /** this job's turn cap for the drawing agent (job settings); null = the creator role's cap in models.json */
+  maxTurns?: number | null;
 }
 export interface VerifierItem {
   asset: string; name: string; app: string; stage: Stage; claimed: 'passed' | 'not_applicable'; reason: string | null; evidence: string[]; checkpoint: string | null; defectsBefore: string[];
@@ -79,6 +82,8 @@ export interface VerifierRun {
   concept: string | null;
   /** the studio rules (rules.md) for this job, or null when there are none */
   rules?: string | null;
+  /** the designer's decisions for the job and its parts (authoritative over the verifier) */
+  decisions?: DesignerDecision[];
 }
 
 /** The final art review of the assembled artwork (spec §13). Paths are absolute. */
@@ -97,6 +102,8 @@ export interface FinalReviewRun {
   rules?: string | null;
   /** the anatomy packs frozen per asset (only assets that have some); the reviewer gets only their Defects */
   anatomy?: AssetAnatomy[];
+  /** the designer's decisions for the job and its parts (authoritative over the reviewer) */
+  decisions?: DesignerDecision[];
 }
 
 /** What the concept maker is asked for: the art direction, the canvas, the planned assets and the client references. */
@@ -140,7 +147,8 @@ export interface OrchestratorDeps {
   thumbnails?: number;
   /** optional read-only visual critic of the concept (its own process; never production) */
   critiqueConcept?: (r: { file: string; contract: StyleContract | null; jobId: string }) => Promise<ConceptQa & { description?: string | null }>;
-  runCreator: (run: CreatorRun) => Promise<{ exitCode: number | null; account: string | null; limit?: LimitHit | null }>;
+  /** `turnCap`: the run stopped at its turn cap (--max-turns), with that cap; null or absent otherwise */
+  runCreator: (run: CreatorRun) => Promise<{ exitCode: number | null; account: string | null; limit?: LimitHit | null; turnCap?: number | null }>;
   runVerifier: (run: VerifierRun) => Promise<{ ok: true; verdicts: Verdict[] } | { ok: false; error: string; limit?: LimitHit | null }>;
   /** the read-only final art reviewer; the server scores its reply. Required: nothing reaches final review unreviewed */
   reviewFinal: (run: FinalReviewRun) => Promise<{ ok: true; review: FinalReviewReply } | { ok: false; error: string; limit?: LimitHit | null }>;
@@ -346,6 +354,26 @@ export function createOrchestrator(deps: OrchestratorDeps) {
 
   const thumbnailCount = (): number => Math.max(1, Math.min(deps.thumbnails ?? THUMBNAILS, THUMBNAIL_OPTIONS.length));
 
+  /**
+   * The canvas the job is drawn at. The designer's job setting wins over the job form's canvas everywhere (the style
+   * contract, the drawing prompt, job.json, the blueprint scale and the reviewers). Full real run 2026-12-04, finding 4:
+   * settings said 1120 × 1120, the contract still said 2000 × 2000, and the PSD came out at 2000.
+   */
+  const canvasOf = (rec: Rec): { width: number; height: number } | null => rec.o.settings?.canvas ?? rec.job.canvas ?? null;
+  /** The style contract with the job's real canvas. */
+  const contractOf = (rec: Rec): StyleContract | null => {
+    const c = rec.o.styleContract;
+    const canvas = canvasOf(rec);
+    return c ? { ...c, size: canvas ? `${canvas.width} x ${canvas.height} px` : 'the standard size for this artwork type' } : c;
+  };
+  /** The stored contract and plans/style_contract.json follow the settings too (they are what a person reads to check the job). */
+  const writeContract = async (rec: Rec) => {
+    const c = contractOf(rec);
+    if (!c) return;
+    rec.o = { ...rec.o, styleContract: c };
+    await writeJson(path.join(rec.paths.plans, 'style_contract.json'), c);
+  };
+
   /** the designer's job settings (canvas, palette, fonts, text) for the concept maker; empty when there are none */
   const conceptSettings = (rec: Rec): string => {
     const block = rec.o.settings ? renderSettings(rec.o.settings) : '';
@@ -408,7 +436,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
           if (cancelled(rec)) return;
           rec.abort = new AbortController();
           const img: ConceptResult = await deps.generateConcept({
-            prompt: `${conceptPrompt(rec.o.styleContract!, rec.job, notes)}${conceptSettings(rec)}\n\n${rulesBlock(rec.job.studioRules)}${anatomyDraw}`, size, attempt, jobId: rec.id,
+            prompt: `${conceptPrompt(contractOf(rec)!, jobOf(rec), notes)}${conceptSettings(rec)}\n\n${rulesBlock(rec.job.studioRules)}${anatomyDraw}`, size, attempt, jobId: rec.id,
             canvas: { width: cw, height: ch },
             parts: buildRegistry(rec.job.plan, rec.job).map((a) => ({ id: a.id, name: a.name, detail: a.detail })),
             references: [
@@ -457,7 +485,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
           let qa = conceptQa({ head: img.png.subarray(0, 33), bytes: img.png.length, ratio: rec.job.ratio });
           let description: string | null = img.description ?? null;
           if (qa.passed && deps.critiqueConcept) {
-            const critic = await deps.critiqueConcept({ file, contract: rec.o.styleContract, jobId: rec.id });
+            const critic = await deps.critiqueConcept({ file, contract: contractOf(rec), jobId: rec.id });
             qa = { passed: critic.passed, problems: critic.problems };
             description = critic.description ?? description;
           }
@@ -601,7 +629,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
         await fs.copyFile(path.join(p.root, a.svg), path.join(bpDir, `${a.id}.svg`));
         assets.push({ id: a.id, name: a.name, file: `blueprint/${a.id}.svg` });
       }
-      const real = rec.job.canvas?.width ?? lockedVersion.width ?? 1;
+      const real = canvasOf(rec)?.width ?? lockedVersion.width ?? 1;
       blueprint = { scale: real / (lockedVersion.width ?? real), final: 'blueprint/final.svg', assets };
     }
     const moreReferenceFiles: Array<{ file: string; role: string }> = [];
@@ -614,7 +642,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     await writeJson(path.join(p.production, 'job.json'), {
       artwork: rec.job.templateTitle, artStyle: { name: rec.job.styleName, description: style?.description ?? '' }, madeIn: rec.job.madeIn,
       drawingApps: engine.apps,
-      size: rec.job.canvas, text: rec.job.text, clientBrief: rec.job.brief, refinedBrief: rec.job.refinedBrief ?? null, plan: rec.job.plan, styleContract: rec.o.styleContract,
+      size: canvasOf(rec), text: rec.job.text, clientBrief: rec.job.brief, refinedBrief: rec.job.refinedBrief ?? null, plan: rec.job.plan, styleContract: contractOf(rec),
       conceptDescription: lockedVersion.description ?? null, registry: rec.o.registry, corrections: rec.o.corrections, run,
       pass, passStages: passStages(pass),
       clientReference: referenceFile ? { file: referenceFile, role: rec.job.reference?.role ?? null } : null,
@@ -651,7 +679,7 @@ ${rulesBlock(rec.job.studioRules)}${anatomyText(rec, anatomy, 'draw', `Drawing r
       },
     };
     const message = resumeSession ? `${resumeMessage ?? 'Continue the run from where you stopped.'}\n\n${renderGoal(goal)}${settingsBlock ? `\n\n${settingsBlock}` : ''}` : prompt;
-    const result = await deps.runCreator({ jobId: rec.id, job: jobOf(rec), paths: p, prompt: message, files, run, logFile: path.join(p.control, `agent-run-${run}.log`), signal: rec.abort.signal, live, resumeSession });
+    const result = await deps.runCreator({ jobId: rec.id, job: jobOf(rec), paths: p, prompt: message, files, run, logFile: path.join(p.control, `agent-run-${run}.log`), signal: rec.abort.signal, live, resumeSession, maxTurns: rec.o.settings?.maxTurns ?? null });
     rec.abort = null;
     rec.send = null;
     if (cancelled(rec)) return;
@@ -670,8 +698,23 @@ ${rulesBlock(rec.job.studioRules)}${anatomyText(rec, anatomy, 'draw', `Drawing r
     if (result.limit) return pauseForLimit(rec, result.limit, 'STAGE_CORRECTING');
 
     // Evidence in: the server checks the files, then the independent verifier judges.
-    let registry = applyStageReports(rec.o.registry, await readReports(rec), active);
-    move(rec, 'STAGE_VERIFYING', 'server', `Run ${run} finished (exit ${result.exitCode ?? 'none'}); checking stage evidence`, [`production/stages (run ${run})`]);
+    const before = rec.o.registry;
+    const reports = await readReports(rec);
+    let registry = applyStageReports(before, reports, active);
+    // Parts the run never reached are not failures: they stay not started and the next run continues with them.
+    const unreached = notStarted(registry, active);
+    const reachedAny = before.some((a) => active.some((s) => a.stages[s].status === 'executing' && reports[a.id]?.[s]));
+    const capNote = result.turnCap ? `Run ${run} stopped at the turn cap (${result.turnCap} turns)` : null;
+    if (capNote || unreached.length) {
+      await fs.appendFile(path.join(p.logs, 'runs.jsonl'), `${JSON.stringify({ run, at: now(), exitCode: result.exitCode, turnCap: result.turnCap ?? null, notStarted: unreached })}\n`).catch(() => undefined);
+    }
+    if (unreached.length && !reachedAny) {
+      // nothing was drawn at all: running again on its own would only repeat that, so a person looks first
+      rec.o = { ...rec.o, registry };
+      return escalate(rec, `${capNote ?? `Run ${run} ended (exit ${result.exitCode ?? 'none'})`} before it drew any part, so nothing was checked. Look at the run log, then resume.`, 'STAGE_CORRECTING');
+    }
+    const ending = capNote ? `${capNote}; ${unreached.length} part(s) not started continue in the next run` : `Run ${run} finished (exit ${result.exitCode ?? 'none'})`;
+    move(rec, 'STAGE_VERIFYING', 'server', `${ending}; checking stage evidence`, [`production/stages (run ${run})`]);
     rec.o = { ...rec.o, registry };
     await save(rec);
     const items: VerifierItem[] = registry.flatMap((a) => STAGES.filter((s) => a.stages[s].status === 'verifying').map((s) => ({
@@ -687,7 +730,7 @@ ${rulesBlock(rec.job.studioRules)}${anatomyText(rec, anatomy, 'draw', `Drawing r
     if (cancelled(rec)) return;
     rec.abort = new AbortController();
     const verdict = items.length > 0
-      ? await deps.runVerifier({ jobId: rec.id, paths: p, items, contract: rec.o.styleContract, brief: reviewBrief(rec), run, signal: rec.abort.signal, concept: path.join(p.root, lockedVersion.file), rules: rec.job.studioRules ?? null })
+      ? await deps.runVerifier({ jobId: rec.id, paths: p, items, contract: contractOf(rec), brief: reviewBrief(rec), run, signal: rec.abort.signal, concept: path.join(p.root, lockedVersion.file), rules: rec.job.studioRules ?? null, decisions: rec.o.designerDecisions ?? [] })
       : { ok: true as const, verdicts: [] };
     rec.abort = null;
     if (cancelled(rec)) return;
@@ -832,17 +875,18 @@ Where the designer's goal or answers differ from the approved preview, the goal 
       const last = [...STAGES].reverse().find((s) => a.stages[s].evidence.length > 0);
       return last ? a.stages[last].evidence.map(abs) : [];
     }).slice(0, 12);
-    const size = rec.job.canvas ? `${rec.job.canvas.width} × ${rec.job.canvas.height} px` : 'the standard size for this artwork type';
+    const canvas = canvasOf(rec);
+    const size = canvas ? `${canvas.width} × ${canvas.height} px` : 'the standard size for this artwork type';
     const finalAnatomy = await jobAnatomy(rec);
     // the final reviewer gets the shared (6,000-character) Defects block: note any pack it cuts
     noteAnatomyCut(rec, `Final review (run ${run})`, anatomyForAssetsReport(finalAnatomy, 'verify').cut);
     rec.abort = new AbortController();
     const result = await deps.reviewFinal({
       jobId: rec.id, paths: p, run, signal: rec.abort.signal, preview: path.join(p.output, 'preview.png'), details, size,
-      text: rec.job.text, brief: reviewBrief(rec), contract: rec.o.styleContract,
+      text: rec.job.text, brief: reviewBrief(rec), contract: contractOf(rec),
       assets: rec.o.registry.map((a) => ({ id: a.id, name: a.name, app: appFor(engine.id, a.app), detail: a.detail })),
       concept: path.join(p.root, conceptFile), references: await referenceFiles(rec.job), rules: rec.job.studioRules ?? null,
-      anatomy: finalAnatomy,
+      anatomy: finalAnatomy, decisions: rec.o.designerDecisions ?? [],
     });
     rec.abort = null;
     return result;
@@ -975,6 +1019,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     if (settings) rec.o = { ...rec.o, settings };
     move(rec, 'ART_DIRECTION_READY', 'server', 'Brief checked; style contract written from the approved plan', ['brief/job.json', 'plans/style_contract.json']);
     rec.o = { ...rec.o, styleContract: contract };
+    if (settings?.canvas) await writeContract(rec);
     await save(rec);
     track(() => conceptRound(rec, null), rec);
     return view(rec);
@@ -1050,6 +1095,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     const registry = reopenStages(rec.o.registry, rec.o.registry.filter((a) => !one || a.id === one.id).flatMap((a) => passStages(c.pass).map((stage) => ({ asset: a.id, stage, defect }))));
     move(rec, 'STAGE_CORRECTING', 'designer', `${passInfo(c.pass).gate} — changes requested: ${note}`);
     await gateFeedback(rec, c.pass === 'lineart' ? 'line_art' : c.pass, note, record);
+    rec.o = addDecision(rec.o, { at: now(), source: 'gate', asset: one?.id ?? null, pass: c.pass, note: `${note}${where ? ` — ${where}` : ''}` });
     rec.o = { ...rec.o, registry, passCandidate: null, corrections: [`Designer: ${said}`], runBase: rec.o.productionRuns };
     rec.hasPreview = false;
     await save(rec);
@@ -1077,6 +1123,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     if (rec.o.state !== 'FINAL_REVIEW') return fail(409, 'There is no final artwork waiting for review.');
     move(rec, 'STAGE_CORRECTING', 'designer', `Final artwork rejected: ${note}`);
     await gateFeedback(rec, 'final', note, record);
+    rec.o = addDecision(rec.o, { at: now(), source: 'final', asset: null, pass: rec.o.pass ?? null, note });
     rec.o = { ...rec.o, corrections: [`Designer: ${note}`], finalCandidate: null, runBase: rec.o.productionRuns };
     rec.hasPreview = false;
     await save(rec);
@@ -1097,6 +1144,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     const to = rec.o.resumeTo ?? 'STAGE_CORRECTING';
     move(rec, to, actor, actor === 'server' ? 'Resumed after the usage limit reset' : note ? `Resumed: ${note}` : 'Resumed');
     rec.o = { ...rec.o, limitPaused: false };
+    if (actor === 'designer' && note && to === 'STAGE_CORRECTING') rec.o = addDecision(rec.o, { at: now(), source: 'resume', asset: null, pass: rec.o.pass ?? null, note });
     if (to === 'CONCEPT_GENERATING') {
       // A new concept invalidates everything that depended on the old one.
       rec.o = { ...rec.o, blocker: null, resumeTo: null, concept: { ...rec.o.concept, attempts: 0, locked: null }, registry: [], finalCandidate: null, finalApproval: null, corrections: [], pass: 'comp', passCandidate: null, passApprovals: [] };
@@ -1207,10 +1255,12 @@ Where the designer's goal or answers differ from the approved preview, the goal 
   /** The job as the agent draws it: the designer's skill override (slice B) replaces the art-style skill. */
   function jobOf(rec: Rec): Rec["job"] {
     const skill = rec.o.settings?.skill;
-    if (!skill) return rec.job;
-    const hasStyle = rec.job.skills.some((k) => k.role === 'style');
-    const skills = hasStyle ? rec.job.skills.map((k) => (k.role === 'style' ? { ...k, name: skill } : k)) : [...rec.job.skills, { name: skill, role: 'style' as const }];
-    return { ...rec.job, skills };
+    // the designer's canvas setting is the size the agent opens its documents at
+    const job = { ...rec.job, canvas: canvasOf(rec) };
+    if (!skill) return job;
+    const hasStyle = job.skills.some((k) => k.role === 'style');
+    const skills = hasStyle ? job.skills.map((k) => (k.role === 'style' ? { ...k, name: skill } : k)) : [...job.skills, { name: skill, role: 'style' as const }];
+    return { ...job, skills };
   }
 
   /** Pause: stop the drawing run now; Resume continues the same session. */
@@ -1285,6 +1335,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
       return fail(409, `The skill "${c.value.skill}" is not installed on this computer. Pick one from the list.`);
     }
     rec.o = { ...rec.o, settings: c.value };
+    await writeContract(rec);
     await save(rec);
     return okView(rec);
   }

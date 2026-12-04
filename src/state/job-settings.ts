@@ -19,11 +19,13 @@ export interface JobSettings {
   deliverables: Deliverables;
   /** production runs per pass before a human must step in (null = the studio default) */
   maxRedos: number | null;
+  /** the drawing agent's turn cap per run for this job (null = the creator role's cap in models.json) */
+  maxTurns?: number | null;
 }
 
 export const DEFAULT_DELIVERABLES: Deliverables = { psd: true, ai: true, eps: true, png: true, pngSizes: [] };
 export const DEFAULT_SETTINGS: JobSettings = {
-  skill: null, canvas: null, dpi: null, colourMode: null, palette: [], fonts: [], exactText: null, deliverables: DEFAULT_DELIVERABLES, maxRedos: null,
+  skill: null, canvas: null, dpi: null, colourMode: null, palette: [], fonts: [], exactText: null, deliverables: DEFAULT_DELIVERABLES, maxRedos: null, maxTurns: null,
 };
 
 type Result = { ok: true; value: JobSettings } | { ok: false; error: string };
@@ -74,6 +76,10 @@ export function cleanSettings(raw: unknown): Result {
   if (raw.maxRedos != null) {
     if (!isInt(raw.maxRedos, 1, 20)) return { ok: false, error: 'The redo cap must be a whole number from 1 to 20.' };
     s.maxRedos = raw.maxRedos;
+  }
+  if (raw.maxTurns != null) {
+    if (!isInt(raw.maxTurns, 50, 1000)) return { ok: false, error: 'The turn cap must be a whole number from 50 to 1000.' };
+    s.maxTurns = raw.maxTurns;
   }
   return { ok: true, value: s };
 }
