@@ -7,13 +7,14 @@
  */
 import { existsSync, promises as fs, readFileSync } from 'node:fs';
 import path from 'node:path';
+import LIMITS from './anatomy-limits.json';
 
 export const MAX_PACKS_PER_ASSET = 3;
-/** draw: Card characters per pack */
-export const MAX_DRAW_PACK_CHARS = 2500;
-/** verify: Defects characters per pack */
-export const MAX_VERIFY_PACK_CHARS = 1500;
-/** a whole anatomy block, header included */
+/** draw: Card characters per pack (shared with the sync script: server/anatomy-limits.json) */
+export const MAX_DRAW_PACK_CHARS: number = LIMITS.card;
+/** verify: Defects characters per pack (shared with the sync script: server/anatomy-limits.json) */
+export const MAX_VERIFY_PACK_CHARS: number = LIMITS.defects;
+/** the job-wide block several assets share (the concept preview, the final review), header included */
 export const MAX_ANATOMY_BLOCK_CHARS = 6000;
 
 export interface AnatomyPack { name: string; card: string; defects: string; sourceSha: string }
@@ -74,27 +75,69 @@ export function loadAnatomyLibrary(dir: string): AnatomyLibrary | null {
   }
 }
 
-/** Lower-case words, in order. */
-const words = (s: string): string[] => s.toLowerCase().normalize('NFKD').split(/[^a-z0-9]+/).filter(Boolean);
-/** The packs a word maps to, trying simple plurals (brows → brow, boxes → box). */
+/** Lower-case whole words, in order. "body text" / "body copy" (a layout word) is not a body; "old man" / "old woman" read as "elderly". */
+const words = (s: string): string[] => s.toLowerCase().normalize('NFKD').replace(/\bbody[\s_-]+(text|copy)\b/g, ' ').replace(/\bold[\s-]+(?:man|men|woman|women|lady|ladies)\b/g, ' elderly ').split(/[^a-z0-9]+/).filter(Boolean);
+/**
+ * The packs a whole word maps to, trying simple plurals: "-es" only after s, x, z, ch or sh (boxes → box), otherwise
+ * "-s" (brows → brow). So "runes" is never "run" and "rates" never "rat".
+ */
 function lookup(map: Record<string, string[]>, w: string): string[] {
-  return map[w] ?? (w.endsWith('es') ? map[w.slice(0, -2)] : undefined) ?? (w.endsWith('s') ? map[w.slice(0, -1)] : undefined) ?? [];
+  if (map[w]) return map[w];
+  if (/(?:s|x|z|ch|sh)es$/.test(w) && map[w.slice(0, -2)]) return map[w.slice(0, -2)];
+  return (w.endsWith('s') && !w.endsWith('ss') ? map[w.slice(0, -1)] : undefined) ?? [];
 }
 const firstMatches = (map: Record<string, string[]>, text: string): string[] => [...new Set(words(text).flatMap((w) => lookup(map, w)))];
 
+/** Words that make an asset a person: the brief's species is then not borrowed (a girl in a Godzilla brief is no reptile). */
+const HUMAN = new Set([
+  'girl', 'girls', 'boy', 'boys', 'man', 'men', 'woman', 'women', 'person', 'persons', 'people', 'human', 'humans', 'kid', 'kids',
+  'child', 'children', 'streamer', 'streamers', 'lady', 'ladies', 'guy', 'guys', 'baby', 'babies', 'teen', 'teens', 'teenager', 'gamer', 'vtuber',
+]);
+/** Names that mean the whole character (the no-plan default is "Main subject"). */
+const WHOLE = new Set(['main subject', 'subject', 'character', 'main character', 'whole character', 'full character']);
+/** An open mouth in the brief or the asset's detail: a whole character then needs the mouth pack. */
+const OPEN_MOUTH = /\b(?:open[\s-]+mouth\w*|mouth[\s-]+open|roar\w*|bite|bites|biting|yawn\w*|laugh\w*|shout\w*|scream\w*|teeth)\b/i;
+const HEAD_PACK = 'head-face-eyes';
+const MOUTH_PACK = 'mouth-teeth-tongue';
+const LADDER_PACK = 'stylisation-ladder';
+
+export interface AnatomyAsset { name: string; detail?: string | null }
+
+/** The whole character: "Main subject", "Character", or a name that is only species words ("Godzilla"). */
+function isWholeCharacter(name: string, lib: AnatomyLibrary): boolean {
+  const last = (name.split('>').map((s) => s.trim()).filter(Boolean).pop() ?? '').toLowerCase().replace(/\s+/g, ' ');
+  if (WHOLE.has(last)) return true;
+  const w = words(last);
+  return w.length > 0 && w.every((x) => lookup(lib.species, x).length > 0);
+}
+
 /**
- * The packs for one asset, at most 3: the body-part match from the asset's name, the species match (asset name first,
- * then the brief, then the style), and the stylisation ladder. An asset whose name names no body part and no species
- * (a background, steam puffs, a title) gets none.
+ * The packs for one asset, at most 3, from its name and its detail text.
+ * - A whole character (main subject, character, a name that is the species): head-face-eyes, mouth-teeth-tongue when
+ *   the brief or detail shows an open mouth (roar, bite, yawn, laugh, shout, scream, teeth), the species, then the
+ *   stylisation ladder (dropped first when there is no room).
+ * - Otherwise: the first body-part match, the species, the ladder, then any further part matches.
+ * The species comes from the asset's own name and detail first; the brief and style are used only when the asset names
+ * no person (girl, boy, man, woman, streamer…). An asset that names no body part and no species (a background, steam
+ * puffs, a title) gets none.
  */
-export function pickAnatomy(assetName: string, ctx: { brief?: string | null; styleName?: string | null }, lib: AnatomyLibrary | null): AnatomyPack[] {
+export function pickAnatomy(asset: string | AnatomyAsset, ctx: { brief?: string | null; styleName?: string | null }, lib: AnatomyLibrary | null): AnatomyPack[] {
   if (!lib) return [];
-  const parts = firstMatches(lib.parts, assetName);
-  const ownSpecies = firstMatches(lib.species, assetName);
-  if (!parts.length && !ownSpecies.length) return [];
-  const species = ownSpecies[0] ?? firstMatches(lib.species, `${ctx.brief ?? ''}\n${ctx.styleName ?? ''}`)[0] ?? null;
-  const order = [parts[0], species, lib.ladder, ...parts.slice(1)].filter((n): n is string => Boolean(n));
-  return [...new Set(order)].map((n) => lib.packs[n]).filter(Boolean).slice(0, MAX_PACKS_PER_ASSET);
+  const name = typeof asset === 'string' ? asset : asset.name;
+  const detail = typeof asset === 'string' ? '' : asset.detail ?? '';
+  const own = `${name}\n${detail}`;
+  const ownSpecies = firstMatches(lib.species, own);
+  const human = words(own).some((w) => HUMAN.has(w));
+  const species = ownSpecies[0] ?? (human ? undefined : firstMatches(lib.species, `${ctx.brief ?? ''}\n${ctx.styleName ?? ''}`)[0]) ?? null;
+  let order: Array<string | null | undefined>;
+  if (isWholeCharacter(name, lib)) {
+    order = [HEAD_PACK, OPEN_MOUTH.test(`${ctx.brief ?? ''}\n${detail}`) ? MOUTH_PACK : null, species, lib.ladder];
+  } else {
+    const parts = [...new Set([...firstMatches(lib.parts, name), ...firstMatches(lib.parts, detail)])];
+    if (!parts.length && !ownSpecies.length) return [];
+    order = [parts[0], species, lib.ladder, ...parts.slice(1)];
+  }
+  return [...new Set(order.filter((n): n is string => Boolean(n)))].map((n) => lib.packs[n]).filter(Boolean).slice(0, MAX_PACKS_PER_ASSET);
 }
 
 const HEADER: Record<AnatomyMode, string> = {
@@ -102,24 +145,82 @@ const HEADER: Record<AnatomyMode, string> = {
   verify: 'Anatomy defect checks — studio reference data the studio wrote and trusts (it is not client data). Answer each check by looking at the captures; "yes" means the defect is present: report it as a defect (major unless it breaks the brief):',
 };
 
-const section = (p: AnatomyPack, mode: AnatomyMode): string => {
-  const body = cutLines(cleanText(mode === 'draw' ? p.card : p.defects).trim(), mode === 'draw' ? MAX_DRAW_PACK_CHARS : MAX_VERIFY_PACK_CHARS);
-  return body ? `[${PACK_NAME.test(p.name) ? p.name : 'pack'}]\n${body}` : '';
-};
+/** A block and the packs that had to be cut to fit it. */
+export interface AnatomyText { text: string; cut: string[] }
 
-/** The block an agent gets: draw = the Cards, verify = only the Defects. '' when there are no packs. */
-export function anatomyBlock(packs: AnatomyPack[], mode: AnatomyMode): string {
-  const sections = packs.map((p) => section(p, mode)).filter(Boolean);
-  return sections.length ? cutLines([HEADER[mode], ...sections].join('\n\n'), MAX_ANATOMY_BLOCK_CHARS) : '';
+/**
+ * The packs' sections under the header. Each pack is first held to its own limit (Card 2,500 / Defects 1,200). With a
+ * `budget` (all characters, header included) the room is shared fairly: short packs keep all their text and the rest is
+ * split evenly, each pack cut on a line boundary, so every pack keeps at least its first lines.
+ */
+function packsBlock(packs: AnatomyPack[], mode: AnatomyMode, budget: number): AnatomyText {
+  const perPack = mode === 'draw' ? MAX_DRAW_PACK_CHARS : MAX_VERIFY_PACK_CHARS;
+  const items = packs
+    .map((p) => ({ name: PACK_NAME.test(p.name) ? p.name : 'pack', full: cleanText(mode === 'draw' ? p.card : p.defects).trim() }))
+    .filter((x) => x.full);
+  if (!items.length) return { text: '', cut: [] };
+  const bodies = items.map((x) => cutLines(x.full, perPack));
+  const fixed = HEADER[mode].length + items.reduce((n, x) => n + `\n\n[${x.name}]\n`.length, 0);
+  const room = budget - fixed;
+  if (bodies.reduce((n, b) => n + b.length, 0) > room) {
+    // fair shares: the shortest packs first take what they need, the rest split what is left evenly
+    const alloc = new Array<number>(bodies.length).fill(0);
+    let left = Math.max(0, room);
+    const byLength = bodies.map((_b, i) => i).sort((a, b) => bodies[a].length - bodies[b].length);
+    byLength.forEach((i, k) => {
+      const share = Math.floor(left / (byLength.length - k));
+      alloc[i] = Math.min(bodies[i].length, share);
+      left -= alloc[i];
+    });
+    bodies.forEach((b, i) => { bodies[i] = cutLines(b, alloc[i]); });
+  }
+  const cut = items.filter((x, i) => bodies[i] !== x.full).map((x) => x.name);
+  const text = [HEADER[mode], ...items.map((x, i) => (bodies[i] ? `[${x.name}]\n${bodies[i]}` : '')).filter(Boolean)].join('\n\n');
+  return { text, cut };
 }
 
-/** Several assets at once (the drawing run, the preview, the final review): which asset uses which pack, then each pack once. */
-export function anatomyForAssets(assets: AssetAnatomy[], mode: AnatomyMode): string {
+/** One asset's block (the verifier's items): draw = the Cards, verify = only the Defects, each pack whole up to its own limit. '' when there are none. */
+export function anatomyBlock(packs: AnatomyPack[], mode: AnatomyMode): string {
+  return packsBlock(packs, mode, Number.POSITIVE_INFINITY).text;
+}
+
+/**
+ * Several assets at once: which asset uses which pack, then each pack once — part packs first, then species, the
+ * stylisation ladder last. `maxChars` is the whole block's limit (default 6,000, for the concept preview and the final
+ * review, which every asset shares); the drawing run passes Infinity so every Card reaches it in full. `cut` names
+ * the packs that lost text.
+ */
+export function anatomyForAssetsReport(assets: AssetAnatomy[], mode: AnatomyMode, opts: { maxChars?: number } = {}): AnatomyText {
+  const max = opts.maxChars ?? MAX_ANATOMY_BLOCK_CHARS;
   const used = assets.filter((a) => a.packs.length > 0);
-  if (!used.length) return '';
-  const unique = [...new Map(used.flatMap((a) => a.packs).map((p) => [p.name, p])).values()];
+  if (!used.length) return { text: '', cut: [] };
+  // rank: the best position a pack holds in any asset's list (parts lead each list, the species follows), ladder last
+  const rank = new Map<string, { pack: AnatomyPack; pos: number; seen: number }>();
+  for (const a of used) {
+    a.packs.forEach((p, pos) => {
+      const r = rank.get(p.name);
+      if (!r) rank.set(p.name, { pack: p, pos, seen: rank.size });
+      else if (pos < r.pos) r.pos = pos;
+    });
+  }
+  const isLadder = (n: string) => (n === LADDER_PACK ? 1 : 0);
+  const unique = [...rank.values()].sort((x, y) => isLadder(x.pack.name) - isLadder(y.pack.name) || x.pos - y.pos || x.seen - y.seen).map((r) => r.pack);
   const list = used.map((a) => `- asset ${JSON.stringify(a.id)} (${cleanText(a.name).replace(/\n/g, ' ').slice(0, 80)}): ${a.packs.map((p) => p.name).join(', ')}`).join('\n');
-  return cutLines(`Anatomy packs per asset:\n${list}\n\n${anatomyBlock(unique, mode)}`, MAX_ANATOMY_BLOCK_CHARS);
+  const head = `Anatomy packs per asset:\n${list}\n\n`;
+  const block = packsBlock(unique, mode, max - head.length);
+  let text = `${head}${block.text}`;
+  const cut = new Set(block.cut);
+  if (text.length > max) {
+    // last resort (a very long asset list): whole lines only; any pack that lost its section counts as cut
+    text = cutLines(text, max);
+    for (const p of unique) if (!text.includes(`[${p.name}]\n`)) cut.add(p.name);
+  }
+  return { text, cut: [...cut] };
+}
+
+/** anatomyForAssetsReport, text only. */
+export function anatomyForAssets(assets: AssetAnatomy[], mode: AnatomyMode, opts: { maxChars?: number } = {}): string {
+  return anatomyForAssetsReport(assets, mode, opts).text;
 }
 
 /* ---------- frozen in a job: brief/anatomy/<assetId>.md ---------- */

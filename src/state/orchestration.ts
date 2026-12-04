@@ -231,6 +231,8 @@ export interface Orchestration {
   resumeTo: 'CONCEPT_GENERATING' | 'STAGE_CORRECTING' | null;
   /** HUMAN_INTERVENTION_REQUIRED only because the plan's usage limit was hit: the server resumes it when the pause lifts */
   limitPaused?: boolean;
+  /** anatomy packs that had to be cut to fit a prompt, and where (newest last, at most 20) */
+  anatomyNotes?: string[];
   /** the designer's change requests made while a run was drawing; they go into the next drawing run */
   pendingChanges?: string[];
   /** slice C: the designer's goal card, prepended to every agent run of the job */

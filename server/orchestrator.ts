@@ -35,7 +35,7 @@ import { appFor, engineOf, type EngineId } from '../src/state/engines';
 import { psdLayerCountOfFile } from './files';
 import { findConceptCopies, guardConfig, jobPaths, productionMcpConfig, productionSettings, sha256File, type JobPaths } from './gate';
 import { rulesBlock } from './rules';
-import { anatomyForAssets, freezeAnatomy, pickAnatomy, readFrozenAnatomy, type AnatomyLibrary, type AnatomyPack, type AssetAnatomy } from './anatomy';
+import { anatomyForAssetsReport, freezeAnatomy, pickAnatomy, readFrozenAnatomy, type AnatomyLibrary, type AnatomyPack, type AssetAnatomy } from './anatomy';
 import type { LimitHit } from './limits';
 import { FEEDBACK_STAGES, STAGE_LABEL, type FeedbackStage } from '../src/state/feedback';
 import {
@@ -364,10 +364,22 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     }
     return out;
   }
-  const anatomyText = (assets: AssetAnatomy[], mode: 'draw' | 'verify'): string => {
-    const block = anatomyForAssets(assets, mode);
-    return block ? `\n\n${block}` : '';
+  /**
+   * The anatomy block for a prompt. `maxChars`: the shared block's limit (the concept preview: 6,000 for every asset);
+   * Infinity gives every Card in full (the drawing run). Any pack that lost text is noted in the job status.
+   */
+  const anatomyText = (rec: Rec, assets: AssetAnatomy[], mode: 'draw' | 'verify', where: string, maxChars?: number): string => {
+    const r = anatomyForAssetsReport(assets, mode, maxChars === undefined ? {} : { maxChars });
+    noteAnatomyCut(rec, where, r.cut);
+    return r.text ? `\n\n${r.text}` : '';
   };
+  /** Job status (status.json → orchestration.anatomyNotes): which anatomy packs were cut, and where. */
+  function noteAnatomyCut(rec: Rec, where: string, cut: string[]): void {
+    if (!cut.length) return;
+    const note = `${where}: anatomy pack(s) cut to fit: ${cut.join(', ')}`;
+    const notes = rec.o.anatomyNotes ?? [];
+    if (!notes.includes(note)) rec.o = { ...rec.o, anatomyNotes: [...notes, note].slice(-20) };
+  }
 
   /** Flow diagram steps 2–3: one round = up to three thumbnails (A, B, C), each retried until it passes its checks. */
   async function conceptRound(rec: Rec, feedback: string | null): Promise<void> {
@@ -376,7 +388,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     rec.o = { ...rec.o, concept: { ...rec.o.concept, round } };
     let passed = 0;
     let lastProblems: string[] = [];
-    const anatomyDraw = anatomyText(await jobAnatomy(rec), 'draw');
+    const anatomyDraw = anatomyText(rec, await jobAnatomy(rec), 'draw', 'Concept preview');
     for (const option of options) {
       let lastError: string | null = null;
       const hint = options.length > 1 ? THUMBNAIL_HINT[option] : null;
@@ -621,7 +633,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const anatomy = await jobAnatomy(rec);
     const prompt = `${renderGoal(goal)}\n\n${settingsBlock ? `${settingsBlock}\n\n` : ''}${askBlock(questionsLeft)}\n\n${lessons ? `${lessons}\n\n` : ''}${buildOrchestratedPrompt({ ...jobOf(rec), reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint, pass })}
 
-${rulesBlock(rec.job.studioRules)}${anatomyText(anatomy, 'draw')}`;
+${rulesBlock(rec.job.studioRules)}${anatomyText(rec, anatomy, 'draw', `Drawing run ${run}`, Number.POSITIVE_INFINITY)}`;
     await fs.writeFile(path.join(p.control, `prompt-run-${run}.txt`), prompt);
     await save(rec);
     if (cancelled(rec)) return;
@@ -815,13 +827,16 @@ Where the designer's goal or answers differ from the approved preview, the goal 
       return last ? a.stages[last].evidence.map(abs) : [];
     }).slice(0, 12);
     const size = rec.job.canvas ? `${rec.job.canvas.width} × ${rec.job.canvas.height} px` : 'the standard size for this artwork type';
+    const finalAnatomy = await jobAnatomy(rec);
+    // the final reviewer gets the shared (6,000-character) Defects block: note any pack it cuts
+    noteAnatomyCut(rec, `Final review (run ${run})`, anatomyForAssetsReport(finalAnatomy, 'verify').cut);
     rec.abort = new AbortController();
     const result = await deps.reviewFinal({
       jobId: rec.id, paths: p, run, signal: rec.abort.signal, preview: path.join(p.output, 'preview.png'), details, size,
       text: rec.job.text, brief: reviewBrief(rec), contract: rec.o.styleContract,
       assets: rec.o.registry.map((a) => ({ id: a.id, name: a.name, app: appFor(engine.id, a.app), detail: a.detail })),
       concept: path.join(p.root, conceptFile), references: await referenceFiles(rec.job), rules: rec.job.studioRules ?? null,
-      anatomy: await jobAnatomy(rec),
+      anatomy: finalAnatomy,
     });
     rec.abort = null;
     return result;
@@ -937,7 +952,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     const library = deps.anatomy ? (() => { try { return deps.anatomy!(); } catch { return null; } })() : null;
     const anatomy: Record<string, string[]> = {};
     for (const a of library ? buildRegistry(job.plan, job) : []) {
-      const frozen = await freezeAnatomy(path.join(paths.brief, 'anatomy'), a, pickAnatomy(a.name, { brief: job.brief, styleName: job.styleName }, library));
+      const frozen = await freezeAnatomy(path.join(paths.brief, 'anatomy'), a, pickAnatomy({ name: a.name, detail: a.detail }, { brief: job.brief, styleName: job.styleName }, library));
       if (frozen.length) anatomy[a.id] = frozen;
     }
     const data: StoredJobData = { ...rest, skills: withOrchestration(job.skills), reference: reference ? { file: `reference.${reference.ext}`, ext: reference.ext, role: reference.role } : null, moreReferences: moreStored, studioRules, anatomy };
