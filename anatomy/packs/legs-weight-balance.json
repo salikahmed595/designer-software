@@ -1,6 +1,60 @@
 {
   "name": "legs-weight-balance",
-  "card": "- Units: H, W (see proportions.md). Thigh / knee-to-sole: mochi 0.20 / 0.25 H, classic 0.33 / 0.42 H, detail 0.46 / 0.58 H; knee at 44-46 % of hip-to-sole (from proportions.md); same length left and right.\n- Build: line of action (C or S curve, head to supporting foot) -> balance (plumb line) -> pelvis and hip joints -> legs -> feet on one ground plane -> contact shadows -> clothes.\n- Never start from a straight vertical stick; tilt the head against the body curve. Emotes need a gesture too.\n- Plumb line from the body mass centre (chibi: midpoint between chin and crotch). Standing: lands between the feet or inside the supporting foot. Only running, jumping or falling may put it outside, with trailing hair, clothes and limbs.\n- Weight leg: that hip rises, same-side shoulder drops, supporting leg angles in toward the centre line, free leg relaxed with a bent knee.\n- Leaning or carrying weight: body leans the opposite way to keep the plumb line over the feet.\n- Hip joints about 0.25 of the hip width in from each side of the pelvis; never from the torso's outer edge.\n- Taper: thigh to knee, soft calf bulge on the back upper third, ankle narrowest (classic thigh 0.24 H -> ankle 0.12 H).\n- Knee hinges one way: soft corner in front, crease behind, bend only at the knee point.\n- Inner ankle higher than the outer; standing feet angle out 5-15 deg (toes-in only on purpose for chibi).\n- Foot length: mochi 0.26 W, classic 0.24 W, detail 0.22 W; heel, instep and toe box even as a nub.\n- Both soles on one ground plane (far foot a little higher on the page). Flat contact-shadow ellipse under each weight foot, darker under the supporting foot.\n- Seated: pelvis on the seat, thighs foreshortened, knee rises, plumb line into the seat. Kneeling: knee, shin, toes in a line on the ground. Jump: squash before, stretch in the air, ground shadow away from the feet.",
-  "defects": "- Standing figure's plumb line falls outside the feet, so it would tip over (yes = defect)\n- Legs are parallel tubes from the torso's outer edge (yes = defect)\n- Both legs locked straight and identical in a standing pose (yes = defect)\n- Knee bends the wrong way, or the leg is a smooth banana with no knee point (yes = defect)\n- Feet float or stand on different ground lines (yes = defect)\n- No contact shadow under a weight-bearing foot (yes = defect)\n- Feet tiny against the shins, outside the table length (yes = defect)\n- Pose is a straight vertical stick with no line of action (yes = defect)\n- Hips and shoulders level although the weight is on one leg (yes = defect)",
-  "sourceSha": "35e7fb19e4b0b0955b2af041df8a4e30669edf80b93a8186ee52f94cfeb247ae"
+  "card": "- Units: H, W (see proportions.md). Thigh / knee-to-sole: mochi 0.20 / 0.25 H, classic 0.33 / 0.42 H, detail 0.46 / 0.58 H; knee at 44-46 % of hip-to-sole (from proportions.md); same length left and right.\n- Build: line of action (C or S curve, head to supporting foot) -> balance (plumb line) -> pelvis and hip joints -> legs -> feet on one ground plane -> contact shadows -> clothes.\n- Never start from a straight vertical stick; tilt the head against the body curve. Emotes need a gesture too.\n- Plumb line from the body mass centre (chibi: midpoint between chin and crotch). Standing: lands between the feet or inside the supporting foot. Only running, jumping or falling may put it outside, with trailing hair, clothes and limbs.\n- Weight leg: that hip rises, same-side shoulder drops, supporting leg angles in toward the centre line, free leg relaxed with a bent knee.\n- Leaning or carrying weight: body leans the opposite way to keep the plumb line over the feet.\n- Hip joints about 0.25 of the hip width in from each side of the pelvis; never from the torso's outer edge.\n- Taper: thigh to knee, soft calf bulge on the back upper third, ankle narrowest (classic thigh 0.24 H -> ankle 0.12 H).\n- Knee hinges one way: soft corner in front, crease behind, bend only at the knee point.\n- Inner ankle higher than the outer; standing feet angle out 5-15 deg (toes-in only on purpose for chibi).\n- Foot length: mochi 0.26 W, classic 0.24 W, detail 0.22 W; heel, instep and toe box even as a nub.\n- Both soles on one ground plane (far foot a little higher on the page). Flat contact-shadow ellipse under each weight foot, darker under the supporting foot.\n- Leg count set in the plan: humans/birds 2, quadrupeds 4, insects 6 (thorax), spiders 8; never drifts. [own]\n- Gaits: walk 2-3 feet down; trot = diagonal pairs; gallop air frame = legs gathered under the belly. Animal backward bend = ankle (hock). [own]\n- Anime: thigh = knee-to-sole, knees clearly straight or clearly bent. Chibi: straight stubs, no knee; bust-crop emotes draw 0 legs. [own]\n- Seated: pelvis on the seat, thighs foreshortened, knee rises, plumb line into the seat. Kneeling: knee, shin, toes in a line on the ground. Jump: squash before, stretch in the air, ground shadow away from the feet.",
+  "defects": "- Standing figure's plumb line falls outside the feet, so it would tip over (yes = defect)\n- Legs are parallel tubes from the torso's outer edge (yes = defect)\n- Both legs locked straight and identical in a standing pose (yes = defect)\n- Knee bends the wrong way, or the leg is a smooth banana with no knee point (yes = defect)\n- Feet float or stand on different ground lines (yes = defect)\n- No contact shadow under a weight-bearing foot (yes = defect)\n- Feet tiny against the shins, outside the table length (yes = defect)\n- Pose is a straight vertical stick with no line of action (yes = defect)\n- Hips and shoulders level although the weight is on one leg (yes = defect)\n- Leg count differs from the plan or between frames (yes = defect)\n- Galloping animal with all legs splayed fore and aft in the air, or a hock bending forward (yes = defect)",
+  "sourceSha": "a32d919fa33894cd7cd3af386764d6feed8ae0b71ebf0c7181e6e2d5c0dbdeef",
+  "counts": {
+    "base": {
+      "legs": {
+        "min": 2,
+        "max": 2
+      }
+    },
+    "byStyle": {
+      "realistic": {
+        "legs": {
+          "min": 2,
+          "max": 2
+        }
+      },
+      "semi-real": {
+        "legs": {
+          "min": 2,
+          "max": 2
+        }
+      },
+      "anime": {
+        "legs": {
+          "min": 2,
+          "max": 2
+        }
+      },
+      "chibi": {
+        "legs": {
+          "min": 2,
+          "max": 2
+        }
+      },
+      "cartoon": {
+        "legs": {
+          "min": 2,
+          "max": 2
+        }
+      },
+      "emote-28px": {
+        "legs": {
+          "min": 2,
+          "max": 2
+        }
+      }
+    },
+    "notes": [
+      "legs counts legs of one human character: always 2.",
+      "Legs drawn can be 0 when the plan crops above the waist (bust emotes, cards legfoot-059 and legfoot-060); that is a crop, not a different count.",
+      "Animals and creatures are outside this range and must be declared in the plan or the species pack: birds 2, quadrupeds (cats, dogs, horses, lizards) 4, insects 6 (three pairs from the thorax), spiders 8 (all from the front body part).",
+      "The count never changes between poses or frames; in walks keep 2-3 feet down for quadrupeds, and in a gallop's airborne frame the legs gather under the belly.",
+      "Keys set to null do not apply to this pack."
+    ],
+    "source": "rules/anatomy/legs-weight-balance.md (Study cards and agreed rules) and library/anatomy/study-cards/legs-feet/entries.jsonl (103 cards, 2026-12-05)"
+  }
 }

@@ -81,8 +81,8 @@ describe('checkPlanCounts', () => {
     const parts = [{ name: 'Character > Legs', app: 'Illustrator' as const, detail: 'standing' }];
     expect(checkPlanCounts(plan([{ part: 'Character > Legs', legs: 3 }], parts), job('cartoon', 'Cartoon'), legsLib).ok).toBe(false);
     expect(checkPlanCounts(plan([{ part: 'Character > Legs', legs: 2 }], parts), job('cartoon', 'Cartoon'), legsLib).ok).toBe(true);
-    // the committed library has no leg counts yet: nothing to check, so nothing is refused
-    expect(checkPlanCounts(plan([{ part: 'Character > Legs', legs: 3 }], parts), job('cartoon', 'Cartoon'), lib).ok).toBe(true);
+    // the committed library now has leg counts (legs 2), so a three-legged plan is refused there too
+    expect(checkPlanCounts(plan([{ part: 'Character > Legs', legs: 3 }], parts), job('cartoon', 'Cartoon'), lib).ok).toBe(false);
   });
 
   it('does not hold an animal to human ranges (a dragon claw has no human finger count) and passes when there is no library', () => {

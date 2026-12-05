@@ -7,6 +7,11 @@
       "source": "adult-human-likeness.md",
       "sourceSha": "059f413aa33f012ddd6cd71ad914f467807f4602da07eeadcbad88d673e8ca60"
     },
+    "anime-faces": {
+      "file": "packs/anime-faces.json",
+      "source": "anime-faces.md",
+      "sourceSha": "c6f234283f8dc2a7e395bc13ce1ae720eb80b7b9c054252c5378abb06099f208"
+    },
     "anthro": {
       "file": "packs/anthro.json",
       "source": "species/anthro.md",
@@ -70,7 +75,7 @@
     "feet-toes-footwear": {
       "file": "packs/feet-toes-footwear.json",
       "source": "feet-toes-footwear.md",
-      "sourceSha": "edc1b629434831b3fefaee47eb3076d405bacf488680432cef3978143e993729"
+      "sourceSha": "bffee43449b57fe6daa73c98880aa52716186d3eb5459ae714cf8208f791dc11"
     },
     "felines": {
       "file": "packs/felines.json",
@@ -90,7 +95,7 @@
     "head-face-eyes": {
       "file": "packs/head-face-eyes.json",
       "source": "head-face-eyes.md",
-      "sourceSha": "e1affda84e8daac1e0408bcb87badf3a96d779ad7f0c6e9b08fd80088c647df2"
+      "sourceSha": "cf83e5abf1c773b9adcb69a98cf5008c5027f08afce1d9952a733204f2639dc6"
     },
     "holding-objects-and-groups": {
       "file": "packs/holding-objects-and-groups.json",
@@ -115,7 +120,7 @@
     "legs-weight-balance": {
       "file": "packs/legs-weight-balance.json",
       "source": "legs-weight-balance.md",
-      "sourceSha": "35e7fb19e4b0b0955b2af041df8a4e30669edf80b93a8186ee52f94cfeb247ae"
+      "sourceSha": "a32d919fa33894cd7cd3af386764d6feed8ae0b71ebf0c7181e6e2d5c0dbdeef"
     },
     "mascots-cartoon": {
       "file": "packs/mascots-cartoon.json",
@@ -166,6 +171,11 @@
       "file": "packs/small-mammals.json",
       "source": "species/small-mammals.md",
       "sourceSha": "eb33c59afab994514379f1194c1d5e44cd6a7e4ccd521b66b48a2b34c5411818"
+    },
+    "streamer-chibi-likeness": {
+      "file": "packs/streamer-chibi-likeness.json",
+      "source": "streamer-chibi-likeness.md",
+      "sourceSha": "49b559b72640ea4ffb3303644ab532a925d6429ee4b972665538fb284b24feaa"
     },
     "stylisation-ladder": {
       "file": "packs/stylisation-ladder.json",

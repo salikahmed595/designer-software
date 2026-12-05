@@ -1,0 +1,110 @@
+{
+  "name": "anime-faces",
+  "card": "- Original adult or young-adult characters (18+) unless the brief says otherwise. Never a franchise character or real streamer.\n- Units: H = head height skull top to chin (no hair), W = cheek width.\n- Plan first, keep for the whole set: rung, girl or boy type, ear choice, fang side, see-through bangs.\n- Build: skull ball -> jaw (girl soft short, boy longer with a corner) -> centre and eye line ~0.50 H -> eyes -> brows -> nose, mouth, ears -> neck -> hair -> adult check.\n- Girl: eye line 0.50-0.52 H; eye height 0.12-0.14 H, round; iris 78-85 % of eye height; 2-3 highlights; thick upper lash mass with 1-3 outer flicks, lower lid a thin tick; thin arched brow 0.8-1.2 eye heights above; nose dot or tick ~0.68 H; mouth 0.10-0.13 W at 0.80-0.83 H; jaw/cheek 0.70-0.80, small narrow chin; neck 0.30-0.35 W.\n- Boy: eye line 0.48-0.50 H; eye height 0.10-0.12 H, narrow, flat top lid, slight slant in; iris 70-78 %; 1-2 highlights; heavy lid line, no flicks; thick straight brow 0.3-0.6 eye heights above, 5-15 deg down to the nose; bridge line + nostril hint; mouth 0.13-0.17 W at 0.78-0.80 H; jaw/cheek 0.80-0.90 with a visible corner, wider chin, face 5-10 % longer; neck 0.40-0.50 W; Adam's apple tick at full size only.\n- Same code on both eyes: lashes, highlight count and side.\n- Teeth: one upper band max (lower band only in a big grin); optional single fang, same side always.\n- Adult guard: never stack high forehead + eyes over 0.14 H + tiny nose + tiny mouth on a round jawless face. Keep a tapered jaw line (corner 110-120 deg), a neck 0.15-0.20 H long, a nose mark, 6.5-7.5 heads at full figure. Adult chibi keeps adult costume and pose.\n- Kemonomimi: default animal ears only, on top of the skull (10 to 2 o'clock), human ears hidden; both only if the brief asks; never switch.\n- Semi-real: eyes 0.06-0.08 H, 1 catchlight, brow and jaw by shadow. Chibi: head-face-eyes chibi numbers; girl = flick + 2 highlights; boy = thick short brows, no flick.\n- VTuber: separate hair front/side/back (paint hidden hair), skin under hair, eye white (full), iris, upper lash, lower lid, closed eye, brows, upper lip, lower lip, mouth inside (one size larger), teeth, tongue, ears, neck to the mouth line; mouth open/closed/smile/frown + vowels A I U E O. Rigging is vtuber-master's job.",
+  "defects": "- Adult character reads as a child: eyes over 0.14 H, round jawless face, no neck (yes = defect)\n- Boy face is the girl face with short hair: lash flicks, high thin brows, no jaw corner (yes = defect)\n- Girl has thick low brows sitting on the eye with no reason in the brief (yes = defect)\n- The two eyes differ in lash flicks, highlight count or highlight side (yes = defect)\n- Separate small teeth in an anime smile, or a fang that changes side (yes = defect)\n- Animal ears and human ears both show on a character planned as animal-ears-only, or the choice differs between drawings (yes = defect)\n- Animal ears glued to the forehead or sides instead of the top of the skull (yes = defect)\n- Neck starts at the chin tip or is wider on the girl than the boy of the same set (yes = defect)\n- VTuber part has unpainted gaps under hair, eye or mouth (yes = defect)",
+  "sourceSha": "c6f234283f8dc2a7e395bc13ce1ae720eb80b7b9c054252c5378abb06099f208",
+  "counts": {
+    "base": {
+      "upperTeeth": {
+        "min": 0,
+        "max": 1
+      },
+      "lowerTeeth": {
+        "min": 0,
+        "max": 1
+      },
+      "tongueWidthPctOfMouth": {
+        "min": 30,
+        "max": 60
+      },
+      "eyes": {
+        "min": 2,
+        "max": 2
+      }
+    },
+    "byStyle": {
+      "semi-real": {
+        "upperTeeth": {
+          "min": 0,
+          "max": 10
+        },
+        "lowerTeeth": {
+          "min": 0,
+          "max": 8
+        },
+        "tongueWidthPctOfMouth": {
+          "min": 35,
+          "max": 60
+        },
+        "eyes": {
+          "min": 2,
+          "max": 2
+        }
+      },
+      "anime": {
+        "upperTeeth": {
+          "min": 0,
+          "max": 1
+        },
+        "lowerTeeth": {
+          "min": 0,
+          "max": 1
+        },
+        "tongueWidthPctOfMouth": {
+          "min": 30,
+          "max": 60
+        },
+        "eyes": {
+          "min": 2,
+          "max": 2
+        }
+      },
+      "chibi": {
+        "upperTeeth": {
+          "min": 0,
+          "max": 1
+        },
+        "lowerTeeth": {
+          "min": 0,
+          "max": 1
+        },
+        "tongueWidthPctOfMouth": {
+          "min": 30,
+          "max": 60
+        },
+        "eyes": {
+          "min": 2,
+          "max": 2
+        }
+      },
+      "emote-28px": {
+        "upperTeeth": {
+          "min": 0,
+          "max": 1
+        },
+        "lowerTeeth": {
+          "min": 0,
+          "max": 1
+        },
+        "tongueWidthPctOfMouth": {
+          "min": 30,
+          "max": 60
+        },
+        "eyes": {
+          "min": 2,
+          "max": 2
+        }
+      }
+    },
+    "notes": [
+      "upperTeeth / lowerTeeth count one white teeth band as 1 (anime, chibi, emote). 0 = closed mouth or no teeth shown. A few short split ticks inside the band are allowed and still count as 1 (card aface-007).",
+      "Optional single fang (yaeba): one small upper-canine triangle hanging from the upper band or lip. It is part of the upper count, never a second row; keep it on the same side in every drawing of the character.",
+      "Full lower band only for big grins or shouts; most open anime mouths show the upper band only.",
+      "eyes = 2 visible-or-hidden eyes per face; a wink or a fringe over one eye still counts 2. Kemonomimi characters still have 2 eyes.",
+      "semi-real follows the mouth-teeth-tongue pack (upper 0-10, lower 0-8).",
+      "tongueWidthPctOfMouth matches the mouth-teeth-tongue pack (anime/chibi 30-60); tongue is a pink blob in the lower mouth.",
+      "Keys set to null do not apply to this pack."
+    ],
+    "source": "rules/anatomy/anime-faces.md (section 6) and library/anatomy/study-cards/anime-faces/entries.jsonl (100 cards, 2026-12-05); teeth bands from rules/anatomy/counts/mouth-teeth-tongue.json"
+  }
+}
