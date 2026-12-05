@@ -63,7 +63,7 @@ const partDecisions = (decisions: DesignerDecision[] | undefined, asset: string)
 };
 
 /** The independent verifier's instructions. The brief is quoted as data; every claim must be backed by evidence. */
-export function verifierPrompt(run: VerifierRun): string {
+export function verifierPrompt(run: VerifierRun, partCrops: string[] = []): string {
   const abs = (rel: string) => path.join(run.paths.production, rel);
   const items = run.items.map((i, n) => [
     `${n + 1}. asset "${i.asset}" (${i.name}, ${i.app}) — stage "${i.stage}" (${STAGE_LABEL[i.stage]})`,
@@ -97,6 +97,7 @@ export function verifierPrompt(run: VerifierRun): string {
     'Items:',
     ...items,
     '',
+    ...partCrops, // C5 (server/part-checks.ts): zoomed plain-background crops of risky parts, one yes/no question each
     'Reply with JSON only, no prose: {"verdicts":[{"asset":"<id>","stage":"<stage>","pass":true|false,"defects":[{"severity": "critical|major|minor", "region": "<part and canvas coordinates>", "problem": "<what is wrong>", "expected": "<what it should be>", "fix": "<exact native correction>"}, ...]}]} with one verdict per item.',
   ].join('\n');
 }
@@ -252,7 +253,7 @@ export function realDeps(o: {
       const mcpFile = path.join(dir, 'mcp.json');
       await fs.writeFile(mcpFile, JSON.stringify({ mcpServers: {} }));
       const logFile = path.join(dir, 'verifier.log');
-      const prompt = verifierPrompt(run);
+      const prompt = verifierPrompt(run, await import('./part-checks').then((m) => m.partCropBlock(run, dir)).catch(() => []));
       await fs.writeFile(path.join(dir, 'prompt.txt'), prompt);
       const result = await runOnLogin(async () => {
         await runProcess(claudeBin, [...VERIFIER_ARGS, ...(await argsFor('verifier'))], dir, prompt, VERIFIER_TIMEOUT_MS, logFile, runEnv(env), run.signal);

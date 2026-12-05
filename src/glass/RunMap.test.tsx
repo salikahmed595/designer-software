@@ -51,6 +51,17 @@ describe('run map panel (E6)', () => {
     expect(run).toHaveBeenCalledWith('guide', { text: expect.stringContaining('3/3 fox-mouth comp — Mouth first, small teeth') });
   });
 
+  it('C3: each code check of a risky part is one result line, newest first', () => {
+    show({ map: { ...MAP, checks: [
+      { at: 1, asset: 'fox-mouth', stage: 'comp', status: 'ok', text: 'Fox mouth · Colour comp: counts OK (4 upper teeth).' },
+      { at: 2, asset: 'fox', stage: 'comp', status: 'fail', text: 'Fox · Colour comp: hand-L has 6 fingers; the plan says 5.' },
+    ] } });
+    const lines = within(screen.getByRole('list', { name: 'Part checks by code' })).getAllByRole('listitem');
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toHaveTextContent('Check failed: Fox · Colour comp: hand-L has 6 fingers; the plan says 5.');
+    expect(lines[1]).toHaveTextContent(/Check OK: Fox mouth/);
+  });
+
   it('a drifted plan is a warning; unsure flags are pins that do not stop anything', () => {
     show({ map: { ...MAP, drift: 'Plan drifted: Step 2 is not in the plan.' } });
     expect(screen.getByRole('alert')).toHaveTextContent(/Plan drifted/);

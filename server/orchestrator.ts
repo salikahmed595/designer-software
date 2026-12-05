@@ -54,6 +54,7 @@ import type { LiveChannel } from './process';
 import { runMapEvent, setBreakpoints as setRunBreakpoints, startRunMap, stepPlanBlock } from './run-map';
 import { lockedParts, lockPart as lockPartAction } from './lock';
 import './mouth-first';
+import './part-checks';
 
 /** How a designer note is also saved as skill feedback: as a gate note, as a change request, or not at all. */
 type Record_ = { source: 'gate' | 'change'; stage?: string | null } | null;

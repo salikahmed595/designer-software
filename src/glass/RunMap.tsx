@@ -102,6 +102,7 @@ export function RunMapPanel({ map, names, breakpoints, run, busy, at }: Props) {
         </ul>
       )}
       {map.flags.length > 0 && <p className="orch-note">Unsure pins are hints from the agent, not checks. Reply with “Tell the agent” if one matters.</p>}
+      {(map.checks ?? []).length > 0 && <ul className="live-pins" aria-label="Part checks by code">{[...map.checks!].reverse().slice(0, 6).map((c, i) => <li key={`${c.at}-${i}`} className={`live-pin${c.status === 'fail' ? ' orch-warn' : ''}`}><strong>{c.status === 'fail' ? 'Check failed' : c.status === 'ok' ? 'Check OK' : 'Not checked'}</strong>: {c.text}</li>)}</ul>}
 
       {open.length > 0 && (
         <details className="orch-details">

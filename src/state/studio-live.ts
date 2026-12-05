@@ -3,6 +3,7 @@
  * stream-json session, and rewind / redo-one-part. Pure: no I/O, no clock (callers pass `at`).
  */
 import { PASSES, reopenStages, STAGE_LABEL, STAGES, transition, type JobState, type Orchestration, type PassId, type Stage, type TransitionResult } from './orchestration';
+import type { PartCheckLine } from './part-checks';
 
 /* ---------- the designer's goal card ---------- */
 
@@ -300,6 +301,8 @@ export interface RunMap {
   flags: UnsureFlag[];
   /** why the agent left its own step list, or null */
   drift: string | null;
+  /** C3: code checks of risky parts as their stage reports land, newest last (server/part-checks.ts) */
+  checks?: PartCheckLine[];
 }
 export type StepEvent =
   | { kind: 'step-plan'; n: number; total: number; asset: string; stage: string; label: string }

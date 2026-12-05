@@ -8,6 +8,7 @@ import { jobPaths } from './gate';
 import type { ConceptRequest, FinalReviewRun, VerifierRun } from './orchestrator';
 import { ALWAYS_REJECT, HARD_GATES, RUBRIC, STAGE_CHECK } from '../src/state/quality';
 import { FIXTURE } from './anatomy.fixture';
+import { mockPng } from './mock-runner';
 
 let tmp: string;
 beforeAll(async () => {
@@ -376,4 +377,19 @@ describe('hitTurnCap', () => {
     expect(hitTurnCap(JSON.stringify({ type: 'result', subtype: 'success', result: 'error_max_turns' }))).toBe(false);
     expect(hitTurnCap('error_max_turns')).toBe(false);
   });
+});
+
+describe('C5: the real stage verifier gets the part crops', () => {
+  it('a risky part with a capture adds the numbered plain-white crop block before the reply format', async () => {
+    const fake = await fakeClaude({ verdicts: [] });
+    const deps = realDeps({ env: {}, claudeBin: fake.bin, appDir: path.join(tmp, 'app'), skillDirs: () => [] });
+    const paths = jobPaths(path.join(tmp, 'crop-job'));
+    const rel = 'evidence/paw/line_art/1/capture.png';
+    await fs.mkdir(path.dirname(path.join(paths.production, rel)), { recursive: true });
+    await fs.writeFile(path.join(paths.production, rel), mockPng(32, 32, 3));
+    await deps.runVerifier(run({ paths, items: [{ asset: 'paw', name: 'Raised paw', app: 'Illustrator', stage: 'line_art', claimed: 'passed', reason: null, evidence: [rel], checkpoint: null, defectsBefore: [] }] }));
+    const { prompt } = await fake.seen();
+    expect(prompt).toMatch(/PART CROPS[\s\S]*Crop 1 \(item 1\): a hand or paw[\s\S]*1\.1 .*\(yes\/no\)[\s\S]*Reply with JSON only/);
+    expect(prompt).toContain(path.join(paths.control, 'verify-run-1', 'crops', 'crop-1.png'));
+  }, 60_000);
 });

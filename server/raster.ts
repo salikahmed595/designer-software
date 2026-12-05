@@ -214,3 +214,40 @@ export function flattenOn(img: Rgba, rgb: readonly [number, number, number]): Rg
   }
   return { width: img.width, height: img.height, data: out };
 }
+
+/**
+ * C5 part checks: a plain background for a capture. The most common colour on the picture's border is taken as the
+ * background, and every pixel of that colour (within `tolerance` per channel) connected to the border becomes
+ * see-through, so the part can be cropped and put on plain white (concept-critique's zoomCrop). A picture that is
+ * already see-through on its border is returned as it is.
+ */
+export function knockOutBackground(img: Rgba, tolerance = 24): Rgba {
+  const { width: w, height: h, data } = img;
+  if (w === 0 || h === 0) return img;
+  const border: number[] = [];
+  for (let x = 0; x < w; x++) border.push(x, (h - 1) * w + x);
+  for (let y = 1; y < h - 1; y++) border.push(y * w, y * w + w - 1);
+  if (border.some((p) => data[p * 4 + 3] < 255)) return img;
+  const tally = new Map<number, number>();
+  for (const p of border) {
+    const k = ((data[p * 4] >> 3) << 10) | ((data[p * 4 + 1] >> 3) << 5) | (data[p * 4 + 2] >> 3);
+    tally.set(k, (tally.get(k) ?? 0) + 1);
+  }
+  const top = [...tally.entries()].sort((a, b) => b[1] - a[1])[0][0];
+  const sample = border.find((p) => (((data[p * 4] >> 3) << 10) | ((data[p * 4 + 1] >> 3) << 5) | (data[p * 4 + 2] >> 3)) === top)!;
+  const bg = [data[sample * 4], data[sample * 4 + 1], data[sample * 4 + 2]];
+  const near = (p: number) => Math.abs(data[p * 4] - bg[0]) <= tolerance && Math.abs(data[p * 4 + 1] - bg[1]) <= tolerance && Math.abs(data[p * 4 + 2] - bg[2]) <= tolerance;
+  const out = new Uint8Array(data);
+  const seen = new Uint8Array(w * h);
+  const stack = border.filter(near);
+  for (const p of stack) seen[p] = 1;
+  while (stack.length) {
+    const p = stack.pop()!;
+    out[p * 4 + 3] = 0;
+    const x = p % w, y = (p - x) / w;
+    for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, y > 0 ? p - w : -1, y < h - 1 ? p + w : -1]) {
+      if (q >= 0 && !seen[q] && near(q)) { seen[q] = 1; stack.push(q); }
+    }
+  }
+  return { width: w, height: h, data: out };
+}
