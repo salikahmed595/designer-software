@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  MAX_STAGE_CORRECTIONS, STAGES, applyStageReports, applyVerdicts, buildRegistry, conceptPrompt, conceptQa, forbidsAi,
+  MAX_STAGE_CORRECTIONS, STAGES, applyStageReports, applyVerdicts, buildRegistry, conceptPrompt, conceptQa, forbidsAi, namesExistingCharacter,
   newOrchestration, conceptSize, pngSize, readVerifierReply, registrySummary, styleContractFor, transition, markExecuting, notStarted,
   type AssetRecord, type CheckedReport, type Orchestration, type Stage,
 } from './orchestration';
@@ -81,6 +81,22 @@ describe('no-AI briefs (spec §1, test 13)', () => {
     'Do not use AI for any part', 'no generative tools', 'please no-ai',
   ])('detects “%s”', (brief) => expect(forbidsAi(brief)).toBe(true));
   it.each(['A robot with AI eyes', 'Logo for an AI startup', 'A fox knight', 'brainstorm with ai later'])('does not flag “%s”', (brief) => expect(forbidsAi(brief)).toBe(false));
+});
+
+describe('existing film / TV / game / anime characters (owner rule 2026-12-05: the designer draws fan art)', () => {
+  it.each([
+    'Characters (all from existing shows or films; fan art): Rias Gremory (from High School DxD), Godzilla, Natsu Dragneel (from Fairy Tail).',
+    'Fan art of Godzilla roaring', 'fanart of Goku please', 'A fan-art emote of Pikachu', 'FAN ART commission',
+    'Natsu, a character from an existing anime', 'Someone from the existing show Breaking Bad', 'a hero from an existing game',
+    'He is from an existing film', 'from existing series', 'Draw an existing character in chibi style', 'two existing characters hugging',
+    'Characters from Naruto as emotes', 'a character from "One Piece"', 'characters from the anime Bleach', 'Character from High School DxD',
+  ])('detects “%s”', (brief) => expect(namesExistingCharacter(brief)).toBe(true));
+  it.each([
+    'An original character for my channel', 'Our mascot, a fox knight', "The client's own OC, Mira", 'our own OC as a chibi',
+    'A fox knight PFP', 'Not fan art: this is our original character', 'It is not an existing character, it is new',
+    'characters from our comic', 'Characters from my story', "characters from the client's book", 'characters from the reference image',
+    'A fan holding a sign', 'art for my fans', 'Three chibi emotes.', 'Make the existing logo bigger', 'existing brand colours',
+  ])('does not flag “%s”', (brief) => expect(namesExistingCharacter(brief)).toBe(false));
 });
 
 /* ---------- stages ---------- */

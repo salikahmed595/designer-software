@@ -406,6 +406,40 @@ const NO_AI = [
 /** A brief that forbids AI involvement goes to the human-only route (spec §1). Fails closed: when in doubt, no AI. */
 export const forbidsAi = (brief: string): boolean => NO_AI.some((re) => re.test(brief));
 
+/** a negation just before the match ("not fan art", "isn't an existing character") */
+const NOT_BEFORE = String.raw`(?<!\b(?:not|no|isn['’]t|aren['’]t)\s+(?:an?\s+)?)`;
+const WORKS = String.raw`(?:tv\s+)?(?:shows?|films?|movies?|anime|games?|video\s+games?|series|cartoons?|manga|comics?)`;
+const EXISTING_CHARACTER = [
+  new RegExp(String.raw`${NOT_BEFORE}\bfan[\s-]?art\b`, 'i'),
+  new RegExp(String.raw`\bfrom\s+(?:an?\s+|the\s+)?existing\s+${WORKS}\b`, 'i'),
+  new RegExp(String.raw`${NOT_BEFORE}\bexisting\s+characters?\b`, 'i'),
+];
+/** "characters from …": the words after it, up to the end of the phrase */
+const CHARACTERS_FROM = /\bcharacters?\s+from\s+([^.,;:!?\n()]{1,60})/gi;
+/** the client's own creation or a picture, not someone else's work */
+const OWN_SOURCE = /^(?:our|my|their|your|his|her|its|the\s+client|client|a\s+|an\s+|the\s+(?:reference|image|picture|photo|sketch)|reference|image|picture|photo|sketch|scratch|attached|brand)\b/i;
+/** a named work: "Naruto", "“One Piece”", "the anime Bleach" */
+const NAMED_WORK = new RegExp(String.raw`^(?:the\s+${WORKS}\s+)?(?:["“'‘]|[A-Z0-9])`);
+
+/**
+ * True when the brief asks for an existing film / TV / game / anime character (fan art). Owner rule 2026-12-05: those
+ * are drawn by the studio's designer on the hand-made route; the AI draws only original or client-owned characters.
+ * Conservative: only clear signals count, and the designer can untick it (e.g. when the client owns the character).
+ */
+/** The job status when an existing character sends a job to the designer. */
+export const EXISTING_CHARACTER_STATUS = 'Existing character (fan art): your designer draws this one; Lumora keeps the brief, references and checks.';
+/** Recorded on an AI job when the brief names an existing character but the designer unticked the box. */
+export const CLIENT_OWNS_NOTE = 'designer: client owns the character';
+
+export function namesExistingCharacter(brief: string): boolean {
+  if (EXISTING_CHARACTER.some((re) => re.test(brief))) return true;
+  for (const m of brief.matchAll(CHARACTERS_FROM)) {
+    const after = m[1].trim();
+    if (!OWN_SOURCE.test(after) && NAMED_WORK.test(after)) return true;
+  }
+  return false;
+}
+
 /** Flow diagram step 2: each concept round makes this many thumbnails (Claude SVG), each with its own direction. */
 export const THUMBNAILS = 3;
 export const THUMBNAIL_HINT: Record<string, string> = {
