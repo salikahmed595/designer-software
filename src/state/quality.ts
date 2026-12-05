@@ -11,6 +11,7 @@
  * Pure functions only, so the browser, the server and the tests share one source of truth.
  */
 import type { Stage } from './orchestration';
+import type { StructureHygiene } from './sellable';
 
 /* ---------- drawing rules for the Creator ---------- */
 
@@ -251,6 +252,8 @@ export interface StructureReport {
   groups: string[];
   /** generic names of layers and top-level groups ("layer Layer 1", "group (unnamed) on layer X") */
   generic: string[];
+  /** optional path data for the sellable-file check (stray points, open fills, stroke widths); absent = not checked */
+  hygiene?: StructureHygiene;
 }
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;

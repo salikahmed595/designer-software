@@ -52,6 +52,7 @@ const CHANGE_STAGE: Record<FeedbackStage, Stage | null> = { comp: 'comp', color:
 /** A concept preview image, or why it could not be made. */
 type ConceptImage = { ok: true; png: Buffer; model: string } | { ok: false; error: string };
 import { judgeFinalReview, structureProblems, type FinalReviewReply, type StructureReport } from '../src/state/quality';
+import { runSellableCheck } from './sellable';
 
 export type StoredJobData = Omit<ProductionJob, 'reference' | 'moreReferences'> & {
   reference: { file: string; ext: string; role: string } | null;
@@ -821,6 +822,8 @@ Where the designer's goal or answers differ from the approved preview, the goal 
       rec.o = { ...rec.o, structure: { run, report: st.report, problems } };
       if (problems.length) return correct(rec, problems, run, `Structure check: ${problems.length} problem${problems.length === 1 ? '' : 's'} in artwork.ai`);
     }
+    // E7 sellable-file check (advisory, never blocks): emote sizes on light/dark chat, line weights, stray points, names, file sizes
+    await runSellableCheck({ out, logs: p.logs, run, structure: rec.o.structure?.run === run ? rec.o.structure.report : null, templateId: rec.job.templateId });
 
     const candidate: Array<{ name: string; sha256: string }> = [];
     for (const f of CANDIDATE_FILES) if (await has(f)) candidate.push({ name: f, sha256: await sha256File(path.join(out, f)) });

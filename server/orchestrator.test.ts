@@ -392,6 +392,24 @@ describe('structure check before Gate 4 (flow diagram)', () => {
     expect(o.blocker).toMatch(/structure check could not run.*Illustrator did not answer/i);
     expect(o.finalCandidate).toBeNull();
   });
+
+  it('the sellable-file check runs at final review, is logged with the structure data, and only advises (never blocks)', async () => {
+    const s = setup({
+      checkStructure: async (r) => {
+        const reg = s.orch.get(r.jobId)!.orchestration!.registry.map((a) => a.name);
+        return { ok: true, report: { ...clean, groups: reg, hygiene: { artboard: { width: 1000, height: 1000 }, paths: [{ layer: 'x', name: 'dot', points: 1, closed: false, filled: false, stroked: false, strokeWidth: 0, hidden: false, locked: false, area: 0 }], emptyGroups: [], emptyLayers: [] } } };
+      },
+    });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    await gates(s, id);
+    await s.orch.idle();
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.state).toBe('FINAL_REVIEW');
+    const log = await readJson(path.join(tmp, 'jobs', id, 'logs', `sellable-run-${o.productionRuns}.json`));
+    expect((log.items as Array<{ id: string; status: string }>).find((i) => i.id === 'stray_points')?.status).toBe('warn');
+  });
 });
 
 describe('production gate', () => {

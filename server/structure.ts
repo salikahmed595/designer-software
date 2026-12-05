@@ -6,6 +6,7 @@
  */
 import { execFile } from 'node:child_process';
 import type { StructureReport } from '../src/state/quality';
+import type { HygienePath, StructureHygiene } from '../src/state/sellable';
 
 export type StructureResult = { ok: true; report: StructureReport } | { ok: false; error: string };
 
@@ -23,6 +24,35 @@ export function illustratorCliFor(env: Record<string, string | undefined>, claud
 
 const strings = (v: unknown): string[] | null => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? v.map((x) => x.slice(0, 200)).slice(0, 500) : null);
 const count = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null);
+
+const finite = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+const text = (v: unknown): string | null => (typeof v === 'string' ? v.slice(0, 200) : null);
+
+/** The optional path data for the sellable-file check. Anything malformed drops it (its checks then say "not checked"). */
+function parseHygiene(v: unknown): StructureHygiene | undefined {
+  if (!v || typeof v !== 'object') return undefined;
+  const h = v as Record<string, unknown>;
+  const emptyGroups = strings(h.emptyGroups ?? []);
+  const emptyLayers = strings(h.emptyLayers ?? []);
+  if (!Array.isArray(h.paths) || !emptyGroups || !emptyLayers) return undefined;
+  const ab = h.artboard as Record<string, unknown> | null | undefined;
+  const artboard = ab && typeof ab === 'object' && finite(ab.width) && finite(ab.height) ? { width: ab.width as number, height: ab.height as number } : null;
+  const paths: HygienePath[] = [];
+  for (const raw of h.paths.slice(0, 20_000)) {
+    const p = (raw ?? {}) as Record<string, unknown>;
+    const layer = text(p.layer);
+    const points = count(p.points);
+    const strokeWidth = finite(p.strokeWidth);
+    const area = finite(p.area);
+    const flags = [p.closed, p.filled, p.stroked, p.hidden, p.locked];
+    if (layer === null || points === null || strokeWidth === null || area === null || !flags.every((f) => typeof f === 'boolean')) return undefined;
+    paths.push({
+      layer, ...(text(p.group) !== null ? { group: text(p.group)! } : {}), ...(text(p.name) !== null ? { name: text(p.name)! } : {}),
+      points, closed: p.closed as boolean, filled: p.filled as boolean, stroked: p.stroked as boolean, strokeWidth, hidden: p.hidden as boolean, locked: p.locked as boolean, area,
+    });
+  }
+  return { artboard, paths, emptyGroups, emptyLayers };
+}
 
 function parseReply(stdout: string): StructureResult {
   const line = stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('{')).pop();
@@ -43,7 +73,8 @@ function parseReply(stdout: string): StructureResult {
   if (compoundPaths === null || clipping === null || !layers || !groups || !generic) {
     return { ok: false, error: 'The Illustrator connector gave an unexpected reply (missing or malformed counts).' };
   }
-  return { ok: true, report: { ...(typeof r.document === 'string' ? { document: r.document.slice(0, 200) } : {}), compoundPaths, clipping, layers, groups, generic } };
+  const hygiene = parseHygiene(r.hygiene);
+  return { ok: true, report: { ...(typeof r.document === 'string' ? { document: r.document.slice(0, 200) } : {}), compoundPaths, clipping, layers, groups, generic, ...(hygiene ? { hygiene } : {}) } };
 }
 
 /** A checker for the orchestrator: runs `<cli> --json doc structure --path <file>` (no shell). */
