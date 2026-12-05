@@ -644,7 +644,7 @@ export function riskOrderBlock(parts: readonly RiskPart[], anatomy: Record<strin
  * brief, approved plan, style contract, asset registry with stage status, and the corrections to make — is data in
  * production/job.json. The server checks every stage report and its files; a claim alone passes nothing.
  */
-export function buildOrchestratedPrompt(job: ProductionJob, productionDir: string, opts: { run: number; referenceFile: string | null; moreReferenceFiles?: Array<{ file: string; role: string }>; blueprint?: Blueprint | null; pass?: Pass; anatomy?: Record<string, readonly string[]> }): string {
+export function buildOrchestratedPrompt(job: ProductionJob, productionDir: string, opts: { run: number; referenceFile: string | null; moreReferenceFiles?: Array<{ file: string; role: string }>; blueprint?: Blueprint | null; pass?: Pass; anatomy?: Record<string, readonly string[]>; locked?: Array<{ id: string; name: string }> }): string {
   const pass: Pass = opts.pass ?? 'done';
   const ids = passStages(pass);
   const dir = productionDir.replace(/\\/g, '/');
@@ -679,6 +679,7 @@ export function buildOrchestratedPrompt(job: ProductionJob, productionDir: strin
       : `4. Open your saved master from ${dir}/output/ (artwork.ai, and artwork.psd if there is one) and continue on that same file — never start a blank document now; the designer approved what is in it. Keep one named group per asset with subgroups 03 Color (bottom), 02 Line Art, 01 Sketch (top). Editable for a human: no clipping masks, no compound paths, no flattened or rasterised vector art, plain layer names.`,
     `5. ${PASS_TODO[pass]} Do only these stages: ${ids.join(', ')}; never touch the stages job.json marks passed. For every asset in the registry, ${riskLines.length ? 'in the drawing order below (riskiest part first)' : 'in order'}, for each of these stages:`,
     ...riskLines,
+    ...(opts.locked?.length ? [`   Locked by the designer (approved, off-limits): ${opts.locked.map((a) => `"${a.id}" (${a.name})`).join(', ')}. Do not touch, redraw, move, recolour or report any stage of these parts; leave their layers exactly as they are.`] : []),
     `   a. do the stage with native tools on named layers; b. save an editable checkpoint copy to ${dir}/checkpoints/<asset id>/<stage>/${n}/ (.psd or .ai);`,
     `   c. export a canvas capture to ${dir}/evidence/<asset id>/<stage>/${n}/capture.png and a zoomed crop of the detailed area to capture-detail.png beside it; Read both and fix what is wrong before reporting (a stage that only rendered is not done);`,
     `   d. write ${dir}/stages/<asset id>/<stage>.json: {"status": "passed", "checkpoint": "checkpoints/<asset id>/<stage>/${n}/<file>", "captures": ["evidence/<asset id>/<stage>/${n}/capture.png", "evidence/<asset id>/<stage>/${n}/capture-detail.png"], "references": ["what you studied for this asset"], "self_check": "what you checked in the captures and fixed", "notes": "what you did"}`,

@@ -225,6 +225,7 @@ function reopenFrom(o: Orchestration, asset: string, stage: Stage, defect: strin
   }
   const a = o.registry.find((x) => x.id === asset);
   if (!a) return { ok: false, error: `There is no asset "${asset}".` };
+  if (a.locked) return { ok: false, error: `${a.name} is locked (approved, don't touch). Unlock it first, then redo it.` }; // D1
   if (a.stages[stage].status === 'pending') return { ok: false, error: `${a.name}: ${STAGE_LABEL[stage]} has not been drawn yet, so there is nothing to redo.` };
   const t = transition(o, 'STAGE_CORRECTING', { actor: 'designer', reason, at });
   if (!t.ok) return t;

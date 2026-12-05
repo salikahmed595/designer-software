@@ -14,6 +14,7 @@ import { GateFeedback, JobSettingsPanel, PartLookPanel } from './JobControls';
 import { CutWarnings } from './CutWarnings';
 import { ConceptGate, conceptStateLabel } from './ConceptGate';
 import { ReqList } from './ReqList';
+import { LockParts } from './LockParts';
 
 export type JobAction = 'concept/approve' | 'concept/pick' | 'concept/reject' | 'pass/approve' | 'pass/reject' | 'final/approve' | 'final/reject' | 'resume' | 'pass/override' | 'cancel' | 'change' | 'settings' | LiveAction;
 export type Act = (id: string, action: JobAction, body?: Record<string, unknown>) => Promise<void>;
@@ -105,6 +106,7 @@ export function OrchestratedJob({ job, act }: { job: JobView & { orchestration: 
         <LiveStudio jobId={job.id} o={o} busy={busy} act={(action, body) => run(action, body)} skill={job.skills.find((s) => s.name !== ORCHESTRATION_SKILL)?.name ?? null} />
       )}
 
+      {o.concept.locked && !finished && <LockParts parts={o.registry} busy={busy} onToggle={(asset, lock) => run('lock', { asset, locked: lock })} />}
       <CutWarnings warnings={o.cutWarnings} />
       {!finished && <JobSettingsPanel settings={o.settings} parts={o.registry} onSave={(settings) => run('settings', { settings })} />}
 

@@ -8,7 +8,7 @@ import { STAGES, STAGE_LABEL, type Orchestration, type Stage } from '../state/or
 import { MAX_QUESTIONS_PER_PASS, type CheckpointRef, type GoalCard, type Guidance, type LiveState } from '../state/studio-live';
 import { RunMapPanel } from './RunMap';
 
-export type LiveAction = 'pause' | 'guide' | 'answer' | 'goal' | 'rewind' | 'redo' | 'cancel' | 'breakpoints';
+export type LiveAction = 'pause' | 'guide' | 'answer' | 'goal' | 'rewind' | 'redo' | 'cancel' | 'breakpoints' | 'lock';
 type Run = (action: LiveAction, body?: Record<string, unknown>) => Promise<void>;
 
 interface CaptureStatus { state: 'starting' | 'ok' | 'minimized' | 'not-open' | 'error'; app: string | null; title: string | null; at: number; error?: string }

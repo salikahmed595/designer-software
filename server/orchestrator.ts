@@ -51,6 +51,7 @@ import {
 } from '../src/state/studio-live';
 import type { LiveChannel } from './process';
 import { runMapEvent, setBreakpoints as setRunBreakpoints, startRunMap, stepPlanBlock } from './run-map';
+import { lockedParts, lockPart as lockPartAction } from './lock';
 import './mouth-first';
 
 /** How a designer note is also saved as skill feedback: as a gate note, as a change request, or not at all. */
@@ -681,7 +682,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const questionsLeft = Math.max(0, MAX_QUESTIONS_PER_PASS - (rec.o.questionsThisPass ?? 0));
     const settingsBlock = rec.o.settings ? renderSettings(rec.o.settings) : '';
     const anatomy = await jobAnatomy(rec);
-    const prompt = `${renderGoal(goal)}\n\n${settingsBlock ? `${settingsBlock}\n\n` : ''}${askBlock(questionsLeft)}\n\n${stepPlanBlock(rec.o, active)}\n\n${lessons ? `${lessons}\n\n` : ''}${buildOrchestratedPrompt({ ...jobOf(rec), reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint, pass, anatomy: rec.job.anatomy })}
+    const prompt = `${renderGoal(goal)}\n\n${settingsBlock ? `${settingsBlock}\n\n` : ''}${askBlock(questionsLeft)}\n\n${stepPlanBlock(rec.o, active)}\n\n${lessons ? `${lessons}\n\n` : ''}${buildOrchestratedPrompt({ ...jobOf(rec), reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint, pass, anatomy: rec.job.anatomy, locked: lockedParts(rec.o.registry) })}
 
 ${rulesBlock(rec.job.studioRules)}${anatomyText(rec, anatomy, 'draw', `Drawing run ${run}`, MAX_DRAW_RUN_ANATOMY_CHARS, true)}`;
     await fs.writeFile(path.join(p.control, `prompt-run-${run}.txt`), prompt);
@@ -1529,6 +1530,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     list: (): JobView[] => [...recs.values()].map(view),
     pause, appClosed, handsOff, guide, answer, setGoal, setSettings, checkpoints, rewind, redoPart,
     setBreakpoints: (id: string, raw: unknown) => setRunBreakpoints(find(id), raw, { save, okView, fail }),
+    lockPart: (id: string, raw: { asset?: unknown; locked?: unknown }) => lockPartAction(find(id), raw, { save, okView, fail, now }),
     /** what the agent of this job is doing now (in memory), or undefined */
     live: (id: string): LiveState | undefined => find(id)?.live,
     /** jobs found on disk whose files could not be read (shown to the designer, never silently dropped) */

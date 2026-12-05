@@ -157,6 +157,8 @@ export interface AssetRecord {
   app: 'Illustrator' | 'Photoshop';
   detail: string;
   stages: Record<Stage, StageRecord>;
+  /** D1: the designer approved this part ("don't touch"): no run, verifier or correction changes it until unlocked (server/lock.ts) */
+  locked?: Approval | null;
 }
 
 const emptyStage = (): StageRecord => ({ status: 'pending', attempt: 0, reason: null, checkpoint: null, evidence: [], defects: [] });
@@ -538,7 +540,7 @@ export const NOT_STARTED = 'Not started: the drawing run ended before it reached
 const notReached = (r: StageRecord): Partial<StageRecord> => ({ status: r.defects.length > 0 ? 'correcting' : 'pending', reason: NOT_STARTED });
 /** The assets with a stage of the active passes that the last run never reached. */
 export const notStarted = (registry: AssetRecord[], active: readonly Stage[] = STAGES): string[] =>
-  registry.filter((a) => STAGES.some((s) => active.includes(s) && a.stages[s].reason === NOT_STARTED && !stageDone(a.stages[s].status))).map((a) => a.id);
+  registry.filter((a) => !a.locked && STAGES.some((s) => active.includes(s) && a.stages[s].reason === NOT_STARTED && !stageDone(a.stages[s].status))).map((a) => a.id);
 
 /**
  * Apply the agent's stage reports. A claim never passes a stage by itself: with real evidence it becomes
@@ -546,6 +548,7 @@ export const notStarted = (registry: AssetRecord[], active: readonly Stage[] = S
  */
 export function applyStageReports(registry: AssetRecord[], reports: Record<string, Partial<Record<Stage, CheckedReport>>>, active: readonly Stage[] = STAGES): AssetRecord[] {
   return registry.map((asset) => {
+    if (asset.locked) return asset; // D1
     let a = asset;
     let earlierOk = true;
     for (const stage of STAGES.filter((s) => active.includes(s))) {
@@ -612,6 +615,7 @@ const notImproving = (serious: number[]): boolean => {
 export function applyVerdicts(registry: AssetRecord[], verdicts: Verdict[], opts: { maxCorrections?: number } = {}): AssetRecord[] {
   const limit = opts.maxCorrections ?? MAX_STAGE_CORRECTIONS;
   return registry.map((asset) => {
+    if (asset.locked) return asset; // D1
     let a = asset;
     STAGES.forEach((stage, i) => {
       const rec = a.stages[stage];
@@ -656,7 +660,7 @@ export function applyVerdicts(registry: AssetRecord[], verdicts: Verdict[], opts
 export function reopenStages(registry: AssetRecord[], targets: Array<{ asset: string; stage: Stage; defect: string }>): AssetRecord[] {
   return registry.map((asset) => {
     const mine = targets.filter((t) => t.asset === asset.id);
-    if (mine.length === 0) return asset;
+    if (mine.length === 0 || asset.locked) return asset; // D1: a locked part is never reopened
     let a = asset;
     const earliest = Math.min(...mine.map((t) => STAGES.indexOf(t.stage)));
     for (const [i, stage] of STAGES.entries()) {
@@ -671,7 +675,7 @@ export function reopenStages(registry: AssetRecord[], targets: Array<{ asset: st
 
 export type RegistrySummary = 'all_done' | 'needs_correction' | 'blocked';
 export function registrySummary(registry: AssetRecord[], active: readonly Stage[] = STAGES): RegistrySummary {
-  const all = registry.flatMap((a) => STAGES.filter((s) => active.includes(s)).map((s) => a.stages[s].status));
+  const all = registry.filter((a) => !a.locked).flatMap((a) => STAGES.filter((s) => active.includes(s)).map((s) => a.stages[s].status));
   if (all.includes('blocked')) return 'blocked';
   return all.every(stageDone) ? 'all_done' : 'needs_correction';
 }
@@ -681,7 +685,7 @@ const mapStages = (registry: AssetRecord[], f: (r: StageRecord, s: Stage) => Sta
 
 /** A run starts: every stage of the active passes that is not done (and not waiting for a human) is being executed. */
 export const markExecuting = (registry: AssetRecord[], active: readonly Stage[] = STAGES): AssetRecord[] =>
-  mapStages(registry, (r, s) => (!active.includes(s) || stageDone(r.status) || r.status === 'blocked' ? r : { ...r, status: 'executing' }));
+  registry.map((a) => (a.locked ? a : mapStages([a], (r, s) => (!active.includes(s) || stageDone(r.status) || r.status === 'blocked' ? r : { ...r, status: 'executing' }))[0]));
 
 /** A designer resumed: blocked stages may be corrected again (their attempt count and defects stay). */
 export const unblock = (registry: AssetRecord[]): AssetRecord[] =>
@@ -689,7 +693,7 @@ export const unblock = (registry: AssetRecord[]): AssetRecord[] =>
 
 /** The open defects and blockers, as plain lines for the next correction run. */
 export const openDefects = (registry: AssetRecord[], active: readonly Stage[] = STAGES): string[] =>
-  registry.flatMap((a) => STAGES.filter((s) => active.includes(s)).flatMap((s) => {
+  registry.filter((a) => !a.locked).flatMap((a) => STAGES.filter((s) => active.includes(s)).flatMap((s) => {
     const r = a.stages[s];
     if (r.status === 'pending' && r.reason === NOT_STARTED) return [`${a.id} / ${STAGE_LABEL[s]}: ${NOT_STARTED}`];
     if (r.status !== 'correcting' && r.status !== 'blocked' && r.status !== 'invalidated') return [];
