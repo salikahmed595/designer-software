@@ -144,3 +144,23 @@ export function ChoiceCheck() {
     </span>
   );
 }
+
+/** Owner rule 2026-12-05: an existing film / TV / game / anime character (fan art) is drawn by the designer, not the AI. */
+export const EXISTING_CHARACTER_LABEL = 'Existing film / TV / game / anime character: the designer draws this (hand-made route)';
+
+/** The existing-character box on the new-job and intake confirm screens. Pre-ticked by the caller from the brief. */
+export function ExistingCharacterCheck({ id, checked, onChange }: { id: string; checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <div className="mt-3">
+      <label htmlFor={id} className="flex items-start gap-2 text-[15px] font-semibold">
+        <input id={id} type="checkbox" className="mt-1" checked={checked} onChange={(e) => onChange(e.target.checked)} aria-describedby={`${id}-help`} />
+        <span>{EXISTING_CHARACTER_LABEL}</span>
+      </label>
+      <p id={`${id}-help`} className="help mt-1">
+        {checked
+          ? 'Lumora will not draw this one. It keeps the brief, references and checks for your designer. Untick it if the client owns the character.'
+          : 'Tick it for fan art of a character from a film, TV show, game or anime. Leave it unticked for original characters and characters the client owns.'}
+      </p>
+    </div>
+  );
+}

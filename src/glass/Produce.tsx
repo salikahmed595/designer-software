@@ -14,7 +14,8 @@ import {
   type BridgeHealth, type HandInKind, type HandmadeMode, type JobView, type LimitPause, type SkillMap, type SkillRole, type SkillUse,
 } from '../state/production';
 import { IconCheck, IconClose, IconPlus } from '../components/icons';
-import { ChoiceCheck, GuidedStepper, rise } from './ui';
+import { ChoiceCheck, ExistingCharacterCheck, GuidedStepper, rise } from './ui';
+import { namesExistingCharacter } from '../state/orchestration';
 import { Thumb } from './Thumb';
 import type { PageProps } from './pages';
 import { AgentScreenSetup } from './AgentScreen';
@@ -178,9 +179,13 @@ export function BriefPage({ state, dispatch, onAddReference, bridge, skillMap }:
   const [refineError, setRefineError] = useState<string | null>(null);
   /** "Plan without refining": only for this visit, the setting stays on */
   const [skipRefine, setSkipRefine] = useState(false);
+  /** the designer's own tick on "existing character"; null = follow the brief */
+  const [existingTick, setExistingTick] = useState<boolean | null>(null);
   const briefPresets = useBriefPresets();
   const refined = refineStatus(state);
   const plan = planStatus(state);
+  // Owner rule 2026-12-05: fan art of an existing film / TV / game / anime character is drawn by the designer, not the AI.
+  const existingCharacter = existingTick ?? (namesExistingCharacter(brief.prompt) || namesExistingCharacter(refined.refinedForJob ?? ''));
   const template = getTemplate(brief.templateId);
   const style = getArtStyle(brief.artStyleId);
   const tried = state.showErrors;
@@ -237,6 +242,7 @@ export function BriefPage({ state, dispatch, onAddReference, bridge, skillMap }:
     reference: brief.referenceName && state.referencePreview && brief.referenceRole ? { dataUrl: state.referencePreview, role: brief.referenceRole } : null,
     moreReferences: state.moreRefs.filter((r) => r.role).map((r) => ({ dataUrl: r.preview, role: r.role })),
     refinedBrief: refined.refinedForJob,
+    existingCharacter,
   });
 
   /** "Always refine before planning" is on and no refined brief is in use yet (a plan already made is kept). */
@@ -264,6 +270,8 @@ export function BriefPage({ state, dispatch, onAddReference, bridge, skillMap }:
   const submit = async () => {
     setError(null);
     if (issues.length > 0 || !style || briefCut) return dispatch({ type: 'showErrors' });
+    // An existing character goes straight to the designer's hand-made route: no refining, no plan, no AI.
+    if (existingCharacter) return sendJob(jobRequest(style.id));
     if (canRun && !pickedUsable) return setError(`${engine.label} is not connected: ${engineState(brief.engine)?.detail ?? ''}`.trim());
     if (needsRefine && style) {
       if (state.refine) return setRefineError('Click “Use this brief” under the refined brief first, or “Plan without refining”.');
@@ -285,16 +293,20 @@ export function BriefPage({ state, dispatch, onAddReference, bridge, skillMap }:
       if (!checked.ok) return setError(`Fix the plan first: ${checked.error}`);
       approved = checked.plan;
     }
+    await sendJob(approved ? { ...jobRequest(style.id), plan: approved } : jobRequest(style.id));
+  };
+
+  async function sendJob(request: unknown): Promise<void> {
     setSending(true);
     try {
-      await bridge.send(approved ? { ...jobRequest(style.id), plan: approved } : jobRequest(style.id));
+      await bridge.send(request);
       dispatch({ type: 'jobSent' });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The job could not be sent.');
     } finally {
       setSending(false);
     }
-  };
+  }
 
   const checklist: [string, boolean, string][] = [
     ['Artwork', true, template.title],
@@ -307,7 +319,7 @@ export function BriefPage({ state, dispatch, onAddReference, bridge, skillMap }:
     ...(canPlan ? [['Design plan', plan === 'current', PLAN_LABEL[plan]] as [string, boolean, string]] : []),
   ];
   const busy = sending || planning || refining;
-  const buttonLabel = sending ? 'Sending…' : planning ? 'Claude is planning…' : refining ? 'Claude is reading the brief…' : needsRefine && !state.refine ? 'Refine brief with Claude' : !canPlan ? 'Send to production' : plan === 'current' ? 'Approve plan and draw' : plan === 'outdated' ? 'Plan with Claude again' : 'Plan with Claude';
+  const buttonLabel = sending ? 'Sending…' : existingCharacter ? 'Send to the designer' : planning ? 'Claude is planning…' : refining ? 'Claude is reading the brief…' : needsRefine && !state.refine ? 'Refine brief with Claude' : !canPlan ? 'Send to production' : plan === 'current' ? 'Approve plan and draw' : plan === 'outdated' ? 'Plan with Claude again' : 'Plan with Claude';
 
   return (
     <section className="stage">
@@ -365,6 +377,7 @@ export function BriefPage({ state, dispatch, onAddReference, bridge, skillMap }:
             {!briefCut && tried && !briefDone && <p id="brief-error" role="alert" className="field-error">Write the client brief.</p>}
             <label htmlFor="display-name" className="sub-label">{template.nameLabel} <span className="optional">(optional)</span></label>
             <input id="display-name" className="field" maxLength={MAX_TEXT} value={brief.displayName} onChange={(e) => dispatch({ type: 'setDisplayName', name: e.target.value })} placeholder="e.g. NightWolf" />
+            <ExistingCharacterCheck id="existing-character" checked={existingCharacter} onChange={setExistingTick} />
           </div>
 
           <div className="glass panel">
@@ -513,6 +526,7 @@ export function BriefPage({ state, dispatch, onAddReference, bridge, skillMap }:
             {error ? <span role="alert" className="field-error">{error}</span>
               : tried && issues.length > 0 ? <span className="field-error">{issues.length === 1 ? issues[0] : `${issues.length} things still needed — see the red notes.`}</span>
               : !online ? 'Production is offline, so nothing can be sent yet.'
+              : existingCharacter ? 'An existing character: your designer draws this one by hand. Lumora keeps the brief, references and checks.'
               : planning ? 'Claude is reading the brief and planning the design (about a minute).'
               : refining ? 'Claude is reading the brief and the references (under a minute).'
               : needsRefine && !state.refine ? 'Claude reads the brief first and asks only what is unclear. Nothing is drawn until you approve the plan.'

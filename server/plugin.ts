@@ -50,6 +50,7 @@
  *   POST /api/production/brief/analyse   {job request}             the brief refiner: Claude asks clarifying questions (read-only run)
  *   POST /api/production/brief/write     {job request, refine}     the brief refiner: Claude writes the tagged brief from the answers
  * A brief that forbids AI (or aiPermission "forbidden") goes to the hand-made route: no concept, no agent.
+ * So does an existing film / TV / game / anime character (existingCharacter, or detected in the brief when not sent).
  *
  * Runner (env LUMORA_RUNNER): "claude" starts a Claude Code agent that may use only the Photoshop and
  * Illustrator tools plus file tools; "mock" writes a placeholder (tests / demos); "off" only queues.
@@ -95,7 +96,7 @@ const DRAWING_STATES = new Set<string>(['PRODUCTION', 'STAGE_VERIFYING', 'STAGE_
 import type { Role } from './models';
 import { readStudioRules } from './rules';
 import { loadAnatomyLibrary } from './anatomy';
-import { forbidsAi } from '../src/state/orchestration';
+import { CLIENT_OWNS_NOTE, EXISTING_CHARACTER_STATUS, forbidsAi, namesExistingCharacter } from '../src/state/orchestration';
 import { ensureDesignAssets } from './assets';
 import {
   ORCHESTRATION_SKILL, accountProblem, DOWNLOAD_FILES, HAND_IN, HAND_MADE_SKILL, JOB_SHEET, MAX_HAND_IN_BYTES, SOURCE_FILES, applySkillChange, buildAgentPrompt,
@@ -820,12 +821,18 @@ export function productionBridge(): Plugin {
     // A real agent can't draw with a skill that isn't installed — say so now instead of failing later.
     // (A strict hand-made job runs no agent, so a missing skill only means its steps are left out of the sheet.)
     // A brief that forbids AI never reaches the AI flow: it becomes a hand-made job (no concept, no agent).
+    // An existing film / TV / game / anime character (fan art) is drawn by the designer, never by the AI (owner rule 2026-12-05).
+    const existing = !checked.job.handmade && checked.job.existingCharacter === true;
     const aiForbidden = !checked.job.handmade && (forbidsAi(checked.job.brief) || (body as { aiPermission?: unknown }).aiPermission === 'forbidden');
-    if (aiForbidden) {
+    if (existing || aiForbidden) {
       const human: ProductionJob = { ...checked.job, skills: [{ name: HAND_MADE_SKILL, role: 'artwork' }], handmade: { mode: 'strict', add: [], remove: [] } };
-      const { dir: _d, ...humanView } = await createJob(human, 'This brief does not allow AI, so it went to the hand-made route: no concept was generated and no agent will draw it. A designer draws it from the job sheet.');
+      const { dir: _d, ...humanView } = await createJob(human, existing
+        ? EXISTING_CHARACTER_STATUS
+        : 'This brief does not allow AI, so it went to the hand-made route: no concept was generated and no agent will draw it. A designer draws it from the job sheet.');
       return reply(201, { job: humanView });
     }
+    // The brief names an existing character but the designer unticked the box (the client owns it): keep that on record.
+    const clientOwns = !checked.job.handmade && (namesExistingCharacter(checked.job.brief) || namesExistingCharacter(checked.job.refinedBrief ?? ''));
     if (runner === 'claude' && checked.job.handmade?.mode !== 'strict') {
       const have = new Set(installed.map((s) => s.name));
       const names = [ORCHESTRATION_SKILL, ...checked.job.skills.map((s) => s.name)].filter((n, i, all) => all.indexOf(n) === i);
@@ -837,7 +844,7 @@ export function productionBridge(): Plugin {
     // The designer picked the drawing apps for this job: if that pair is not connected, say so now and stop.
     const notReady = checked.job.handmade?.mode === 'strict' ? null : engineRefusal(runner, engines, checked.job.engine);
     if (notReady) return reply(409, { error: notReady });
-    if (!checked.job.handmade) return reply(201, { job: await orch.create(checked.job, settings) });
+    if (!checked.job.handmade) return reply(201, { job: await orch.create(checked.job, settings, clientOwns ? CLIENT_OWNS_NOTE : undefined) });
     const { dir: _dir, ...view } = await createJob(checked.job);
     return reply(201, { job: view });
   }

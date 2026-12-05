@@ -48,6 +48,11 @@ export interface IntakeConfirmBody {
    * It leads the brief as the designer's scope; the rest of the order stays as context only.
    */
   subset?: string | null;
+  /**
+   * the designer's tick: an existing film / TV / game / anime character (fan art), drawn by the designer on the
+   * hand-made route (owner rule 2026-12-05). Pre-ticked when the brief or the chosen part names one; not sent = detected.
+   */
+  existingCharacter?: boolean;
 }
 
 export interface IntakeConfirmReply { jobId: string }

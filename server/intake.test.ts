@@ -106,6 +106,9 @@ const confirmBody = (over: Partial<IntakeConfirmBody> = {}): IntakeConfirmBody =
   canvas: { width: 1120, height: 1120 },
   references: [{ file: 'refs/character-1.jpg', role: 'Character reference' }, { file: 'refs/style-1.png', role: 'Style reference' }],
   settings: { palette: ['#ff6a1a', '#1A1A2E'] },
+  // UP-502 names existing characters (fan art), which go to the designer; these AI-route tests untick it, as the
+  // designer does when the client owns the characters
+  existingCharacter: false,
   ...over,
 });
 
@@ -509,5 +512,89 @@ describe('POST intake/<order>/confirm', () => {
     await writePacket('UP-502', up502(), up502Refs());
     const r = await call('POST', 'intake/UP-502/confirm', { body: confirmBody({ references: [] }) });
     expect(r.status).toBe(201);
+  });
+});
+
+describe('existing film / TV / game / anime characters go to the designer (owner rule 2026-12-05)', () => {
+  const FAN_ART = 'Fan art of Godzilla as a tiny angry chibi emote.';
+  const HANDMADE_MESSAGE = 'Existing character (fan art): your designer draws this one; Lumora keeps the brief, references and checks.';
+  const form = (over: Record<string, unknown> = {}) => ({ templateId: 'static-emotes', styleId: 'chibi', ratio: 'Square', brief: FAN_ART, text: '', reference: null, moreReferences: [], ...over });
+  async function listed(id: string): Promise<JobView> {
+    const job = ((await call('GET', 'jobs')).json.jobs as JobView[]).find((j) => j.id === id);
+    if (!job) throw new Error(`job ${id} not listed`);
+    return job;
+  }
+  const noConcept = async (id: string) => {
+    await new Promise((r) => setTimeout(r, 150));
+    expect(conceptCalls.some((c) => c.jobId === id)).toBe(false);
+  };
+
+  it('a brief that names an existing character becomes a hand-made job: no concept, no agent', async () => {
+    const r = await call('POST', 'jobs', { body: form() });
+    expect(r.status).toBe(201);
+    expect(r.json.job).toMatchObject({ handmade: 'strict', status: 'done', message: HANDMADE_MESSAGE });
+    expect(r.json.job.orchestration).toBeUndefined();
+    expect(r.json.job.skills.map((s: { name: string }) => s.name)).toEqual(['hand-made']);
+    await noConcept(r.json.job.id);
+  });
+
+  it('the ticked box sends an original-looking brief to the designer too', async () => {
+    const r = await call('POST', 'jobs', { body: form({ brief: 'Three chibi emotes of a red-haired demon princess.', existingCharacter: true }) });
+    expect(r.status).toBe(201);
+    expect(r.json.job).toMatchObject({ handmade: 'strict', message: HANDMADE_MESSAGE });
+    await noConcept(r.json.job.id);
+  });
+
+  it('unticked (the client owns the character): the AI route, and the status records the designer’s choice', async () => {
+    const r = await call('POST', 'jobs', { body: form({ existingCharacter: false }) });
+    expect(r.status).toBe(201);
+    const job = await listed(r.json.job.id);
+    expect(job.handmade ?? null).toBeNull();
+    expect(job.orchestration?.history.map((h) => h.reason).join(' ')).toMatch(/designer: client owns the character/);
+    await firstConceptPrompt(r.json.job.id);
+  });
+
+  it('an original brief with no flag stays on the AI route with no note', async () => {
+    const r = await call('POST', 'jobs', { body: form({ brief: 'Our mascot, a fox knight, as three chibi emotes.' }) });
+    expect(r.status).toBe(201);
+    const job = await listed(r.json.job.id);
+    expect(job.orchestration?.history.map((h) => h.reason).join(' ')).not.toMatch(/client owns/);
+  });
+
+  it('a flag that is not true or false is refused', async () => {
+    const r = await call('POST', 'jobs', { body: form({ existingCharacter: 'yes' }) });
+    expect(r.status).toBe(400);
+    expect(r.json.error).toMatch(/existing character/i);
+  });
+
+  it('intake confirm: UP-502 (fan art) goes to the designer when the flag is not sent or is ticked', async () => {
+    await writePacket('UP-502', up502(), up502Refs());
+    for (const existingCharacter of [undefined, true]) {
+      const r = await call('POST', 'intake/UP-502/confirm', { body: confirmBody({ existingCharacter }) });
+      expect(r.status).toBe(201);
+      const job = await listed(r.json.jobId);
+      expect(job).toMatchObject({ handmade: 'strict', message: HANDMADE_MESSAGE });
+      await noConcept(r.json.jobId);
+    }
+  });
+
+  it('intake confirm passes the unticked flag: the AI route with the note', async () => {
+    await writePacket('UP-502', up502(), up502Refs());
+    const r = await call('POST', 'intake/UP-502/confirm', { body: confirmBody({ existingCharacter: false }) });
+    expect(r.status).toBe(201);
+    const job = await listed(r.json.jobId);
+    expect(job.orchestration?.history.map((h) => h.reason).join(' ')).toMatch(/designer: client owns the character/);
+    const bad = await call('POST', 'intake/UP-502/confirm', { body: confirmBody({ existingCharacter: 'no' as unknown as boolean }) });
+    expect(bad.status).toBe(400);
+    expect(bad.json.error).toMatch(/existing character/i);
+  });
+
+  it('intake confirm: an original order with the box ticked goes to the designer', async () => {
+    const p = up502();
+    p.brief = { ...p.brief, idea: 'Three emotes of our own mascot, a fox.', characterAndPose: 'Our mascot Foxy: happy, sad, hype.' };
+    await writePacket('UP-502', p, up502Refs());
+    const r = await call('POST', 'intake/UP-502/confirm', { body: confirmBody({ existingCharacter: true }) });
+    expect(r.status).toBe(201);
+    expect(await listed(r.json.jobId)).toMatchObject({ handmade: 'strict', message: HANDMADE_MESSAGE });
   });
 });

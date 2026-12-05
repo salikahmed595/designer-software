@@ -10,7 +10,7 @@ import { TEMPLATES, getTemplate, isHandmade, type MadeIn } from './catalog';
 import { MAX_MORE_REFS, MORE_REF_ROLES, RATIOS, REF_ROLES, cleanChanges, type Ratio, type RefRole } from './flow';
 import { ART_STYLES, type ArtStyle } from './styles';
 import { PLAN_LIMITS, parsePlan, type DesignPlan } from './plan';
-import { passStages, type Orchestration, type Pass } from './orchestration';
+import { namesExistingCharacter, passStages, type Orchestration, type Pass } from './orchestration';
 import { engineOf, parseEngine, type Engine, type EngineId } from './engines';
 import { CRAFT_RULES } from './quality';
 import { MAX_REFINED } from './brief-refine';
@@ -268,7 +268,11 @@ export interface ProductionJob {
   /** which apps draw it (the designer's pick); missing on jobs saved before engines existed = Adobe */
   engine?: EngineId;
   /** the brief written with the designer (brief refiner): the planner and the agents read it first; `brief` keeps the client's own words */
-  refinedBrief?: string | null;
+  refinedBrief?: string | null;  /**
+   * an existing film / TV / game / anime character (fan art): the designer draws it on the hand-made route, never the
+   * AI (owner rule 2026-12-05). The designer's tick; when not sent, namesExistingCharacter over the brief decides.
+   */
+  existingCharacter?: boolean;
 }
 
 /** Layered source files a designer can download and edit. */
@@ -472,13 +476,17 @@ export function validateJobRequest(map: SkillMap, raw: unknown): Validation {
     else refinedBrief = r.refinedBrief.trim() || null;
   }
 
+  const flag = r.existingCharacter;
+  if (flag !== undefined && flag !== null && typeof flag !== 'boolean') errors.push('The existing character box must be ticked or unticked.');
+  const existingCharacter = typeof flag === 'boolean' ? flag : namesExistingCharacter(brief) || namesExistingCharacter(refinedBrief ?? '');
+
   if (errors.length > 0 || !style || !ratio || !engine.ok) return { ok: false, errors };
   return {
     ok: true,
     job: {
       styleId: style.id, styleName: style.name, skills: skillsFor(map, template?.id, style.id), ratio, canvas: canvasFor(ratio), brief,
       templateId: template?.id ?? null, templateTitle: template?.title ?? null, madeIn: template?.madeIn ?? null, text, reference, moreReferences, handmade: null, plan,
-      engine: engine.engine, refinedBrief,
+      engine: engine.engine, refinedBrief, existingCharacter,
     },
   };
 }

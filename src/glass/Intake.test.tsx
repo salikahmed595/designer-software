@@ -218,6 +218,7 @@ describe('Intake: the confirm screen', () => {
         { file: 'refs/other-3.jpg', role: 'Other reference' },
         { file: 'refs/character-3.jpg', role: 'Character reference' },
       ],
+      existingCharacter: true,
     });
   });
 
@@ -229,7 +230,39 @@ describe('Intake: the confirm screen', () => {
     expect(posts[0].body).toEqual({
       styleId: 'chibi', ratio: 'Auto', engine: 'adobe', canvas: { width: 1000, height: 1000 },
       references: mapIntakePacket(UP502).references,
+      existingCharacter: true,
     });
+  });
+
+  const EXISTING = /existing film \/ tv \/ game \/ anime character/i;
+
+  it('UP-502 names existing characters (fan art): the designer box is pre-ticked and goes in the body', async () => {
+    const { posts } = serve();
+    const { user, onConfirmed } = await openPacket(/UP-502/);
+    const box = screen.getByRole('checkbox', { name: EXISTING });
+    expect(box).toBeChecked();
+    expect(box).toHaveAccessibleName(/the designer draws this \(hand-made route\)/i);
+    await user.click(screen.getByRole('button', { name: /^confirm/i }));
+    await waitFor(() => expect(onConfirmed).toHaveBeenCalled());
+    expect(posts[0].body.existingCharacter).toBe(true);
+  });
+
+  it('the designer can untick it (the client owns the character): false goes in the body', async () => {
+    const { posts } = serve();
+    const { user, onConfirmed } = await openPacket(/UP-502/);
+    await user.click(screen.getByRole('checkbox', { name: EXISTING }));
+    expect(screen.getByRole('checkbox', { name: EXISTING })).not.toBeChecked();
+    await user.click(screen.getByRole('button', { name: /^confirm/i }));
+    await waitFor(() => expect(onConfirmed).toHaveBeenCalled());
+    expect(posts[0].body.existingCharacter).toBe(false);
+  });
+
+  it('an original brief starts unticked; a chosen part that names fan art ticks it', async () => {
+    serve();
+    const { user } = await openPacket(/F-7018/);
+    expect(screen.getByRole('checkbox', { name: EXISTING })).not.toBeChecked();
+    await user.type(screen.getByLabelText(/make only part of this order/i), 'Only the fan art of Goku');
+    expect(screen.getByRole('checkbox', { name: EXISTING })).toBeChecked();
   });
 
   it('the designer can make only part of a multi-item order: the chosen part goes in the body', async () => {

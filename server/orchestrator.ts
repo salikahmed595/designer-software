@@ -983,8 +983,11 @@ Where the designer's goal or answers differ from the approved preview, the goal 
   const find = (id: string) => (JOB_ID.test(id) ? recs.get(id) : undefined);
   const cleanNote = (s: unknown, max = 1000) => (typeof s === 'string' ? s.replace(/[\u0000-\u0008\u000b-\u001f]/g, ' ').trim().slice(0, max) : '');
 
-  /** `settings`: the designer's settings known before the job starts (intake confirm), so the first thumbnail round sees them. */
-  async function create(job: ProductionJob, settings?: JobSettings): Promise<JobView> {
+  /**
+   * `settings`: the designer's settings known before the job starts (intake confirm), so the first thumbnail round sees them.
+   * `note`: a designer decision to keep on the job's record (e.g. "designer: client owns the character").
+   */
+  async function create(job: ProductionJob, settings?: JobSettings, note?: string): Promise<JobView> {
     await ready;
     const id = randomBytes(6).toString('hex');
     const paths = jobPaths(path.join(jobsDir, id));
@@ -1018,7 +1021,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     };
     recs.set(id, rec);
     if (settings) rec.o = { ...rec.o, settings };
-    move(rec, 'ART_DIRECTION_READY', 'server', 'Brief checked; style contract written from the approved plan', ['brief/job.json', 'plans/style_contract.json']);
+    move(rec, 'ART_DIRECTION_READY', 'server', `Brief checked; style contract written from the approved plan${note ? `. ${note}` : ''}`, ['brief/job.json', 'plans/style_contract.json']);
     rec.o = { ...rec.o, styleContract: contract };
     if (settings?.canvas) await writeContract(rec);
     await save(rec);

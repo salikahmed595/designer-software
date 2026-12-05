@@ -490,7 +490,7 @@ describe('step 2 — the brief', () => {
     await user.click(await screen.findByRole('button', { name: /approve plan and draw/i }));
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Jobs' })).toBeInTheDocument();
-    expect(posted).toEqual([{ styleId: 'pfp-cinematic', ratio: 'Square', brief: 'A wolf gamer with a neon headset', templateId: 'gaming-avatar', text: 'NightWolf', reference: null, moreReferences: [], engine: 'adobe', refinedBrief: null, plan: PLAN }]);
+    expect(posted).toEqual([{ styleId: 'pfp-cinematic', ratio: 'Square', brief: 'A wolf gamer with a neon headset', templateId: 'gaming-avatar', text: 'NightWolf', reference: null, moreReferences: [], engine: 'adobe', refinedBrief: null, existingCharacter: false, plan: PLAN }]);
     const job = within(screen.getByRole('list', { name: 'Jobs' })).getByRole('listitem');
     expect(job).toHaveTextContent(/gaming avatar/i);
     expect(job).toHaveTextContent(/waiting/i);
@@ -535,7 +535,7 @@ describe('step 3 — Claude plans the design, the designer approves it', () => {
     expect(screen.queryByRole('button', { name: /approve plan and draw/i })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /plan with claude/i }));
     expect(await screen.findByLabelText(/what the client wants/i)).toHaveValue(PLAN.understood);
-    expect(planCalls).toEqual([{ styleId: 'pfp-cinematic', ratio: 'Auto', brief: 'A wolf gamer with a neon headset', templateId: 'gaming-avatar', text: '', reference: null, moreReferences: [], engine: 'adobe', refinedBrief: null }]);
+    expect(planCalls).toEqual([{ styleId: 'pfp-cinematic', ratio: 'Auto', brief: 'A wolf gamer with a neon headset', templateId: 'gaming-avatar', text: '', reference: null, moreReferences: [], engine: 'adobe', refinedBrief: null, existingCharacter: false }]);
     expect(posted).toHaveLength(0);
     expect(within(planPanel()).getByLabelText(/^concept/i)).toHaveValue(PLAN.concept);
     expect(within(planPanel()).getByDisplayValue('#00E5FF')).toBeInTheDocument();

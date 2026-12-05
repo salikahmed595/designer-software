@@ -58,7 +58,7 @@ test('From the portal: packet → confirm → the job appears in Jobs', async ({
     confirmed.push(body);
     // what S3's server will do: the designer's choice → a real job request
     const chosen = mapIntakePacket(packet, { styleId: body.styleId, ratio: body.ratio, engine: body.engine });
-    const job = attachReferenceImages(chosen.request, body.references, images);
+    const job = { ...attachReferenceImages(chosen.request, body.references, images), existingCharacter: body.existingCharacter };
     const res = await request.post('/api/production/jobs', { data: job });
     expect(res.status(), await res.text()).toBe(201);
     jobId = ((await res.json()) as { job: { id: string } }).job.id;
@@ -92,12 +92,14 @@ test('From the portal: packet → confirm → the job appears in Jobs', async ({
   await page.getByRole('radio', { name: 'Square' }).click();
   await page.getByRole('button', { name: 'Leave out refs/other-1.jpg' }).click();
   await page.getByRole('button', { name: 'Use this picture refs/character-3.jpg' }).click();
+  await expect(page.getByRole('checkbox', { name: /existing film \/ tv \/ game \/ anime character/i })).toBeChecked();
   await page.getByRole('button', { name: /^confirm/i }).click();
 
   // → Jobs, with the new job in the list
   await expect(h1(page, /^jobs$/i)).toBeVisible();
   expect(confirmed).toHaveLength(1);
-  expect(confirmed[0]).toMatchObject({ styleId: 'chibi', ratio: 'Square', engine: 'craft', canvas: { width: 1000, height: 1000 } });
+  // UP-502 is fan art (Rias Gremory, Godzilla, Natsu): the existing-character box was pre-ticked, so the designer draws it
+  expect(confirmed[0]).toMatchObject({ styleId: 'chibi', ratio: 'Square', engine: 'craft', canvas: { width: 1000, height: 1000 }, existingCharacter: true });
   expect(confirmed[0].references.map((r) => r.file)).toEqual(['refs/style-1.png', 'refs/other-2.jpg', 'refs/character-1.jpg', 'refs/character-2.jpg', 'refs/other-3.jpg', 'refs/character-3.jpg']);
   expect(jobId).not.toBeNull();
   const card = page.getByRole('list', { name: 'Jobs' }).getByRole('listitem').filter({ hasText: token });

@@ -195,7 +195,7 @@ export function createIntake(deps: IntakeDeps) {
     const loaded = await readPacket(order, dir);
     if (!loaded.ok) return fail(loaded.status, loaded.error);
     const packet = loaded.packet;
-    const { styleId, ratio, engine, canvas, references, settings: overrides, subset } = body.value;
+    const { styleId, ratio, engine, canvas, references, settings: overrides, subset, existingCharacter } = body.value;
 
     const listed = new Set([...packet.references.map((r) => r.file), ...(packet.brandKit.logoFile ? [packet.brandKit.logoFile] : [])]);
     const notListed = references.find((r) => !listed.has(r.file));
@@ -215,7 +215,8 @@ export function createIntake(deps: IntakeDeps) {
       dataUrls[r.file] = pic.dataUrl;
     }
     // the engine goes to the job checks exactly as sent, so a wrong value is refused there instead of guessed
-    const request = { ...attachReferenceImages(mapping.request, references, dataUrls), engine };
+    // the designer's existing-character tick goes to the job checks; when not sent, the job path reads the brief (and the chosen part)
+    const request = { ...attachReferenceImages(mapping.request, references, dataUrls), engine, ...(existingCharacter === null ? {} : { existingCharacter }) };
     if (subset) {
       // A multi-item order, one part made in this job (full real run 2026-12-04, finding 6b): the designer's scope leads
       // the brief the AI reads first; the client's words stay below it as context only.
@@ -252,6 +253,8 @@ interface Body {
   references: Array<{ file: string; role: RefRole }>;
   settings: Record<string, unknown>;
   subset: string | null;
+  /** the designer's tick: an existing film / TV / game / anime character; null = not sent */
+  existingCharacter: boolean | null;
 }
 
 const SCOPE_HEADING = "## Scope for this job (the designer's choice; make only this)";
@@ -290,8 +293,10 @@ function checkBody(raw: unknown): { ok: true; value: Body } | { ok: false; error
     if (text.length < 3 || text.length > 500) return { ok: false, error: 'Say which part of the order this job makes in 3 to 500 characters, or leave it empty.' };
     subset = text;
   }
+  const existing = raw.existingCharacter;
+  if (existing !== undefined && existing !== null && typeof existing !== 'boolean') return { ok: false, error: 'The existing character box must be ticked or unticked.' };
   return {
     ok: true,
-    value: { styleId: (raw.styleId as string | null | undefined) ?? null, ratio, engine: raw.engine, canvas: raw.canvas ?? null, references, settings: isObj(raw.settings) ? raw.settings : {}, subset },
+    value: { styleId: (raw.styleId as string | null | undefined) ?? null, ratio, engine: raw.engine, canvas: raw.canvas ?? null, references, settings: isObj(raw.settings) ? raw.settings : {}, subset, existingCharacter: typeof existing === 'boolean' ? existing : null },
   };
 }

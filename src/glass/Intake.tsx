@@ -11,7 +11,8 @@ import { MAX_JOB_REFS, type BriefField } from '../state/intake';
 import { FROM_BRIEF, SUGGESTED } from '../state/intake-pick';
 import { getTemplate } from '../state/catalog';
 import type { IntakeConfirmBody, IntakeConfirmReply, IntakeDetailReply, IntakeListItem, IntakeListReply } from '../state/intake-api';
-import { rise } from './ui';
+import { ExistingCharacterCheck, rise } from './ui';
+import { namesExistingCharacter } from '../state/orchestration';
 
 const BASE = '/api/production/intake';
 const NOT_ANSWERING = 'Lumora is not answering. Check that the Lumora window is still open, then try again.';
@@ -192,6 +193,9 @@ function ConfirmForm({ order, data, onConfirmed }: { order: string; data: Intake
   const [sendError, setSendError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [subset, setSubset] = useState('');
+  /** the designer's own tick; null = follow the brief (and the chosen part) */
+  const [existingTick, setExistingTick] = useState<boolean | null>(null);
+  const existingCharacter = existingTick ?? (namesExistingCharacter(Object.values(packet.brief).join(' \n ')) || namesExistingCharacter(subset));
 
   const sizeChanged = width !== (startW ? String(startW) : '') || height !== (startH ? String(startH) : '');
   const sizeLabel = sizeChanged ? 'changed by you' : proposal.size.source === FROM_BRIEF ? FROM_BRIEF : proposal.size.source === SUGGESTED ? SUGGESTED : 'not in the brief: please type a size';
@@ -229,7 +233,7 @@ function ConfirmForm({ order, data, onConfirmed }: { order: string; data: Intake
     const part = subset.trim();
     if (part && (part.length < 3 || part.length > 500)) return setProblem('Say which part of the order this job makes in 3 to 500 characters, or leave it empty.');
     setProblem(null);
-    const body: IntakeConfirmBody = { styleId, ratio, engine, canvas: c.value, references: used, ...(part ? { subset: part } : {}) };
+    const body: IntakeConfirmBody = { styleId, ratio, engine, canvas: c.value, references: used, ...(part ? { subset: part } : {}), existingCharacter };
     setBusy(true);
     try {
       const r = await call<IntakeConfirmReply>(`${orderUrl(order)}/confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -268,6 +272,7 @@ function ConfirmForm({ order, data, onConfirmed }: { order: string; data: Intake
         <label htmlFor="intake-subset" className="sub-label">Make only part of this order (optional)</label>
         <textarea id="intake-subset" className="field" rows={2} maxLength={500} placeholder="For example: only the 3 hype emotes" value={subset} onChange={(e) => { setSubset(e.target.value); setProblem(null); }} />
         <p className="mt-1 text-[13px] muted">Leave empty to make the whole order. The rest of the order stays with the job as context only.</p>
+        <ExistingCharacterCheck id="intake-existing-character" checked={existingCharacter} onChange={setExistingTick} />
       </section>
 
       <fieldset className="glass panel" aria-labelledby="intake-style-h">
