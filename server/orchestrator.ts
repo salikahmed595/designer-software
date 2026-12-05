@@ -29,7 +29,7 @@ import {
   buildRegistry, conceptPrompt, conceptQa, markExecuting, newOrchestration, conceptSize, openDefects, pngSize, registrySummary,
   reopenStages, styleContractFor, transition, unblock, viewStatus,
   addDecision, notStarted, stageDone, STAGE_LABEL as STAGE_NAME,
-  type Actor, type CheckedReport, type ConceptQa, type ConceptVersion, type DesignerDecision, type JobState, type Orchestration, type Stage, type StyleContract, type Verdict,
+  type Actor, type CheckedReport, type ConceptVersion, type DesignerDecision, type JobState, type Orchestration, type Stage, type StyleContract, type Verdict,
 } from '../src/state/orchestration';
 import {
   BREAKDOWN_FILES, DELIVERY_PNG, SOURCE_FILES, buildOrchestratedPrompt, judgeResult, withOrchestration, type Blueprint,
@@ -40,6 +40,7 @@ import { appFor, engineOf, type EngineId } from '../src/state/engines';
 import { psdLayerCountOfFile } from './files';
 import { findConceptCopies, guardConfig, jobPaths, productionMcpConfig, productionSettings, sha256File, type JobPaths } from './gate';
 import { rulesBlock } from './rules';
+import { conceptAnatomy, type ConceptCritic } from './concept-critique';
 import { MAX_DRAW_RUN_ANATOMY_CHARS, anatomyBlockReport, anatomyForAssetsReport, freezeAnatomy, pickAnatomy, readFrozenAnatomy, type AnatomyLibrary, type AnatomyPack, type AssetAnatomy } from './anatomy';
 import type { LimitHit } from './limits';
 import { FINAL_OPTION, backToThumbnails, finalConceptMessage, finalConceptRequest, pickThumbnail, type FinalConceptStart } from './concept-gate';
@@ -162,8 +163,8 @@ export interface OrchestratorDeps {
   checkStructure?: (r: { file: string; jobId: string }) => Promise<{ ok: true; report: StructureReport } | { ok: false; error: string }>;
   /** thumbnails per concept round (flow diagram: 3); the designer picks one */
   thumbnails?: number;
-  /** optional read-only visual critic of the concept (its own process; never production) */
-  critiqueConcept?: (r: { file: string; contract: StyleContract | null; jobId: string }) => Promise<ConceptQa & { description?: string | null }>;
+  /** B2: the read-only anatomy critic of the final concept (server/concept-critique.ts); advisory, never fails an attempt */
+  critiqueConcept?: ConceptCritic;
   /** E5: optional read-only scorer of a thumbnail against the brief requirements (advisory) */
   scoreThumbnail?: ScoreThumbnail;
   /** `turnCap`: the run stopped at its turn cap (--max-turns), with that cap; null or absent otherwise */
@@ -504,13 +505,9 @@ export function createOrchestrator(deps: OrchestratorDeps) {
             }
             vector = { final: `${dir}/final.svg`, assets };
           }
-          let qa = conceptQa({ head: img.png.subarray(0, 33), bytes: img.png.length, ratio: rec.job.ratio });
-          let description: string | null = img.description ?? null;
-          if (qa.passed && deps.critiqueConcept) {
-            const critic = await deps.critiqueConcept({ file, contract: contractOf(rec), jobId: rec.id });
-            qa = { passed: critic.passed, problems: critic.problems };
-            description = critic.description ?? description;
-          }
+          const qa = conceptQa({ head: img.png.subarray(0, 33), bytes: img.png.length, ratio: rec.job.ratio });
+          const description: string | null = img.description ?? null;
+          const anatomy = final && qa.passed ? await conceptAnatomy(deps.critiqueConcept, { jobId: rec.id, root: rec.paths.root, workDir: path.join(rec.paths.control, `concept-v${version}-check`), concept: rel, vector, anatomy: await jobAnatomy(rec), at: now(), signal: (rec.abort = new AbortController()).signal }).finally(() => { rec.abort = null; }) : null;
           const reqs = !final && qa.passed ? await scoreThumbnail(deps.scoreThumbnail, { file, job: rec.job, jobId: rec.id, workDir: path.join(rec.paths.control, `concept-v${version}-requirements`), at: now() }) : null; // E5 (advisory)
           if (cancelled(rec)) return;
           const dims = pngSize(img.png.subarray(0, 33));
@@ -518,7 +515,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
             ...rec.o,
             concept: {
               ...rec.o.concept,
-              versions: [...rec.o.concept.versions, { version, file: rel, sha256, createdAt: now(), attempt, round, option, width: dims?.width ?? null, height: dims?.height ?? null, qa, feedback, model: img.model, description, vector, ...(final ? { kind: 'final' as const } : {}), ...(reqs ? { reqs } : {}) }],
+              versions: [...rec.o.concept.versions, { version, file: rel, sha256, createdAt: now(), attempt, round, option, width: dims?.width ?? null, height: dims?.height ?? null, qa, feedback, model: img.model, description, vector, ...(final ? { kind: 'final' as const } : {}), ...(reqs ? { reqs } : {}), ...(anatomy ? { anatomy } : {}) }],
             },
           };
           await writeJson(file.replace(/\.png$/, '.json'), { version, round, option, sha256, model: img.model, attempt, qa, feedback, referenceOnly: true });

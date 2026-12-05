@@ -15,6 +15,7 @@
  */
 import { CONCEPT_LIMITS } from './see-everything';
 import { isBlocking, jsonObjectIn, normaliseDefect, readCliResult, type StructureReport } from './quality';
+import type { ConceptAnatomy } from './concept-check';
 import { briefForAI } from './brief-refine';
 import type { AgentQuestion, GoalCard } from './studio-live';
 import type { ReqCheck } from './requirements';
@@ -99,6 +100,8 @@ export interface ConceptVersion {
   kind?: 'thumbnail' | 'final';
   /** E5: this thumbnail scored against the brief requirements before the pick (advisory) */
   reqs?: ReqCheck | null;
+  /** B2 + B5-text (src/state/concept-check.ts): the advisory anatomy checklist of a final concept; never blocks approval */
+  anatomy?: ConceptAnatomy | null;
 }
 export interface Approval { by: string; at: number }
 export interface ConceptLock extends Approval { version: number; sha256: string }

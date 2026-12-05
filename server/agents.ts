@@ -24,6 +24,7 @@ import { runProcess } from './process';
 import { mergePreview, previewPrompt, readPreviewReply } from './preview';
 import { rasterizeSvgs } from './raster';
 import { emptyPartsError } from './concept-gate';
+import { makeConceptCritic } from './concept-critique';
 import { detectLimit } from './limits';
 import { DEFAULT_MODELS, hitTurnCap, roleArgs, type Models, type Role } from './models';
 import { appendUsage, parseRunUsage } from './usage';
@@ -179,7 +180,7 @@ export function realDeps(o: {
   models?: () => Promise<Models>;
   /** production/usage.jsonl; no ledger when absent */
   usageFile?: string;
-}): Pick<OrchestratorDeps, 'generateConcept' | 'runCreator' | 'runVerifier' | 'reviewFinal' | 'scoreThumbnail'> {
+}): Pick<OrchestratorDeps, 'generateConcept' | 'runCreator' | 'runVerifier' | 'reviewFinal' | 'scoreThumbnail' | 'critiqueConcept'> {
   const { env, claudeBin } = o;
   const argsFor = async (role: Role): Promise<string[]> => roleArgs((o.models ? await o.models().catch(() => DEFAULT_MODELS) : DEFAULT_MODELS)[role]);
   /** One line in the usage ledger for a finished run (nothing when the log has no result, e.g. it never started). */
@@ -261,6 +262,16 @@ export function realDeps(o: {
       });
       return result.value;
     },
+
+    // B2 (server/concept-critique.ts): the advisory anatomy checklist of the final concept, a read-only run like the verifier
+    critiqueConcept: makeConceptCritic(async (r) => {
+      await runOnLogin(async () => {
+        await runProcess(claudeBin, [...VERIFIER_ARGS, ...(await argsFor('verifier'))], r.dir, r.prompt, VERIFIER_TIMEOUT_MS, r.logFile, runEnv(env), r.signal);
+        await record('verifier', r.logFile, r.jobId, null);
+        return { problem: null, value: null };
+      });
+      return fs.readFile(r.logFile, 'utf8').catch(() => '');
+    }),
 
     async reviewFinal(run) {
       const dir = path.join(run.paths.control, `final-review-run-${run.run}`);
