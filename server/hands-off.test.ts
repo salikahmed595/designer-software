@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createHandsOff, readSample, touchedApp, type Sample } from './hands-off';
+import { createHandsOff, readSample, touchEvidence, touchedApp, type Sample } from './hands-off';
+import type { TouchEvidence } from '../src/state/see-everything';
 
 const S = (o: Partial<Sample>): Sample => ({ fg: null, under: null, idleMs: 60_000, mouse: false, keys: false, ...o });
 
@@ -91,6 +92,26 @@ describe('the hands-off watch', () => {
     say({ fg: 'Photoshop', idleMs: 80, keys: true });
     expect(touched).toEqual(['Photoshop']);
     w.stop();
+  });
+
+  it('see-everything D3: each pause comes with what was seen and when, so a false pause can be spotted', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 11, 5, 14, 3, 22));
+    const { child, say } = fakeChild();
+    const seen: TouchEvidence[] = [];
+    const w = createHandsOff({ start: () => child, stop: vi.fn(), active: () => true, enabled: () => true, onTouched: (_a, e) => seen.push(e), checkMs: 1000 });
+    vi.advanceTimersByTime(1000);
+    say({ fg: 'chrome', idleMs: 100 });
+    say({ fg: 'Illustrator', under: 'Illustrator', idleMs: 200, mouse: true });
+    expect(seen).toEqual([{ app: 'Illustrator', at: Date.UTC(2026, 11, 5, 14, 3, 23), why: 'clicked', fg: 'Illustrator', under: 'Illustrator', prevFg: 'chrome', idleMs: 200, keys: false, mouse: true }]);
+    w.stop();
+  });
+
+  it('touchEvidence names why: typed, clicked inside, or brought forward', () => {
+    expect(touchEvidence(S({ fg: 'Photoshop', idleMs: 100, keys: true }), 'chrome', 5)?.why).toBe('typed');
+    expect(touchEvidence(S({ fg: 'Photoshop', under: 'Photoshop', idleMs: 100, mouse: true }), 'Photoshop', 5)?.why).toBe('clicked');
+    expect(touchEvidence(S({ fg: 'Photoshop', idleMs: 500 }), 'chrome', 5)?.why).toBe('brought-forward');
+    expect(touchEvidence(S({ fg: 'chrome', idleMs: 100, keys: true }), null, 5)).toBeNull();
   });
 
   it('the switch off: no watcher at all', () => {

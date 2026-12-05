@@ -109,12 +109,12 @@ export async function mockCreate(run: CreatorRun, opts: MockCreatorOptions = {})
  * Demo final reviewer: full marks and every gate, so the demo flow reaches final review. Its record says "demo"
  * (comparedWith includes "demo-runner"); it is never used with real drawing apps. Tests pass their own to fail it.
  */
-export async function mockReviewFinal(_run: FinalReviewRun): Promise<{ ok: true; review: FinalReviewReply }> {
+export async function mockReviewFinal(run: FinalReviewRun): Promise<{ ok: true; review: FinalReviewReply }> {
   return {
     ok: true,
     review: {
       scores: Object.fromEntries(RUBRIC.map((r) => [r.id, r.weight])), notApplicable: {}, gates: Object.fromEntries(HARD_GATES.map((g) => [g.id, true])),
-      defects: [], targets: [], comparedWith: ['brief', 'concept', 'demo-runner'],
+      defects: [], targets: [], comparedWith: ['brief', 'concept', ...(run.clientReferences?.length ? ['client references'] : []), 'demo-runner'],
     },
   };
 }

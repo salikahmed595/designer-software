@@ -9,6 +9,7 @@
 import { MAX_REFINED } from './brief-refine';
 import { getTemplate } from './catalog';
 import { MAX_BRIEF_CHARS, MAX_MORE_REFS, RATIOS, type Ratio, type RefRole } from './flow';
+import { intakeReferenceWarning } from './see-everything';
 import { cleanSettings, type JobSettings } from './job-settings';
 import type { EngineId } from './engines';
 
@@ -316,6 +317,8 @@ export interface IntakeMapping {
   references: Array<{ file: string; role: RefRole }>;
   /** packet pictures that did not fit in the job, in packet order; the confirm screen lets the designer swap them in */
   leftOutReferences: Array<{ file: string; role: RefRole }>;
+  /** a plain warning when packet pictures did not fit (they never reach the AI unless swapped in), else null */
+  referenceWarning: string | null;
   /** true when the brief was over 2000 characters and the full text went to the refined brief */
   briefSplit: boolean;
 }
@@ -354,6 +357,7 @@ export function mapIntakePacket(packet: IntakePacket, choice: IntakeChoice = {})
     settings: settings.value,
     references,
     leftOutReferences,
+    referenceWarning: intakeReferenceWarning(leftOutReferences.length, MAX_JOB_REFS),
     briefSplit: split,
   };
 }

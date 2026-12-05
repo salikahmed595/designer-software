@@ -11,6 +11,7 @@ import { ORCHESTRATION_SKILL, type JobView } from '../state/production';
 import { LiveStudio, type LiveAction } from './LiveJob';
 import { appFor, engineOf } from '../state/engines';
 import { GateFeedback, JobSettingsPanel } from './JobControls';
+import { CutWarnings } from './CutWarnings';
 
 export type JobAction = 'concept/approve' | 'concept/reject' | 'pass/approve' | 'pass/reject' | 'final/approve' | 'final/reject' | 'resume' | 'pass/override' | 'cancel' | 'change' | 'settings' | LiveAction;
 export type Act = (id: string, action: JobAction, body?: Record<string, unknown>) => Promise<void>;
@@ -131,6 +132,7 @@ export function OrchestratedJob({ job, act }: { job: JobView & { orchestration: 
         <LiveStudio jobId={job.id} o={o} busy={busy} act={(action, body) => run(action, body)} skill={job.skills.find((s) => s.name !== ORCHESTRATION_SKILL)?.name ?? null} />
       )}
 
+      <CutWarnings warnings={o.cutWarnings} />
       {!finished && <JobSettingsPanel settings={o.settings} onSave={(settings) => run('settings', { settings })} />}
 
       {o.state === 'HUMAN_INTERVENTION_REQUIRED' && !o.question && (

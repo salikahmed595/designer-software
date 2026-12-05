@@ -1952,3 +1952,91 @@ describe('anatomy packs per asset', () => {
     expect(s.conceptCalls[0].prompt).not.toMatch(/studio reference data/i);
   });
 });
+
+// see-everything (E1, D3): every checker sees every client picture; cuts are named; a hands-off pause keeps its evidence.
+describe('see everything (E1, D3)', () => {
+  const png = Buffer.from('iVBORw0KGgo=', 'base64').toString('base64');
+  const THREE = {
+    ...JOB, reference: { mime: 'image/png', ext: 'png', base64: png, role: 'Style reference' as const },
+    moreReferences: [{ mime: 'image/png', ext: 'png', base64: png, role: 'Character reference' as const }, { mime: 'image/png', ext: 'png', base64: png, role: 'Background reference' as const }],
+  };
+
+  it('the stage verifier and the final reviewer get all three client pictures, and the review must say it compared them', async () => {
+    const s = setup();
+    const id = await toConceptReview(s, THREE);
+    const brief = path.join(tmp, 'jobs', id, 'brief');
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    await gates(s, id);
+    const want = [
+      { file: path.join(brief, 'reference.png'), role: 'Style reference' },
+      { file: path.join(brief, 'reference-more-1.png'), role: 'Character reference' },
+      { file: path.join(brief, 'reference-more-2.png'), role: 'Background reference' },
+    ];
+    expect(s.verifierRuns[0].clientReferences).toEqual(want);
+    expect(reviewRuns[0].clientReferences).toEqual(want);
+    expect(s.orch.get(id)!.orchestration!.history.at(-1)!.reason).toMatch(/client references/);
+  });
+
+  it('a final review that ignored the client pictures is not passed', async () => {
+    const s = setup({ reviewFinal: async (run) => { reviewRuns.push(run); const r = await mockReviewFinal(run); return r.ok ? { ok: true, review: { ...r.review, comparedWith: ['brief', 'concept'] } } : r; } });
+    const id = await toConceptReview(s, THREE);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    await gates(s, id);
+    const log = (await fs.readFile(path.join(tmp, 'jobs', id, 'logs', 'final_review.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+    expect(log[0].pass).toBe(false);
+    expect(log[0].reasons.join(' ')).toMatch(/3 client reference pictures/);
+  });
+
+  it('a concept brief over the limit is named in the job warnings instead of being cut silently', async () => {
+    const s = setup();
+    const id = await toConceptReview(s, { ...JOB, brief: 'A fox knight PFP', refinedBrief: 'r'.repeat(13_000) });
+    expect(s.orch.get(id)!.orchestration!.cutWarnings?.join(' ')).toMatch(/Concept brief: .* characters were dropped/);
+  });
+
+  it('a long designer note is kept in full when the designer approves over the verifier', async () => {
+    const s = setup({ maxStageCorrections: 0, runVerifier: async (run) => ({ ok: true, verdicts: run.items.map((i) => ({ asset: i.asset, stage: i.stage, pass: i.asset !== 'fox', defects: i.asset === 'fox' ? ['[critical] fox mouth: reads as lips. Expected: gum band. Fix: redraw'] : [] })) }) });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await s.orch.idle();
+    expect(state(s.orch, id)).toBe('HUMAN_INTERVENTION_REQUIRED');
+    const long = `Accepted: ${'k'.repeat(900)}`;
+    expect((await s.orch.approveOverVerifier(id, long)).ok).toBe(true);
+    expect(JSON.stringify(s.orch.get(id)!.orchestration!)).toContain(long);
+  });
+
+  it('a hands-off pause stores what was seen and when, in the blocker and in logs/hands-off.jsonl', async () => {
+    const signals: AbortSignal[] = [];
+    let s!: ReturnType<typeof setup>;
+    const waitFor = async (f: () => boolean) => {
+      for (let i = 0; i < 200 && !f(); i++) await new Promise((r) => setTimeout(r, 10));
+      expect(f()).toBe(true);
+    };
+    s = setup({
+      runCreator: async (run) => {
+        s.creatorRuns.push(run);
+        run.live?.onLine(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'sess-a' }));
+        signals.push(run.signal);
+        await new Promise<void>((r) => run.signal.addEventListener('abort', () => r()));
+        return { exitCode: null, account: null };
+      },
+    });
+    const id = await toConceptReview(s);
+    await s.orch.approveConcept(id, 1);
+    await waitFor(() => signals.length === 1);
+    const at = Date.UTC(2026, 11, 5, 14, 3, 22);
+    const ev = { app: 'Illustrator' as const, at, why: 'typed' as const, fg: 'Illustrator', under: 'Illustrator', prevFg: 'chrome', idleMs: 200, keys: true, mouse: false };
+    expect(s.orch.handsOff('Illustrator', ev)).toEqual([id]);
+    await s.orch.idle();
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.state).toBe('HUMAN_INTERVENTION_REQUIRED');
+    expect(o.blocker).toContain(new Date(at).toISOString());
+    const log = (await fs.readFile(path.join(tmp, 'jobs', id, 'logs', 'hands-off.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+    expect(log[0]).toMatchObject({ app: 'Illustrator', at, why: 'typed', fg: 'Illustrator', prevFg: 'chrome' });
+    // never resumed by itself
+    await s.orch.idle();
+    expect(s.orch.get(id)!.orchestration!.state).toBe('HUMAN_INTERVENTION_REQUIRED');
+    expect(s.creatorRuns).toHaveLength(1);
+  });
+});

@@ -17,6 +17,7 @@ import { accountProblem } from '../src/state/production';
 import { agentEnv, runOnLogin, type AgentAccount } from './accounts';
 import { readVerifierReply, type DesignerDecision } from '../src/state/orchestration';
 import { productionArgs } from './gate';
+import { clientReferencesBlock } from '../src/state/see-everything';
 import { engineOf } from '../src/state/engines';
 import { runProcess } from './process';
 import { mergePreview, previewPrompt, readPreviewReply } from './preview';
@@ -85,6 +86,7 @@ export function verifierPrompt(run: VerifierRun): string {
     run.concept
       ? `Approved concept (reference only, for fidelity — similar direction, not pixel identity): ${run.concept}`
       : 'There is no approved concept image to compare with.',
+    ...clientReferencesBlock(run.clientReferences ?? []),
     '',
     ...decisionsBlock(run.decisions, run.items.map((i) => ({ id: i.asset, name: i.name }))),
     'Items:',
@@ -119,6 +121,7 @@ export function finalReviewPrompt(run: FinalReviewRun): string {
     run.references.length
       ? `Professional reference artwork the studio approved for this style or artwork type (Read each; compare craft level — construction, line, anatomy, lighting, finish — not content): ${run.references.join(' ; ')}`
       : 'No professional reference set is configured for this style; compare against professional illustration standards for the planned style and say so.',
+    ...clientReferencesBlock(run.clientReferences ?? []),
     '',
     ...decisionsBlock(run.decisions, run.assets),
     'Fail and list, at any place where it shows:',

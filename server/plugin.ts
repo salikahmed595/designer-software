@@ -87,6 +87,7 @@ import { createRefiner } from './refiner';
 import { createCapture } from './capture';
 import { agentLayout, cleanScreenSetting, createScreens } from './screens';
 import { createHandsOff } from './hands-off';
+import { writePlanReferences } from './see-everything';
 import { createIntake, intakeRoute } from './intake';
 import type { JobSettings } from '../src/state/job-settings';
 
@@ -404,7 +405,7 @@ export function productionBridge(): Plugin {
   const handsOffWatch = createHandsOff({
     active: () => runner === 'claude' && orch.list().some((j) => j.engine === 'adobe' && j.orchestration?.state === 'PRODUCTION'),
     enabled: () => handsOffOn,
-    onTouched: (app) => void orch.handsOff(app),
+    onTouched: (app, seen) => void orch.handsOff(app, seen),
   });
   process.once('exit', () => handsOffWatch.stop());
 
@@ -528,7 +529,7 @@ export function productionBridge(): Plugin {
     const dir = path.join(jobsDir, '.plans', randomBytes(6).toString('hex'));
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(path.join(dir, 'brief.json'), JSON.stringify(planBriefData(job, { note, previous }), null, 2));
-    if (job.reference) await fs.writeFile(path.join(dir, `reference.${job.reference.ext}`), Buffer.from(job.reference.base64, 'base64'));
+    await writePlanReferences(job, dir);
     const mcpFile = path.join(dir, 'mcp.json');
     await fs.writeFile(mcpFile, JSON.stringify({ mcpServers: {} }));
     const logFile = path.join(dir, 'planner.log');

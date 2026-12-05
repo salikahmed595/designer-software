@@ -111,6 +111,15 @@ describe('the final art reviewer prompt', () => {
     expect(verifierPrompt(run({ rules: null }))).toMatch(/no studio rules file/i);
   });
 
+  it('see-everything E1: the stage verifier and the final reviewer are given every client picture with its role', () => {
+    const clientReferences = [{ file: 'D:/jobs/x/brief/reference.png', role: 'Style reference' }, { file: 'D:/jobs/x/brief/reference-more-1.png', role: 'Character reference' }, { file: 'D:/jobs/x/brief/reference-more-2.png', role: 'Background reference' }];
+    for (const p of [verifierPrompt(run({ clientReferences })), finalReviewPrompt(review({ clientReferences }))]) {
+      for (const r of clientReferences) expect(p).toContain(`${r.file} (${r.role})`);
+      expect(p).toMatch(/Client reference pictures/);
+    }
+    expect(finalReviewPrompt(review())).toMatch(/client gave no reference pictures/i);
+  });
+
   it('gives the verifier the anatomy Defects of each item’s asset (never the Card), and the final reviewer all of them', () => {
     const mouth = FIXTURE.packs['mouth-teeth-tongue'];
     const lizard = FIXTURE.packs['reptiles-amphibians'];

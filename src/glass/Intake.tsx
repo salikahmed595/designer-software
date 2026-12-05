@@ -10,6 +10,7 @@ import { RATIOS, type Ratio, type RefRole } from '../state/flow';
 import { MAX_JOB_REFS, type BriefField } from '../state/intake';
 import { FROM_BRIEF, SUGGESTED } from '../state/intake-pick';
 import { getTemplate } from '../state/catalog';
+import { intakeReferenceWarning } from '../state/see-everything';
 import type { IntakeConfirmBody, IntakeConfirmReply, IntakeDetailReply, IntakeListItem, IntakeListReply } from '../state/intake-api';
 import { ExistingCharacterCheck, rise } from './ui';
 import { namesExistingCharacter } from '../state/orchestration';
@@ -340,6 +341,7 @@ function ConfirmForm({ order, data, onConfirmed }: { order: string; data: Intake
         {left.length > 0 && (
           <>
             <h3 className="sub-label">Left out</h3>
+            <p role="status" className="text-[13px]">{intakeReferenceWarning(left.length, MAX_JOB_REFS)}</p>
             {full && <p className="text-[13px] muted">The job is full ({MAX_JOB_REFS} pictures). Leave one out to swap another in.</p>}
             <ul aria-label="Left out pictures" className="mt-2 grid gap-2">
               {left.map((r) => (

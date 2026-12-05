@@ -10,6 +10,7 @@
  *  - the brief check that runs before any artwork.
  * Pure functions only, so the browser, the server and the tests share one source of truth.
  */
+import { clientReferencesCompared } from './see-everything';
 import type { Stage } from './orchestration';
 import type { StructureHygiene } from './sellable';
 
@@ -142,7 +143,7 @@ export interface FinalReviewReply {
 export interface FinalJudgement { pass: boolean; score: number | null; reasons: string[] }
 
 /** The server's verdict. The reviewer's own total, if any, is ignored. */
-export function judgeFinalReview(r: FinalReviewReply, threshold = FINAL_THRESHOLD): FinalJudgement {
+export function judgeFinalReview(r: FinalReviewReply, threshold = FINAL_THRESHOLD, clientReferences = 0): FinalJudgement {
   const reasons: string[] = [];
   let got = 0;
   let possible = 0;
@@ -162,6 +163,7 @@ export function judgeFinalReview(r: FinalReviewReply, threshold = FINAL_THRESHOL
   const blocking = r.defects.filter(isBlocking);
   if (blocking.length > 0) reasons.push(`${blocking.length} critical/major defect${blocking.length === 1 ? '' : 's'}: ${blocking.slice(0, 3).join(' | ')}`);
   if (!r.comparedWith.map((x) => x.toLowerCase()).includes('brief')) reasons.push('The review did not compare the artwork with the client brief.');
+  reasons.push(...clientReferencesCompared(r.comparedWith, clientReferences));
   if (score === null) reasons.push('No criterion could be scored.');
   else if (score < threshold) reasons.push(`Score ${score}/100 is below the ${threshold} threshold.`);
   return { pass: reasons.length === 0, score, reasons };

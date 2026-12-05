@@ -10,6 +10,7 @@ import { explainCliError } from './cli-error';
 import { ART_STYLES } from './styles';
 import type { ProductionJob } from './production';
 import { engineOf } from './engines';
+import { keepNote, planCutWarnings, planReferenceLine, planReferences } from './see-everything';
 
 export const PLAN_APPS = ['Illustrator', 'Photoshop'] as const;
 export type PlanApp = (typeof PLAN_APPS)[number];
@@ -28,9 +29,11 @@ export interface DesignPlan {
   assumptions: string[];
   /** set when a different art style would suit the idea better */
   styleNote: string | null;
+  /** what had to be cut to fit the limits, in plain words (absent when nothing was cut) */
+  warnings?: string[];
 }
 
-export const PLAN_LIMITS = { text: 1200, short: 120, list: 12, parts: 30, colours: 8, note: 500 } as const;
+export const PLAN_LIMITS = { text: 1200, short: 120, detail: 600, list: 12, parts: 30, colours: 8, note: 2000 } as const;
 
 type Parsed = { ok: true; plan: DesignPlan } | { ok: false; error: string };
 
@@ -69,11 +72,12 @@ export function parsePlan(raw: unknown): Parsed {
       const o = (p ?? {}) as Record<string, unknown>;
       const app = PLAN_APPS.find((a) => a === o.app);
       const name = str(o.name, PLAN_LIMITS.short);
-      return app && name ? { name, app, detail: str(o.detail, PLAN_LIMITS.short * 2) } : null;
+      return app && name ? { name, app, detail: str(o.detail, PLAN_LIMITS.detail) } : null;
     })
     .filter((p): p is DesignPlan['parts'][number] => p !== null)
     .slice(0, PLAN_LIMITS.parts);
   if (parts.length === 0) return { ok: false, error: 'The plan must list the parts to draw.' };
+  const warnings = planCutWarnings(r, PLAN_LIMITS);
 
   return {
     ok: true,
@@ -84,6 +88,7 @@ export function parsePlan(raw: unknown): Parsed {
       assets: strList(r.assets, PLAN_LIMITS.list),
       assumptions: strList(r.assumptions, PLAN_LIMITS.list),
       styleNote: str(r.styleNote, PLAN_LIMITS.note) || null,
+      ...(warnings.length ? { warnings } : {}),
     },
   };
 }
@@ -112,7 +117,8 @@ export function planBriefData(job: ProductionJob, extra: { note?: string | null;
     clientBrief: job.brief,
     refinedBrief: job.refinedBrief ?? null,
     reference: job.reference ? { file: `reference.${job.reference.ext}`, role: job.reference.role } : null,
-    designerNote: extra.note?.trim() ? extra.note.trim().slice(0, PLAN_LIMITS.note) : null,
+    references: planReferences(job).map(({ file, role }) => ({ file, role })),
+    designerNote: keepNote(extra.note) || null,
     previousPlan: extra.previous ?? null,
   };
 }
@@ -137,7 +143,7 @@ export function buildPlanPrompt(job: ProductionJob, planDir: string): string {
     'You are the art director of a 2D design studio. A designer has a client job. Before anyone draws, work out exactly what the client wants and how to make it. Do not draw anything and do not create any files.',
     '',
     `1. Read ${dir}/brief.json. It holds the artwork type, the art style, the size, the text to include, the client's brief, and possibly a note from the designer ("designerNote") with a previous plan to revise ("previousPlan").${job.refinedBrief ? ' It also holds "refinedBrief": the brief the designer wrote out with the client\'s answers; follow it first (details tagged [ASSUMED] are not confirmed, so keep them easy to change), and use "clientBrief" for the client\'s own words.' : ''}`,
-    job.reference ? `2. Look at the reference image ${dir}/reference.${job.reference.ext} (its role is in brief.json).` : '2. There is no reference image.',
+    planReferenceLine(planReferences(job), dir),
     '3. Plan ONE finished artwork in the chosen art style. If a designer note is given, revise the previous plan to follow it and keep everything else.',
     `   ${APP_RULE[job.madeIn ?? 'Illustrator + Photoshop']}`,
     `   It will be drawn by hand, shape by shape, in ${drawnIn(job)}, with free licence-checked icons, open fonts and CC0 textures available. No AI image generation.`,

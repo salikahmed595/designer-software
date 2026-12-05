@@ -9,7 +9,8 @@
 import { TEMPLATES, getTemplate, isHandmade, type MadeIn } from './catalog';
 import { MAX_MORE_REFS, MORE_REF_ROLES, RATIOS, REF_ROLES, cleanChanges, type Ratio, type RefRole } from './flow';
 import { ART_STYLES, type ArtStyle } from './styles';
-import { PLAN_LIMITS, parsePlan, type DesignPlan } from './plan';
+import { parsePlan, type DesignPlan } from './plan';
+import { keepNote } from './see-everything';
 import { namesExistingCharacter, passStages, type Orchestration, type Pass } from './orchestration';
 import { engineOf, parseEngine, type Engine, type EngineId } from './engines';
 import { CRAFT_RULES } from './quality';
@@ -502,7 +503,7 @@ export function validatePlanRequest(map: SkillMap, raw: unknown):
   const { plan: _ignored, note: rawNote, previous: rawPrevious, ...rest } = r;
   const checked = validateJobRequest(map, rest);
   if (!checked.ok) return checked;
-  const note = typeof rawNote === 'string' && rawNote.trim() ? rawNote.trim().slice(0, PLAN_LIMITS.note) : null;
+  const note = keepNote(rawNote) || null;
   const prev = rawPrevious ? parsePlan(rawPrevious) : null;
   return { ok: true, job: checked.job, note, previous: prev?.ok ? prev.plan : null };
 }

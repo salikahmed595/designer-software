@@ -17,6 +17,8 @@
 import { cleanSettings, pinText, renderSettings, type JobSettings } from '../src/state/job-settings';
 import { createHash, randomBytes } from 'node:crypto';
 import { briefForAI } from '../src/state/brief-refine';
+import { describeTouch, keepNote, type ClientReference, type TouchEvidence } from '../src/state/see-everything';
+import { clientReferencesOf, conceptCuts, recordHandsOff, withCutWarnings } from './see-everything';
 import { existsSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
@@ -85,6 +87,8 @@ export interface VerifierRun {
   rules?: string | null;
   /** the designer's decisions for the job and its parts (authoritative over the verifier) */
   decisions?: DesignerDecision[];
+  /** see-everything E1: every client reference picture (absolute paths), main first */
+  clientReferences?: ClientReference[];
 }
 
 /** The final art review of the assembled artwork (spec §13). Paths are absolute. */
@@ -105,6 +109,8 @@ export interface FinalReviewRun {
   anatomy?: AssetAnatomy[];
   /** the designer's decisions for the job and its parts (authoritative over the reviewer) */
   decisions?: DesignerDecision[];
+  /** see-everything E1: every client reference picture (absolute paths), main first */
+  clientReferences?: ClientReference[];
 }
 
 /** What the concept maker is asked for: the art direction, the canvas, the planned assets and the client references. */
@@ -206,7 +212,7 @@ interface Rec {
 
 const JOB_ID = /^[a-z0-9]{12}$/;
 const DESIGNER_PAUSE = 'Paused by the designer. Resume continues the same drawing session; you can also rewind or redo a part first.';
-const handsOffNote = (label: string) => `Paused: you worked in ${label} while the agent was drawing, so it stopped to keep out of your way. Fix what you need, save, then press Resume. The drawing session and the files so far are kept.`;
+const handsOffNote = (label: string, seen?: TouchEvidence) => `Paused: you worked in ${label} while the agent was drawing, so it stopped to keep out of your way. Fix what you need, save, then press Resume. The drawing session and the files so far are kept.${seen ? ` ${describeTouch(seen)}` : ''}`;
 const appClosedNote = (label: string) => `Paused: ${label} closed: reopen it and press Resume. The drawing session and the files so far are kept.`;
 const CANDIDATE_FILES = ['artwork.psd', 'artwork.ai', 'artwork.eps', 'preview.png', ...BREAKDOWN_FILES] as const;
 const CONCEPT_PHASE = new Set<JobState>(['CONCEPT_GENERATING', 'CONCEPT_QA']);
@@ -435,6 +441,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
           const size = conceptSize(rec.job.ratio);
           const [cw, ch] = size.split('x').map(Number);
           if (cancelled(rec)) return;
+          rec.o = withCutWarnings(rec.o, conceptCuts(contractOf(rec)!, jobOf(rec), notes));
           rec.abort = new AbortController();
           const img: ConceptResult = await deps.generateConcept({
             prompt: `${conceptPrompt(contractOf(rec)!, jobOf(rec), notes)}${conceptSettings(rec)}\n\n${rulesBlock(rec.job.studioRules)}${anatomyDraw}`, size, attempt, jobId: rec.id,
@@ -731,7 +738,7 @@ ${rulesBlock(rec.job.studioRules)}${anatomyText(rec, anatomy, 'draw', `Drawing r
     if (cancelled(rec)) return;
     rec.abort = new AbortController();
     const verdict = items.length > 0
-      ? await deps.runVerifier({ jobId: rec.id, paths: p, items, contract: contractOf(rec), brief: reviewBrief(rec), run, signal: rec.abort.signal, concept: path.join(p.root, lockedVersion.file), rules: rec.job.studioRules ?? null, decisions: rec.o.designerDecisions ?? [] })
+      ? await deps.runVerifier({ jobId: rec.id, paths: p, items, contract: contractOf(rec), brief: reviewBrief(rec), run, signal: rec.abort.signal, concept: path.join(p.root, lockedVersion.file), rules: rec.job.studioRules ?? null, decisions: rec.o.designerDecisions ?? [], clientReferences: clientReferencesOf(rec.job, p.brief) })
       : { ok: true as const, verdicts: [] };
     rec.abort = null;
     if (cancelled(rec)) return;
@@ -835,7 +842,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     if (cancelled(rec)) return;
     if (!review.ok && review.limit) return pauseForLimit(rec, review.limit, 'STAGE_CORRECTING');
     if (!review.ok) return escalate(rec, `The final art review could not run, so the artwork was not passed: ${review.error}`, 'STAGE_CORRECTING');
-    const verdictFinal = judgeFinalReview(review.review);
+    const verdictFinal = judgeFinalReview(review.review, undefined, clientReferencesOf(rec.job, p.brief).length);
     await fs.appendFile(path.join(p.logs, 'final_review.jsonl'), `${JSON.stringify({ run, at: now(), version, pass: verdictFinal.pass, score: verdictFinal.score, reasons: verdictFinal.reasons, ...review.review })}\n`);
     const scoreText = verdictFinal.score === null ? 'no score' : `score ${verdictFinal.score}/100`;
     if (!verdictFinal.pass) {
@@ -890,7 +897,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
       text: rec.job.text, brief: reviewBrief(rec), contract: contractOf(rec),
       assets: rec.o.registry.map((a) => ({ id: a.id, name: a.name, app: appFor(engine.id, a.app), detail: a.detail })),
       concept: path.join(p.root, conceptFile), references: await referenceFiles(rec.job), rules: rec.job.studioRules ?? null,
-      anatomy: finalAnatomy, decisions: rec.o.designerDecisions ?? [],
+      anatomy: finalAnatomy, decisions: rec.o.designerDecisions ?? [], clientReferences: clientReferencesOf(rec.job, p.brief),
     });
     rec.abort = null;
     return result;
@@ -984,7 +991,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
   const fail = (status: number, error: string): ActionResult => ({ ok: false, status, error });
   const okView = (rec: Rec): ActionResult => ({ ok: true, job: view(rec) });
   const find = (id: string) => (JOB_ID.test(id) ? recs.get(id) : undefined);
-  const cleanNote = (s: unknown, max = 1000) => (typeof s === 'string' ? s.replace(/[\u0000-\u0008\u000b-\u001f]/g, ' ').trim().slice(0, max) : '');
+  const cleanNote = (s: unknown) => keepNote(s);
 
   /**
    * `settings`: the designer's settings known before the job starts (intake confirm), so the first thumbnail round sees them.
@@ -1157,7 +1164,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
   async function approveOverVerifier(id: string, raw: unknown): Promise<ActionResult> {
     const rec = find(id);
     if (!rec) return fail(404, 'That job is not there.');
-    const note = cleanNote(raw, 500);
+    const note = cleanNote(raw);
     if (note.length < 3) return fail(400, 'Say in a few words why you approve this pass over the verifier.');
     const o = rec.o;
     if (o.state !== 'HUMAN_INTERVENTION_REQUIRED' || o.resumeTo !== 'STAGE_CORRECTING') return fail(409, 'Only a job that waits for you during drawing can be approved over the verifier.');
@@ -1359,7 +1366,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
   const appClosed = (label: string): string[] => pauseAdobeJobs(appClosedNote(label));
 
   /** Agent screen: the designer typed or clicked in Photoshop / Illustrator while the agent drew (server/hands-off.ts). */
-  const handsOff = (label: string): string[] => pauseAdobeJobs(handsOffNote(label));
+  const handsOff = (label: string, seen?: TouchEvidence): string[] => recordHandsOff(pauseAdobeJobs(handsOffNote(label, seen)), seen, (id) => find(id)?.paths.logs);
 
   /** "Tell the agent": into the running session when one is drawing, otherwise into the next run. */
   async function guide(id: string, text: unknown): Promise<ActionResult> {
@@ -1383,7 +1390,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     if (!rec) return fail(404, 'That job is not there.');
     const q = rec.o.question;
     if (rec.o.state !== 'HUMAN_INTERVENTION_REQUIRED' || !q) return fail(409, 'There is no question waiting for you.');
-    const a = cleanNote(raw.answer, 300);
+    const a = cleanNote(raw.answer);
     if (!a) return fail(400, 'Give an answer.');
     rec.o = {
       ...rec.o, question: null, goal: addAnswer(rec.o.goal ?? goalFromBrief(rec.job), q.question, a),

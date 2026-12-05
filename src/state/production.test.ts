@@ -470,6 +470,12 @@ describe('asking Claude for a design plan', () => {
     expect(r.ok && r.job.brief).toBe(good.brief);
   });
 
+  it('keeps a long designer note in full instead of cutting it at 500 characters (see-everything D3)', () => {
+    const long = 'w'.repeat(3000);
+    const r = validatePlanRequest(MAP, { ...good, note: long });
+    expect(r.ok && r.note).toBe(long);
+  });
+
   it('has no note or previous plan when none is sent, and refuses bad requests', () => {
     const r = validatePlanRequest(MAP, good);
     expect(r.ok && [r.note, r.previous]).toEqual([null, null]);

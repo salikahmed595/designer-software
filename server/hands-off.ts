@@ -9,6 +9,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { killTree } from './kill';
+import type { TouchEvidence } from '../src/state/see-everything';
 
 export interface Sample { fg: string | null; under: string | null; idleMs: number; mouse: boolean; keys: boolean }
 export type AdobeLabel = 'Photoshop' | 'Illustrator';
@@ -34,12 +35,15 @@ export function readSample(line: string): Sample | null {
  * it to the front by hand (it came forward together with fresh input). Moving the mouse across it is not a touch.
  */
 export function touchedApp(s: Sample, prevFg: string | null): AdobeLabel | null {
+  return touchEvidence(s, prevFg, 0)?.app ?? null;
+}
+
+/** The same decision as touchedApp, with what was seen and when (see-everything D3: so a false pause can be spotted). */
+export function touchEvidence(s: Sample, prevFg: string | null, at: number): TouchEvidence | null {
   const app = adobeOf(s.fg);
   if (!app || s.idleMs > FRESH_MS) return null;
-  if (s.keys) return app;
-  if (s.mouse && adobeOf(s.under) === app) return app;
-  if (!adobeOf(prevFg) && s.idleMs <= 1000) return app;
-  return null;
+  const why: TouchEvidence['why'] | null = s.keys ? 'typed' : s.mouse && adobeOf(s.under) === app ? 'clicked' : !adobeOf(prevFg) && s.idleMs <= 1000 ? 'brought-forward' : null;
+  return why ? { app, at, why, fg: s.fg, under: s.under, prevFg, idleMs: s.idleMs, keys: s.keys, mouse: s.mouse } : null;
 }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -49,7 +53,8 @@ const defaultStart = (): ChildProcess =>
 export function createHandsOff(opts: {
   active: () => boolean;
   enabled: () => boolean;
-  onTouched: (app: AdobeLabel) => void;
+  /** evidence: what was seen and when (stored with the pause) */
+  onTouched: (app: AdobeLabel, evidence: TouchEvidence) => void;
   start?: () => ChildProcess;
   stop?: (c: ChildProcess) => void;
   checkMs?: number;
@@ -71,10 +76,10 @@ export function createHandsOff(opts: {
     }
     if (!adobeOf(s.fg)) armed = true;
     else if (armed) {
-      const app = touchedApp(s, prevFg);
-      if (app) {
+      const seen = touchEvidence(s, prevFg, Date.now());
+      if (seen) {
         armed = false;
-        opts.onTouched(app);
+        opts.onTouched(seen.app, seen);
       }
     }
     prevFg = s.fg;
