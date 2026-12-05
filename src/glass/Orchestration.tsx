@@ -16,7 +16,7 @@ import { ConceptGate, conceptStateLabel } from './ConceptGate';
 import { ReqList } from './ReqList';
 import { LockParts } from './LockParts';
 
-export type JobAction = 'concept/approve' | 'concept/pick' | 'concept/reject' | 'pass/approve' | 'pass/reject' | 'final/approve' | 'final/reject' | 'resume' | 'pass/override' | 'cancel' | 'change' | 'settings' | LiveAction;
+export type JobAction = 'concept/approve' | 'concept/pick' | 'concept/reject' | 'concept/part' | 'pass/approve' | 'pass/reject' | 'final/approve' | 'final/reject' | 'resume' | 'pass/override' | 'cancel' | 'change' | 'settings' | LiveAction;
 export type Act = (id: string, action: JobAction, body?: Record<string, unknown>) => Promise<void>;
 
 const PHASES = ['Brief', 'Concept', 'Production', 'Review', 'Delivery'] as const;

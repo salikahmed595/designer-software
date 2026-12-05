@@ -62,6 +62,7 @@ const CHANGE_STAGE: Record<FeedbackStage, Stage | null> = { comp: 'comp', color:
 type ConceptImage = { ok: true; png: Buffer; model: string } | { ok: false; error: string };
 import { judgeFinalReview, structureProblems, type FinalReviewReply, type StructureReport } from '../src/state/quality';
 import { runSellableCheck } from './sellable';
+import { partRedoMessage, runPartRedo, startPartRedo, type ConceptPartRunner } from './concept-part';
 
 export type StoredJobData = Omit<ProductionJob, 'reference' | 'moreReferences'> & {
   reference: { file: string; ext: string; role: string } | null;
@@ -167,6 +168,8 @@ export interface OrchestratorDeps {
   thumbnails?: number;
   /** B2: the read-only anatomy critic of the final concept (server/concept-critique.ts); advisory, never fails an attempt */
   critiqueConcept?: ConceptCritic;
+  /** B3: redraws only the noted part(s) of the final concept (server/concept-part.ts); absent = "Redo this part" is off */
+  generateConceptPart?: ConceptPartRunner;
   /** E5: optional read-only scorer of a thumbnail against the brief requirements (advisory) */
   scoreThumbnail?: ScoreThumbnail;
   /** `turnCap`: the run stopped at its turn cap (--max-turns), with that cap; null or absent otherwise */
@@ -333,7 +336,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
 
   function message(rec: Rec): string | null {
     const o = rec.o;
-    const finalMessage = finalConceptMessage(o, o.concept.attempts, MAX_CONCEPT_ATTEMPTS); if (finalMessage) return finalMessage;
+    const finalMessage = partRedoMessage(o) ?? finalConceptMessage(o, o.concept.attempts, MAX_CONCEPT_ATTEMPTS); if (finalMessage) return finalMessage;
     switch (o.state) {
       case 'BRIEF_PENDING': case 'ART_DIRECTION_READY': return 'Preparing the art direction…';
       case 'CONCEPT_GENERATING': return o.concept.option && thumbnailCount() > 1
@@ -1096,9 +1099,31 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     move(rec, 'CONCEPT_GENERATING', 'designer', `Concept rejected: ${note}`);
     if (opts.thumbnails === true) rec.o = backToThumbnails(rec.o);
     await gateFeedback(rec, 'concept', note, record);
+    rec.o = addDecision(rec.o, { at: now(), source: 'concept', asset: null, pass: null, note }); // D2
     rec.o = { ...rec.o, concept: { ...rec.o.concept, attempts: 0 } };
     await save(rec);
     track(() => conceptRound(rec, note), rec);
+    return okView(rec);
+  }
+
+  /** B3 (server/concept-part.ts): redraw only the noted part(s) of the final concept; every other part stays byte-identical. */
+  async function reviseConceptPart(id: string, raw: unknown): Promise<ActionResult> {
+    const rec = find(id);
+    if (!rec) return fail(404, 'That job is not there.');
+    const generate = deps.generateConceptPart;
+    if (!generate) return fail(409, 'Redrawing one part is not set up here. Use "Redraw the final concept".');
+    const r = startPartRedo(rec.o, raw, now());
+    if (!r.ok) return fail(r.status ?? 409, r.error);
+    rec.o = r.orchestration;
+    await save(rec);
+    const [width, height] = conceptSize(rec.job.ratio).split('x').map(Number);
+    track(async () => runPartRedo({
+      get: () => rec.o, set: (o) => { rec.o = o; }, save: () => save(rec), cancelled: () => cancelled(rec), setAbort: (a) => { rec.abort = a; },
+      onLimit: (hit) => pauseForLimit(rec, hit, 'CONCEPT_GENERATING'), generate, now, jobId: rec.id, root: rec.paths.root, control: rec.paths.control,
+      canvas: { width, height }, ratio: rec.job.ratio, parts: buildRegistry(rec.job.plan, rec.job).map((a) => ({ id: a.id, name: a.name, detail: a.detail })),
+      direction: `${conceptPrompt(contractOf(rec)!, jobOf(rec), [])}${conceptSettings(rec)}\n\n${rulesBlock(rec.job.studioRules)}${anatomyText(rec, await jobAnatomy(rec), 'draw', 'Concept part redo')}`,
+      references: [...(rec.job.reference ? [rec.job.reference] : []), ...(rec.job.moreReferences ?? [])].map((x) => ({ file: path.join(rec.paths.brief, x.file), role: x.role })),
+    }), rec);
     return okView(rec);
   }
 
@@ -1410,6 +1435,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     const live = rec.send ? rec.send(guidanceText(gid, note)) : false;
     rec.live = { ...rec.live, guidance: [...rec.live.guidance, { id: gid, text: note, at: now(), status: live ? 'sent' as const : 'queued' as const, reply: null, mode: live ? 'live' as const : 'next-run' as const }].slice(-20) };
     if (!live) rec.o = { ...rec.o, pendingChanges: [...(rec.o.pendingChanges ?? []), `Designer guidance: ${note}`].slice(-10) };
+    rec.o = addDecision(rec.o, { at: now(), source: 'live', asset: null, pass: rec.o.pass ?? null, note }); // D2
     await fs.appendFile(path.join(rec.paths.logs, 'guidance.jsonl'), `${JSON.stringify({ id: gid, at: now(), live, text: note })}\n`).catch(() => undefined);
     await save(rec);
     return okView(rec);
@@ -1487,7 +1513,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     const c = (cp && typeof cp === 'object' ? cp : {}) as Partial<CheckpointRef>;
     const known = (await checkpoints(id)).find((x) => x.asset === c.asset && x.stage === c.stage && x.run === c.run && x.file === c.file);
     if (!known) return fail(400, 'That checkpoint is not in this job’s timeline.');
-    return reopenWith(rec, rewindRule(rec.o, known, cleanNote(note), now()));
+    return reopenWith(rec, rewindRule(rec.o, known, cleanNote(note), now()), { asset: known.asset, note: cleanNote(note) });
   }
 
   /** Redo one stage of one asset with the designer's note; every other asset stays locked. */
@@ -1495,12 +1521,13 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     const rec = find(id);
     if (!rec) return fail(404, 'That job is not there.');
     if (!(STAGES as readonly unknown[]).includes(raw.stage) || typeof raw.asset !== 'string') return fail(400, 'Pick an asset and a stage.');
-    return reopenWith(rec, redoPartRule(rec.o, { asset: raw.asset, stage: raw.stage as Stage, note: cleanNote(raw.note) }, now()));
+    return reopenWith(rec, redoPartRule(rec.o, { asset: raw.asset, stage: raw.stage as Stage, note: cleanNote(raw.note) }, now()), { asset: raw.asset, note: cleanNote(raw.note) });
   }
 
-  async function reopenWith(rec: Rec, r: ReturnType<typeof rewindRule>): Promise<ActionResult> {
+  async function reopenWith(rec: Rec, r: ReturnType<typeof rewindRule>, said?: { asset: string; note: string }): Promise<ActionResult> {
     if (!r.ok) return fail(409, r.error);
     rec.o = { ...r.orchestration, question: null, questionsThisPass: 0, resumeSession: null, resumeMessage: null };
+    if (said && said.note.length >= 3) rec.o = addDecision(rec.o, { at: now(), source: 'live', asset: said.asset, pass: rec.o.pass ?? null, note: said.note }); // D2
     rec.hasPreview = false;
     await save(rec);
     enqueue(rec);
@@ -1522,7 +1549,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
   return {
     ready,
     create,
-    approveConcept, pickConcept, rejectConcept, approvePass, rejectPass, approveFinal, rejectFinal, resume, cancel, resumeAfterLimit, requestChange, approveOverVerifier,
+    approveConcept, pickConcept, rejectConcept, reviseConceptPart, approvePass, rejectPass, approveFinal, rejectFinal, resume, cancel, resumeAfterLimit, requestChange, approveOverVerifier,
     get: (id: string): JobView | undefined => {
       const rec = find(id);
       return rec ? view(rec) : undefined;

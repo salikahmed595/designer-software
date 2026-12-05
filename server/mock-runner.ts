@@ -129,3 +129,13 @@ export async function mockVerify(run: VerifierRun): Promise<{ ok: true; verdicts
 export async function mockScoreThumbnail(r: { requirements: Array<{ id: string }> }): Promise<Array<{ id: string; answer: 'met'; where: string }>> {
   return r.requirements.map((x) => ({ id: x.id, answer: 'met', where: 'demo-runner' }));
 }
+
+/** B3 demo: redraws the asked parts as a small marked shape (the demo runner draws nothing real). */
+export async function mockConceptPart(r: { canvas: { width: number; height: number }; attempt: number; fix: Array<{ id: string }> }) {
+  await new Promise((res) => setTimeout(res, 20));
+  const { width: w, height: h } = r.canvas;
+  return {
+    ok: true as const, model: 'mock (demo runner — not Claude)', finalPng: mockPng(w, h, r.attempt + 7),
+    parts: r.fix.map((p, i) => ({ id: p.id, svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}"><g id="redrawn-${p.id}"><circle cx="${w / 2}" cy="${h / 2}" r="${Math.round(w / 10)}"/></g></svg>`, png: mockPng(64, 64, r.attempt + 11 + i) })),
+  };
+}

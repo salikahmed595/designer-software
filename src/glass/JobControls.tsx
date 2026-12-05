@@ -17,6 +17,32 @@ import { api } from './Produce';
 type Pin = { x: number; y: number };
 const pct = (n: number) => Math.round(n * 100);
 
+/** The picture the designer clicks to pin a note to a spot (x, y from 0 to 1). Used at Gates 1-3 and on the final concept (B3). */
+export function PinFrame({ src, alt, pin, onPin }: { src: string; alt: string; pin: Pin | null; onPin: (p: Pin) => void }) {
+  const place = (e: MouseEvent<HTMLImageElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    const x = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    const y = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+    onPin({ x: Math.round(x * 1000) / 1000, y: Math.round(y * 1000) / 1000 });
+  };
+  return (
+    <div className="pin-frame">
+      <img className="orch-concept pin-target" src={src} alt={alt} onClick={place} title="Click to pin your note to a spot" />
+      {pin && <span className="pin-mark" style={{ left: `${pct(pin.x)}%`, top: `${pct(pin.y)}%` }} aria-hidden />}
+    </div>
+  );
+}
+
+/** Where the pin is, in words, with a button to remove it. */
+export function PinNote({ pin, onClear, hint }: { pin: Pin | null; onClear: () => void; hint: string }) {
+  return (
+    <p className="orch-note">
+      {pin ? <>Pinned at {pct(pin.x)}% from the left, {pct(pin.y)}% from the top. <button type="button" className="btn btn-sm" onClick={onClear}>Remove pin</button></> : hint}
+    </p>
+  );
+}
+
 export function GateFeedback({ src, alt, assets, onSend }: {
   src: string; alt: string; assets: Array<{ id: string; name: string }>;
   onSend: (body: { feedback: string; asset?: string; pin?: Pin }) => Promise<void>;
@@ -25,13 +51,6 @@ export function GateFeedback({ src, alt, assets, onSend }: {
   const [text, setText] = useState('');
   const [asset, setAsset] = useState('');
   const [pin, setPin] = useState<Pin | null>(null);
-  const place = (e: MouseEvent<HTMLImageElement>) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    if (!r.width || !r.height) return;
-    const x = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
-    const y = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
-    setPin({ x: Math.round(x * 1000) / 1000, y: Math.round(y * 1000) / 1000 });
-  };
   const send = () => {
     if (text.trim().length < 3) return;
     void onSend({ feedback: text.trim(), ...(asset ? { asset } : {}), ...(pin ? { pin } : {}) }).then(() => {
@@ -41,14 +60,9 @@ export function GateFeedback({ src, alt, assets, onSend }: {
   };
   return (
     <>
-      <div className="pin-frame">
-        <img className="orch-concept pin-target" src={src} alt={alt} onClick={place} title="Click to pin your note to a spot" />
-        {pin && <span className="pin-mark" style={{ left: `${pct(pin.x)}%`, top: `${pct(pin.y)}%` }} aria-hidden />}
-      </div>
+      <PinFrame src={src} alt={alt} pin={pin} onPin={setPin} />
       <form className="orch-feedback" onSubmit={(e) => { e.preventDefault(); send(); }}>
-        <p className="orch-note">
-          {pin ? <>Pinned at {pct(pin.x)}% from the left, {pct(pin.y)}% from the top. <button type="button" className="btn btn-sm" onClick={() => setPin(null)}>Remove pin</button></> : 'Click the preview to pin your note to a spot (optional).'}
-        </p>
+        <PinNote pin={pin} onClear={() => setPin(null)} hint="Click the preview to pin your note to a spot (optional)." />
         <label htmlFor={`${uid}-asset`} className="orch-label">Which asset?</label>
         <select id={`${uid}-asset`} className="field" value={asset} onChange={(e) => setAsset(e.target.value)}>
           <option value="">All assets</option>

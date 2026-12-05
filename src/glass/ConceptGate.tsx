@@ -7,8 +7,9 @@
 import { thumbnailChoices, type ConceptVersion, type Orchestration } from '../state/orchestration';
 import { ReqScore } from './ReqList';
 import { ConceptChecklist } from './ConceptChecklist';
+import { ConceptPartFix } from './ConceptPartFix';
 
-type Run = (action: 'concept/pick' | 'concept/approve' | 'concept/reject', body?: Record<string, unknown>) => Promise<void>;
+type Run = (action: 'concept/pick' | 'concept/approve' | 'concept/reject' | 'concept/part', body?: Record<string, unknown>) => Promise<void>;
 export type FeedbackBox = (p: { label: string; button: string; onSend: (text: string) => Promise<void> }) => JSX.Element;
 
 /** The headline for the job's state while the concept gate waits (null = the usual label). */
@@ -46,7 +47,7 @@ export function ConceptGate({ jobId, o, busy, apps, run, Feedback }: { jobId: st
           Drawn in detail from {picked?.option ? `thumbnail ${picked.option}` : 'your pick'}. This is what the finished artwork will look like.
           {' '}<strong>Nothing is drawn in {apps} until you approve it.</strong> Production then copies it part by part.
         </p>
-        <div className="orch-single">{img(final, `Final concept (version ${final.version})`)}</div>
+        <ConceptPartFix jobId={jobId} o={o} v={final} busy={busy} run={run} />
         {final.description && <p className="orch-note">{final.description}</p>}
         {final.anatomy ? <ConceptChecklist jobId={jobId} v={final} /> : <PartTiles jobId={jobId} v={final} />}
         <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void run('concept/approve', { version: final.version })}>

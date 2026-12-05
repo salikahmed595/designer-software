@@ -25,6 +25,7 @@ import { mergePreview, previewPrompt, readPreviewReply } from './preview';
 import { rasterizeSvgs } from './raster';
 import { emptyPartsError } from './concept-gate';
 import { makeConceptCritic } from './concept-critique';
+import { makeConceptPartRunner } from './concept-part';
 import { detectLimit } from './limits';
 import { DEFAULT_MODELS, hitTurnCap, roleArgs, type Models, type Role } from './models';
 import { appendUsage, parseRunUsage } from './usage';
@@ -180,7 +181,7 @@ export function realDeps(o: {
   models?: () => Promise<Models>;
   /** production/usage.jsonl; no ledger when absent */
   usageFile?: string;
-}): Pick<OrchestratorDeps, 'generateConcept' | 'runCreator' | 'runVerifier' | 'reviewFinal' | 'scoreThumbnail' | 'critiqueConcept'> {
+}): Pick<OrchestratorDeps, 'generateConcept' | 'runCreator' | 'runVerifier' | 'reviewFinal' | 'scoreThumbnail' | 'critiqueConcept' | 'generateConceptPart'> {
   const { env, claudeBin } = o;
   const argsFor = async (role: Role): Promise<string[]> => roleArgs((o.models ? await o.models().catch(() => DEFAULT_MODELS) : DEFAULT_MODELS)[role]);
   /** One line in the usage ledger for a finished run (nothing when the log has no result, e.g. it never started). */
@@ -262,6 +263,24 @@ export function realDeps(o: {
       });
       return result.value;
     },
+
+    // B3 (server/concept-part.ts): redraw only the noted part(s) of the final concept, a read-only run like the preview
+    generateConceptPart: makeConceptPartRunner({
+      run: async (r) => {
+        await fs.mkdir(r.workDir, { recursive: true });
+        await fs.writeFile(path.join(r.workDir, 'mcp.json'), JSON.stringify({ mcpServers: {} }));
+        await fs.writeFile(path.join(r.workDir, 'prompt.txt'), r.prompt);
+        const logFile = path.join(r.workDir, 'preview.log');
+        await runOnLogin(async () => {
+          await runProcess(claudeBin, [...VERIFIER_ARGS, ...(await argsFor(r.role))], r.workDir, r.prompt, PREVIEW_TIMEOUT_MS, logFile, runEnv(env), r.signal);
+          await record('preview', logFile, r.jobId, r.attempt);
+          return { problem: null, value: null };
+        });
+        return fs.readFile(logFile, 'utf8').catch(() => '');
+      },
+      render: rasterizeSvgs,
+      limit: (output) => detectLimit(output, Date.now()),
+    }),
 
     // B2 (server/concept-critique.ts): the advisory anatomy checklist of the final concept, a read-only run like the verifier
     critiqueConcept: makeConceptCritic(async (r) => {

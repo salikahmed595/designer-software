@@ -16,6 +16,7 @@
 import { CONCEPT_LIMITS } from './see-everything';
 import { isBlocking, jsonObjectIn, normaliseDefect, readCliResult, type StructureReport } from './quality';
 import type { ConceptAnatomy } from './concept-check';
+import type { PartRedo } from './part-redo';
 import { briefForAI } from './brief-refine';
 import type { AgentQuestion, GoalCard } from './studio-live';
 import type { ReqCheck } from './requirements';
@@ -216,7 +217,7 @@ export interface FinalCandidate { version: string; files: Array<{ name: string; 
  */
 export interface DesignerDecision {
   at: number;
-  source: 'resume' | 'gate' | 'final' | 'override';
+  source: 'resume' | 'gate' | 'final' | 'override' | 'concept' | 'live';
   asset: string | null;
   pass: Pass | null;
   note: string;
@@ -242,6 +243,8 @@ export interface Orchestration {
     /** B1 (server/concept-gate.ts): picking thumbnails, or the final concept drawn from the picked version; absent = thumbnails */
     step?: 'thumbnails' | 'final';
     picked?: number | null;
+    /** B3 (server/concept-part.ts): the last "Redo this part" on the final concept */
+    partRedo?: PartRedo | null;
   };
   registry: AssetRecord[];
   /** creator runs so far, and the defects / designer notes the next run must fix */

@@ -23,6 +23,7 @@
  *   POST /api/production/jobs/:id/concept/pick         {version}      pick a thumbnail: draw the final concept from it (no production)
  *   POST /api/production/jobs/:id/concept/approve      {version}      approve the final concept: lock it and start production
  *   POST /api/production/jobs/:id/concept/reject       {feedback}     make a new concept that answers the feedback
+ *   POST /api/production/jobs/:id/concept/part         {version, asset, note, pin} or {version, items}  B3: redraw only those parts
  *   POST /api/production/jobs/:id/final/approve        {version}      export exactly that version
  *   POST /api/production/jobs/:id/final/reject         {feedback}     correct, then review again
  *   POST /api/production/jobs/:id/pass/approve         {sha256}       Gates 1–3: approve this pass, go on to the next
@@ -79,7 +80,7 @@ import { createPauseGate, detectLimit } from './limits';
 import { realDeps, runEnv } from './agents';
 import { readModels, roleArgs, validateModels, writeModels } from './models';
 import { appendUsage, parseRunUsage, readUsage, summarizeUsage } from './usage';
-import { mockConcept, mockCreate, mockReviewFinal, mockScoreThumbnail, mockStructure, mockVerify } from './mock-runner';
+import { mockConcept, mockConceptPart, mockCreate, mockReviewFinal, mockScoreThumbnail, mockStructure, mockVerify } from './mock-runner';
 import { maxStageCorrections } from '../src/state/quality';
 import { createOrchestrator } from './orchestrator';
 import { partLookFile } from './mouth-first';
@@ -286,7 +287,7 @@ export function productionBridge(): Plugin {
     },
     ...(mockRunner
       ? {
-        generateConcept: (r) => mockConcept(r), runCreator: (r) => mockCreate(r), runVerifier: (r) => mockVerify(r), reviewFinal: (r) => mockReviewFinal(r), scoreThumbnail: (r) => mockScoreThumbnail(r),
+        generateConcept: (r) => mockConcept(r), generateConceptPart: (r) => mockConceptPart(r), runCreator: (r) => mockCreate(r), runVerifier: (r) => mockVerify(r), reviewFinal: (r) => mockReviewFinal(r), scoreThumbnail: (r) => mockScoreThumbnail(r),
         checkStructure: async (r) => mockStructure(orch.get(r.jobId)?.orchestration?.registry.map((a) => a.name) ?? []),
       }
       : {
@@ -647,7 +648,7 @@ export function productionBridge(): Plugin {
       return send(res, r.status, r.body);
     }
 
-    const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/pick|concept\/reject|pass\/approve|pass\/reject|pass\/override|final\/approve|final\/reject|resume|cancel|change|pause|guide|answer|goal|rewind|redo|settings|breakpoints|lock)$/.exec(route);
+    const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/pick|concept\/reject|concept\/part|pass\/approve|pass\/reject|pass\/override|final\/approve|final\/reject|resume|cancel|change|pause|guide|answer|goal|rewind|redo|settings|breakpoints|lock)$/.exec(route);
     const improve = /^(?:skills\/([a-z0-9][a-z0-9-]{0,63})\/(improve|rollback)|proposals\/([a-f0-9]{12})\/(approve|reject))$/.exec(route);
     const appFocus = /^apps\/(photoshop|illustrator)\/focus$/.exec(route);
     if (req.method !== 'POST' || (!action && !improve && !appFocus && intakeHit?.kind !== 'confirm' && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models', 'feedback', 'brief-presets', 'brief/analyse', 'brief/write', 'screens'].includes(route))) return handleFiles(req, res, route);
@@ -671,6 +672,7 @@ export function productionBridge(): Plugin {
       const r = what === 'concept/approve' ? await orch.approveConcept(id, b.version)
         : what === 'concept/pick' ? await orch.pickConcept(id, b.version)
         : what === 'concept/reject' ? await orch.rejectConcept(id, b.feedback, undefined, { thumbnails: b.thumbnails })
+        : what === 'concept/part' ? await orch.reviseConceptPart(id, body)
         : what === 'pass/approve' ? await orch.approvePass(id, b.sha256)
         : what === 'pass/reject' ? await orch.rejectPass(id, b.feedback, undefined, { asset: b.asset, pin: b.pin })
         // the designer's approval over the verifier: only this dashboard route calls it (local-only + origin checks above)
