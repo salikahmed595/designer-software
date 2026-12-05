@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_PREVIEW_SVG_BYTES, mergePreview, previewPrompt, readPreviewReply, sanitizeSvg } from './preview';
+import { MAX_PREVIEW_ASSETS, MAX_PREVIEW_SVG_BYTES, mergePreview, previewPrompt, readPreviewReply, sanitizeSvg } from './preview';
 
 const SIZE = { width: 1000, height: 600 };
 const svg = (inner: string, attrs = 'viewBox="0 0 1000 600"') => `<svg xmlns="http://www.w3.org/2000/svg" ${attrs}>${inner}</svg>`;
@@ -82,6 +82,28 @@ describe('reading the preview agent’s reply', () => {
     const unsafe = readPreviewReply(cli({ ...good, assets: [good.assets[0], { id: 'fox', svg: svg('<script>x</script>') }] }), parts, SIZE);
     expect(!unsafe.ok && unsafe.error).toMatch(/fox/);
     expect(readPreviewReply('not json', parts, SIZE).ok).toBe(false);
+  });
+});
+
+describe('run 2 bug: a big plan keeps every part in the preview (thumbnails had no eyes or teeth)', () => {
+  const many = Array.from({ length: 25 }, (_, i) => ({ id: `p${i + 1}`, name: `Part ${i + 1}`, detail: '' }));
+  const reply = (n: number) => cli({ description: 'x', assets: many.slice(0, n).map((p) => ({ id: p.id, svg: svg('<circle cx="10" cy="10" r="5"/>') })) });
+  it('a 25-part plan gives all 25 parts, in plan order', () => {
+    const r = readPreviewReply(reply(25), many, SIZE);
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.assets.map((a) => a.id)).toEqual(many.map((p) => p.id));
+  });
+  it('a missing part after the 12th fails the preview instead of passing without it', () => {
+    const r = readPreviewReply(reply(24), many, SIZE);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toContain('"p25" is missing');
+  });
+  it('a plan bigger than the preview can hold fails loudly, never silently drops parts', () => {
+    const huge = Array.from({ length: MAX_PREVIEW_ASSETS + 1 }, (_, i) => ({ id: `h${i}`, name: `H ${i}`, detail: '' }));
+    const all = cli({ description: 'x', assets: huge.map((p) => ({ id: p.id, svg: svg('<circle cx="10" cy="10" r="5"/>') })) });
+    const r = readPreviewReply(all, huge, SIZE);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/too many parts/i);
   });
 });
 

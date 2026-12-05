@@ -7,7 +7,8 @@
 import { jsonObjectIn, readCliResult } from '../src/state/quality';
 
 export const MAX_PREVIEW_SVG_BYTES = 600_000;
-export const MAX_PREVIEW_ASSETS = 12;
+/** The most plan parts one preview draws. A bigger plan fails loudly; parts are never dropped (run 2: a 25-part plan lost eyes and teeth). */
+export const MAX_PREVIEW_ASSETS = 40;
 
 export interface PreviewSize { width: number; height: number }
 export interface PreviewPart { id: string; name: string; detail: string }
@@ -89,6 +90,9 @@ export function readPreviewReply(cliOutput: string, parts: PreviewPart[], size: 
   const result = readCliResult(cliOutput);
   const o = result === null ? null : jsonObjectIn(result.replace(/```(?:json)?/g, ''));
   if (!o || !Array.isArray(o.assets)) return { ok: false, error: 'The preview agent did not reply with the assets as JSON.' };
+  if (parts.length > MAX_PREVIEW_ASSETS) {
+    return { ok: false, error: `The plan has too many parts for one preview (${parts.length}; the most is ${MAX_PREVIEW_ASSETS}). Merge some parts in the plan.` };
+  }
   const given = new Map<string, string>();
   for (const a of o.assets.slice(0, MAX_PREVIEW_ASSETS * 2)) {
     const r = (a ?? {}) as Record<string, unknown>;
@@ -96,7 +100,7 @@ export function readPreviewReply(cliOutput: string, parts: PreviewPart[], size: 
   }
   const assets: PreviewAsset[] = [];
   const problems: string[] = [];
-  for (const p of parts.slice(0, MAX_PREVIEW_ASSETS)) {
+  for (const p of parts) {
     const raw = given.get(p.id);
     if (raw === undefined) {
       problems.push(`"${p.id}" is missing`);

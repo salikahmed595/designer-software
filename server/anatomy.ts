@@ -115,6 +115,17 @@ const ROLE = new Set([
   'pirate', 'soldier', 'cowboy', 'cowgirl',
 ]);
 const isPerson = (w: string): boolean => HUMAN.has(w) || ROLE.has(w);
+/** Age words that describe an animal when a species follows ("baby dragon", "baby Godzilla"); otherwise they are a person. */
+const AGE = new Set(['baby', 'babies', 'newborn', 'infant', 'infants', 'toddler', 'toddlers', 'teen', 'teens', 'kid', 'kids', 'young']);
+/** True when words[i] is an age word whose next real word (filler such as "cute" skipped) is a species: an animal's age, not a person (run 2, 2026-12-05). */
+function agesASpecies(ws: string[], i: number, lib: AnatomyLibrary): boolean {
+  if (!AGE.has(ws[i])) return false;
+  for (let j = i + 1; j < ws.length; j++) {
+    if (FILLER.has(ws[j]) || AGE.has(ws[j])) continue;
+    return lookup(lib.species, ws[j]).length > 0;
+  }
+  return false;
+}
 /** Filler and style words a whole-character name may carry ("Chibi Godzilla", "Godzilla character"). */
 const FILLER = new Set(['chibi', 'cute', 'baby', 'little', 'tiny', 'small', 'big', 'kawaii', 'character', 'mascot', 'emote', 'emotes', 'the', 'a', 'an', 'my', 'our']);
 /** Species packs whose head is not a human head: the human head pack's checks would clash with them. */
@@ -186,7 +197,8 @@ export function pickAnatomy(asset: string | AnatomyAsset, ctx: { brief?: string 
   const ownSpecies = firstMatches(lib.species, own);
   const human = !ownSpecies.length && words(own).some(isPerson);
   const briefText = `${ctx.brief ?? ''}\n${ctx.styleName ?? ''}`;
-  const briefHuman = words(ctx.brief ?? '').some((w) => HUMAN.has(w));
+  const briefWords = words(ctx.brief ?? '');
+  const briefHuman = briefWords.some((w, i) => HUMAN.has(w) && !agesASpecies(briefWords, i, lib));
   const species = ownSpecies[0] ?? (human || briefHuman ? undefined : firstMatches(lib.species, briefText)[0]) ?? null;
   const animal = species !== null && NON_HUMANOID.has(species) && !human;
   let order: Array<string | null | undefined>;

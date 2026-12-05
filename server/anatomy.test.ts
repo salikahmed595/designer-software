@@ -153,6 +153,14 @@ function readdirJson(d: string): string[] {
 
 describe('the real synced packs', () => {
   const lib = loadAnatomyLibrary(path.resolve(__dirname, '..', 'anatomy'));
+  it('run 2 bug: "baby" before an animal is an age, not a person ("an original chibi baby dragon" gets the dragons pack)', () => {
+    const ctx = { brief: 'an original chibi baby dragon called Ember', styleName: 'Chibi' };
+    for (const part of ['Hands and claws', 'Head', 'Main subject', 'Wings']) expect(names(pickAnatomy(part, ctx, lib!))).toContain('dragons');
+    expect(names(pickAnatomy('Hands', { brief: 'baby Godzilla stomping', styleName: '' }, lib!))).toContain('kaiju-godzilla');
+    // a real baby or person is still a person: no animal borrowed from the brief
+    expect(names(pickAnatomy('Head', { brief: 'a baby hugging a dragon plush', styleName: '' }, lib!))).not.toContain('dragons');
+    expect(names(pickAnatomy('Head', { brief: 'a girl and her baby dragon', styleName: '' }, lib!))).not.toContain('dragons');
+  });
   it('owner rule 2026-12-05: every Godzilla or kaiju body part gets the Godzilla guide; a lizard still gets the reptile guide', () => {
     for (const part of ['Hands and claws', 'Body and legs', 'Mouth, teeth and tongue', 'Head']) {
       for (const brief of ['a chibi Godzilla emote', 'giant kaiju roaring', 'Gojira sticker']) {
