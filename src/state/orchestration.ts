@@ -481,8 +481,7 @@ export function approveConcept(o: Orchestration, version: number, sha256OnDisk: 
   if (picked.kind !== 'final') return { ok: false, error: PICK_FIRST };
   if (!picked.qa.passed) return { ok: false, error: 'This concept did not pass the automatic checks.' };
   if (picked.sha256 !== sha256OnDisk) return { ok: false, error: 'The concept file changed after it was made, so it cannot be approved.' };
-  const label = picked.option ? `Thumbnail ${picked.option} (v${version})` : `Concept v${version}`;
-  const moved = transition(o, 'CONCEPT_APPROVED', { actor: 'designer', reason: `${label} picked by ${by}`, at, evidence: [picked.file] });
+  const moved = transition(o, 'CONCEPT_APPROVED', { actor: 'designer', reason: `Final concept v${version} approved by ${by}`, at, evidence: [picked.file] });
   if (!moved.ok) return moved;
   return { ok: true, orchestration: { ...moved.orchestration, concept: { ...moved.orchestration.concept, locked: { version, sha256: picked.sha256, by, at } } } };
 }

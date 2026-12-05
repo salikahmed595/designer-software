@@ -173,10 +173,10 @@ test('the whole job: choose artwork → brief → send → finished in Jobs', as
   await noOverflow(page);
   await thumbs.getByRole('button', { name: 'Pick option A' }).click();
   // B1: the pick draws the final concept; nothing is drawn until the designer approves it
-  const finalReview = job.getByRole('region', { name: 'Final concept review' });
-  await expect(finalReview.getByRole('img', { name: 'Final concept (version 4)' })).toBeVisible({ timeout: 15000 });
+  const finalConcept = job.getByRole('region', { name: 'Final concept review' });
+  await expect(finalConcept.getByRole('img', { name: 'Final concept (version 4)' })).toBeVisible({ timeout: 15000 });
   await noOverflow(page);
-  await finalReview.getByRole('button', { name: 'Approve final concept (start drawing)' }).click();
+  await finalConcept.getByRole('button', { name: 'Approve final concept (start drawing)' }).click();
 
   // Production in three passes on one native file, each ending at a designer gate; changes redo only that pass.
   const passes = job.getByRole('list', { name: 'Passes' });
@@ -202,7 +202,7 @@ test('the whole job: choose artwork → brief → send → finished in Jobs', as
   await expect(finalReview).toBeVisible({ timeout: 20000 });
   await expect(job.locator('td.is-passed').first()).toBeVisible();
   await expect(job.getByRole('list', { name: 'Checkpoints and evidence' })).toContainText(/checkpoints\/.+\/sketch\/\d+\//);
-  await expect(job).toContainText(/Approved concept: v1/);
+  await expect(job).toContainText(/Approved concept: v4/); // B1: the final concept drawn from thumbnail A
   // The client breakdown: the sketch, then the line art, then the coloured artwork.
   const breakdown = job.getByRole('region', { name: 'Client breakdown' });
   for (const name of ['1. Sketch', '2. Line art', '3. Colour']) {
@@ -242,7 +242,7 @@ test('the whole job: choose artwork → brief → send → finished in Jobs', as
   expect(sheet).not.toMatch(/reference_only|concept-v\d/);
   expect(await readFile(path.join(jobDir, 'control', 'prompt-run-1.txt'), 'utf8')).toMatch(/universal-artwork-production-agent/);
   const report = JSON.parse(await readFile(path.join(jobDir, 'final_report.json'), 'utf8')) as { concept: { version: number }; aiDisclosure: string };
-  expect(report.concept.version).toBe(1);
+  expect(report.concept.version).toBe(4); // B1: the approved final concept
   expect(report.aiDisclosure).toMatch(/AI-assisted/);
 
   // The layered source is judged by the bridge (layer count read from the PSD) and can be downloaded.
@@ -541,7 +541,7 @@ test('master orchestration gates: reject with feedback, no step out of order, no
   const { job: r } = (await second.json()) as { job: ApiJob };
   await waitState(request, r.id, 'CONCEPT_REVIEW');
   await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Jobs' }).click();
-  await page.getByRole('button', { name: 'Refresh' }).click();
+  await page.getByRole('button', { name: 'Refresh' }).first().click();
   const card = page.getByRole('list', { name: 'Jobs' }).getByRole('listitem').filter({ hasText: brief });
   const review = card.getByRole('region', { name: 'Thumbnail pick' });
   await review.getByLabel('None of them? Say what should change').fill('Make the owl purple');

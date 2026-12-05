@@ -25,7 +25,7 @@ const PHASE_OF: Record<JobState, number> = {
 };
 export const STATE_LABEL: Record<JobState, string> = {
   BRIEF_PENDING: 'Brief received', ART_DIRECTION_READY: 'Art direction ready', CONCEPT_GENERATING: 'Making the concept', CONCEPT_QA: 'Checking the concept',
-  CONCEPT_REVIEW: 'Thumbnails ready — pick one', CONCEPT_APPROVED: 'Concept approved', ASSET_PLANNING: 'Planning assets', PRODUCTION: 'Drawing',
+  CONCEPT_REVIEW: 'Concept ready for you', CONCEPT_APPROVED: 'Concept approved', ASSET_PLANNING: 'Planning assets', PRODUCTION: 'Drawing',
   STAGE_VERIFYING: 'Verifying stages', STAGE_CORRECTING: 'Correcting', HUMAN_INTERVENTION_REQUIRED: 'Needs you', ASSEMBLY: 'Assembling',
   FINAL_QA: 'Final checks', FINAL_REVIEW: 'Final artwork ready for your review', EXPORTING: 'Exporting', DELIVERED: 'Delivered', CANCELLED: 'Cancelled',
   PASS_REVIEW: 'Waiting for your feedback', PASS_APPROVED: 'Pass approved',
