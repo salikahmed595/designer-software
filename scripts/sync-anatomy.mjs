@@ -9,6 +9,11 @@
  *   anatomy/index.json          the packs, the part and species keyword maps, and the files that were skipped
  * Files without both sections are skipped and listed. A Card or Defects over the shared limit (server/anatomy-limits.json)
  * fails the sync (and --check) and writes nothing. The source folder is read only, never changed.
+ * Counts: rules/anatomy/counts/<pack>.json (body-count ranges: fingers, toes, legs, teeth, tongue width, eyes) is
+ * carried into the pack as `counts: {base, byStyle, notes, source}` (null keys dropped) and folded into the pack's
+ * sourceSha, so --check sees a counts change. A broken counts file fails the sync; a counts file without a pack is
+ * listed as skipped. Only *.md in the source, species/*.md and counts/*.json are read: nothing else (never the
+ * parts kit, library/parts-kit) is ever copied.
  * --check writes nothing and exits 1 when the committed packs no longer match the source (hash differs, pack
  * added or removed). The anatomy/ folder is committed, so the app and its tests never need the source folder.
  */
@@ -74,6 +79,39 @@ export const SPECIES_KEYWORDS = {
   creatures: ['creature', 'monster', 'beast', 'camel', 'giraffe'],
 };
 
+/** The body counts a counts file may hold (src/state/plan-counts.ts COUNT_KEYS). */
+export const COUNT_KEYS = ['fingersPerHand', 'toesPerFoot', 'legs', 'upperTeeth', 'lowerTeeth', 'tongueWidthPctOfMouth', 'eyes'];
+const MAX_COUNT = 1000;
+
+function parseRanges(raw, where) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`${where} must be an object`);
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (!COUNT_KEYS.includes(k)) throw new Error(`${where}: unknown count "${k}" (known: ${COUNT_KEYS.join(', ')})`);
+    if (v === null) continue;
+    const ok = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= MAX_COUNT;
+    if (!v || typeof v !== 'object' || !ok(v.min) || !ok(v.max) || v.min > v.max) throw new Error(`${where}: "${k}" needs {min, max} numbers from 0 to ${MAX_COUNT} with min <= max`);
+    out[k] = { min: v.min, max: v.max };
+  }
+  return out;
+}
+
+/** One counts file -> the pack's `counts`; throws an Error saying what is wrong. */
+export function parseCountsFile(text, name) {
+  let raw;
+  try { raw = JSON.parse(text); } catch { throw new Error('is not valid JSON'); }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('is not a JSON object');
+  if (raw.pack !== name) throw new Error(`says pack "${raw.pack}", but the file is for "${name}"`);
+  const base = parseRanges(raw.counts, '"counts"');
+  const byStyle = {};
+  for (const [style, v] of Object.entries(raw.byStyle ?? {})) {
+    if (!NAME.test(style)) throw new Error(`"byStyle": "${style}" is not a plain lower-case style name`);
+    byStyle[style] = parseRanges(v, `"byStyle.${style}"`);
+  }
+  const notes = Array.isArray(raw.notes) ? raw.notes.filter((n) => typeof n === 'string').map((n) => cleanSection(n).slice(0, 400)).filter(Boolean).slice(0, 20) : [];
+  return { base, byStyle, notes, ...(typeof raw.source === 'string' ? { source: cleanSection(raw.source).slice(0, 400) } : {}) };
+}
+
 const sha256 = (s) => createHash('sha256').update(s, 'utf8').digest('hex');
 /** Plain text: no HTML comments, no control characters, no trailing spaces, LF line ends. */
 export function cleanSection(s) {
@@ -128,7 +166,24 @@ export function buildSnapshot(src) {
     if (!r.ok) { skipped.push({ source, reason: r.reason }); continue; }
     if (r.card.length > CARD_LIMIT) errors.push(`${source}: the Card is ${r.card.length} characters (limit ${CARD_LIMIT}); shorten it in the source`);
     if (r.defects.length > DEFECTS_LIMIT) errors.push(`${source}: the Defects are ${r.defects.length} characters (limit ${DEFECTS_LIMIT}); shorten them in the source`);
-    packs[name] = { pack: { name, card: r.card, defects: r.defects, sourceSha: sha256(text.replace(/\r\n?/g, '\n')) }, source };
+    const md = text.replace(/\r\n?/g, '\n');
+    const countsFile = path.join(src, 'counts', `${name}.json`);
+    let counts = null;
+    let countsText = '';
+    if (existsSync(countsFile) && statSync(countsFile).isFile()) {
+      countsText = readFileSync(countsFile, 'utf8').replace(/\r\n?/g, '\n');
+      try { counts = parseCountsFile(countsText, name); } catch (e) { errors.push(`counts/${name}.json ${e.message}`); }
+    }
+    // a pack without counts keeps the hash it always had; with counts, the counts file is part of its source
+    const sourceSha = counts ? sha256(`${md}\n\u0000counts/${name}.json\n${countsText}`) : sha256(md);
+    packs[name] = { pack: { name, card: r.card, defects: r.defects, sourceSha, ...(counts ? { counts } : {}) }, source };
+  }
+  const countsDir = path.join(src, 'counts');
+  if (existsSync(countsDir) && statSync(countsDir).isDirectory()) {
+    for (const f of readdirSync(countsDir).sort()) {
+      if (!f.endsWith('.json') || !statSync(path.join(countsDir, f)).isFile()) continue;
+      if (!packs[f.slice(0, -5)]) skipped.push({ source: `counts/${f}`, reason: `no pack named "${f.slice(0, -5)}" (no rule file with a Card and Defects)` });
+    }
   }
   const map = (table) => {
     const out = {};
@@ -190,7 +245,7 @@ function main(argv) {
   try { snap = buildSnapshot(src); } catch (e) { console.error(e.message); return 2; }
   if (snap.errors.length) {
     // fail, do not just warn: an over-limit pack would reach the agents cut short
-    console.error(`The anatomy source has packs over the limit; nothing was written:\n${snap.errors.map((e) => `- ${e}`).join('\n')}`);
+    console.error(`The anatomy source has problems (a pack over the limit or a broken counts file); nothing was written:\n${snap.errors.map((e) => `- ${e}`).join('\n')}`);
     return 1;
   }
   if (check) {

@@ -8,6 +8,7 @@
 import { existsSync, promises as fs, readFileSync } from 'node:fs';
 import path from 'node:path';
 import LIMITS from './anatomy-limits.json';
+import { parsePackCounts, type PackCounts } from '../src/state/plan-counts';
 
 export const MAX_PACKS_PER_ASSET = 3;
 /** draw: Card characters per pack (shared with the sync script: server/anatomy-limits.json) */
@@ -19,7 +20,8 @@ export const MAX_ANATOMY_BLOCK_CHARS = 6000;
 /** the drawing run's whole anatomy block, header and asset list included; over it whole packs are cut */
 export const MAX_DRAW_RUN_ANATOMY_CHARS = 40000;
 
-export interface AnatomyPack { name: string; card: string; defects: string; sourceSha: string }
+/** counts: the pack's body-count ranges (rules/anatomy/counts/<pack>.json), when it has them (C2: server/plan-counts.ts) */
+export interface AnatomyPack { name: string; card: string; defects: string; sourceSha: string; counts?: PackCounts }
 export interface AnatomyLibrary {
   packs: Record<string, AnatomyPack>;
   /** body-part word → packs */
@@ -65,7 +67,8 @@ export function loadAnatomyLibrary(dir: string): AnatomyLibrary | null {
       if (!existsSync(file)) continue;
       const p = JSON.parse(readFileSync(file, 'utf8')) as Partial<AnatomyPack>;
       if (p.name !== name || typeof p.card !== 'string' || typeof p.defects !== 'string' || typeof p.sourceSha !== 'string') continue;
-      packs[name] = { name, card: p.card, defects: p.defects, sourceSha: p.sourceSha };
+      const counts = 'counts' in p ? parsePackCounts((p as { counts?: unknown }).counts) : null;
+      packs[name] = { name, card: p.card, defects: p.defects, sourceSha: p.sourceSha, ...(counts ? { counts } : {}) };
     }
     const map = (raw: unknown): Record<string, string[]> => Object.fromEntries(
       Object.entries((raw ?? {}) as Record<string, unknown>).map(([k, v]) => [k.toLowerCase(), strList(v).filter((n) => packs[n])] as const).filter(([, v]) => v.length > 0),

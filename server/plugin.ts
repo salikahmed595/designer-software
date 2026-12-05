@@ -98,6 +98,7 @@ const DRAWING_STATES = new Set<string>(['PRODUCTION', 'STAGE_VERIFYING', 'STAGE_
 import type { Role } from './models';
 import { readStudioRules } from './rules';
 import { loadAnatomyLibrary } from './anatomy';
+import { planWithCounts } from './plan-counts';
 import { CLIENT_OWNS_NOTE, EXISTING_CHARACTER_STATUS, forbidsAi, namesExistingCharacter } from '../src/state/orchestration';
 import { ensureDesignAssets } from './assets';
 import {
@@ -800,7 +801,7 @@ export function productionBridge(): Plugin {
       if (planning >= MAX_PLANS_AT_ONCE) return send(res, 429, { error: 'Claude is already planning two jobs. Try again in a minute.' });
       planning += 1;
       try {
-        const made = await makePlan(asked.job, asked.note, asked.previous);
+        const made = await planWithCounts((n, p) => makePlan(asked.job, n, p), asked.job, asked.note, asked.previous, loadAnatomyLibrary(path.resolve(process.env.LUMORA_ANATOMY_DIR ?? 'anatomy')), { fillMissing: runner === 'mock' });
         return made.ok ? send(res, 200, { plan: made.plan }) : send(res, 502, { error: made.error });
       } finally {
         planning -= 1;

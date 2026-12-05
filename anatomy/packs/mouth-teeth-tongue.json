@@ -2,5 +2,129 @@
   "name": "mouth-teeth-tongue",
   "card": "- Build: hinge (in front of ear, below cheekbone) > fixed upper jaw > drop lower jaw > two horseshoe arches with centre line > gum lines > teeth > lips + corners + cheeks > tongue > values > outer ink > check at 112 px and 28 px.\n- Upper teeth belong to the skull and never move. Only the lower jaw rotates at the hinge; chin goes down and slightly back, face gets longer.\n- Jaw drop: talk 3-10°, smile 0-8°, laugh 12-20°, shout 20-28° (human max ~30°), creature roar 35-50°. An open mouth is a dropped jaw, never an oval hole.\n- T = upper central incisor width. Upper: central 1.0, lateral 0.75, canine 0.9, premolars 0.8, molars ~1.1 T. Lower: incisors 0.6-0.65, canine 0.8, molars ~1.2 T. Front view: central 1 : lateral 0.7 : canine 0.5.\n- Visible teeth: open smile 6-10 upper, 0-4 lower; shout 10-12 upper, 8-12 lower, both gum lines.\n- Every tooth grows from a gum line arc (one continuous band per jaw). Never float teeth in the dark.\n- Teeth: same type = same size, even spacing, mirrored about the centre line in front view. Reptile/kaiju cones get smaller toward the back. Chibi monster front teeth may be biggest at the centre only if the set is symmetric.\n- Tongue: max ~60% of inner mouth width, thick rounded volume seated inside the lower arch, rounded U tip behind the lower teeth. Groove only on the back half, never to the tip. Tongue out: U tip over the lower lip, ~40-50% of mouth width.\n- Values: teeth (off-white, upper in lip shadow) > tongue > gums > roof/cheeks > throat darkest.\n- Lips wrap the arch; lower lip 1.3-1.5x upper; corners in soft pits; cheeks bulge in smiles.\n- Chibi/emote at 28 px: mouth 30-45% of face width; teeth one light shape per jaw; monsters 3-5 big even cones per jaw from one gum band (gaps only at 112 px+); fill between lower fangs; outline only on the outside edge; teeth band >= 2 px, tongue >= 3 px.\n- Anime: upper teeth one band, lower hidden or thin, one small fang allowed.\n- Dog: 6 incisors between canines top and bottom, lower canine in front of upper, carnassial at back. Cat: tiny incisor row, long canines, gap behind. Herbivore: incisors, long gap, grinders. Rodent: 2 chisel incisors per jaw. Croc/dino: even interlocking cones, lip scales. Shark: rows of triangles. Snake: 2 front fangs + small curved teeth.\n- Open-mouth inside dark red, never pure black; tongue, gums, lips each its own value.\n- Gums: thin band at each tooth row's root, never a ring round the mouth. Lower teeth stand on the gum in front of the tongue.",
   "defects": "- Same-type teeth differ in size or spacing, or are not mirrored about the centre in front view (yes = defect)\n- No gum line: teeth float in the dark or start from nothing (yes = defect)\n- A dark outline is drawn around each tooth (yes = defect)\n- Lower fangs shown with an empty gap and no teeth or gum between them (yes = defect)\n- Tongue wider than ~60% of the inner mouth, flat with no top plane, or creased to the tip (yes = defect)\n- Open mouth is an oval hole with no dropped jaw or longer face (yes = defect)\n- Upper teeth moved down with the jaw, or (human/realistic only) lower incisors as wide as upper (yes = defect)\n- Throat not the darkest value, inside pure black, tongue darker than gums, or tongue/gum/lip share one colour and merge (yes = defect)\n- At 28 px, with the mouth open and teeth or tongue part of the design, they cannot be read as shapes (yes = defect)\n- Animal teeth wrong for the species, e.g. cat with a long row of cheek teeth, rodent with canines (yes = defect)\n- Tongue or gum reads as a second pair of lips (e.g. gum as one ring all round the mouth) (yes = defect)\n- Lower teeth stand on the tongue, not on the lower gum in front of it (yes = defect)",
-  "sourceSha": "f383226b1c4d75eb9cc813cc47cccfb3d12cb87ecfb2cd914549564721e5739a"
+  "sourceSha": "ac00bd4511b7eff04f06ee5d74486696591de4b94200da8194b346dc405d02d5",
+  "counts": {
+    "base": {
+      "upperTeeth": {
+        "min": 0,
+        "max": 12
+      },
+      "lowerTeeth": {
+        "min": 0,
+        "max": 12
+      },
+      "tongueWidthPctOfMouth": {
+        "min": 10,
+        "max": 60
+      }
+    },
+    "byStyle": {
+      "realistic": {
+        "upperTeeth": {
+          "min": 0,
+          "max": 12
+        },
+        "lowerTeeth": {
+          "min": 0,
+          "max": 12
+        },
+        "tongueWidthPctOfMouth": {
+          "min": 35,
+          "max": 60
+        }
+      },
+      "semi-real": {
+        "upperTeeth": {
+          "min": 0,
+          "max": 10
+        },
+        "lowerTeeth": {
+          "min": 0,
+          "max": 8
+        },
+        "tongueWidthPctOfMouth": {
+          "min": 35,
+          "max": 60
+        }
+      },
+      "anime": {
+        "upperTeeth": {
+          "min": 0,
+          "max": 1
+        },
+        "lowerTeeth": {
+          "min": 0,
+          "max": 1
+        },
+        "tongueWidthPctOfMouth": {
+          "min": 30,
+          "max": 60
+        }
+      },
+      "chibi": {
+        "upperTeeth": {
+          "min": 0,
+          "max": 1
+        },
+        "lowerTeeth": {
+          "min": 0,
+          "max": 1
+        },
+        "tongueWidthPctOfMouth": {
+          "min": 30,
+          "max": 60
+        }
+      },
+      "cartoon": {
+        "upperTeeth": {
+          "min": 0,
+          "max": 10
+        },
+        "lowerTeeth": {
+          "min": 0,
+          "max": 10
+        },
+        "tongueWidthPctOfMouth": {
+          "min": 30,
+          "max": 60
+        }
+      },
+      "emote-28px": {
+        "upperTeeth": {
+          "min": 0,
+          "max": 1
+        },
+        "lowerTeeth": {
+          "min": 0,
+          "max": 1
+        },
+        "tongueWidthPctOfMouth": {
+          "min": 30,
+          "max": 60
+        }
+      },
+      "chibi-monster": {
+        "upperTeeth": {
+          "min": 3,
+          "max": 5
+        },
+        "lowerTeeth": {
+          "min": 0,
+          "max": 5
+        },
+        "tongueWidthPctOfMouth": {
+          "min": 30,
+          "max": 60
+        }
+      }
+    },
+    "notes": [
+      "upperTeeth / lowerTeeth = individually drawn teeth visible in one jaw. A single teeth band counts as 1 (anime, chibi, emote).",
+      "Human real adult: 16 teeth per jaw; at most 10-12 per jaw show in a shout (front view).",
+      "tongueWidthPctOfMouth = tongue width as a percent of the inner mouth width. Human and anime: 30-60. Tongue-out: 40-50. Cat blep: 10-15 (animal, so the \"any\" minimum is 10).",
+      "Animal dentition (dog 42, cat 30, herbivore pad, rodent 2 incisors per jaw) lives in the species packs and the mouth guide; these ranges are for human and humanoid mouths.",
+      "Keys set to null do not apply to this pack."
+    ],
+    "source": "rules/anatomy/mouth-teeth-tongue.md (study cards section) and library/anatomy/study-cards/mouth/entries.jsonl (100 cards, 2026-12-05)"
+  }
 }
