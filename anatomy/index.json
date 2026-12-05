@@ -85,7 +85,7 @@
     "hands": {
       "file": "packs/hands.json",
       "source": "hands.md",
-      "sourceSha": "d4ff58eaf23fe62ff29d7a0fc4f9398037b8f7e9a48f785bd9504669d1e222d2"
+      "sourceSha": "81ba2f3eefd42041c97683f3dc3738105b1a913ed6bf41e5a61123e8cfd18a29"
     },
     "head-face-eyes": {
       "file": "packs/head-face-eyes.json",
@@ -130,7 +130,7 @@
     "mouth-teeth-tongue": {
       "file": "packs/mouth-teeth-tongue.json",
       "source": "mouth-teeth-tongue.md",
-      "sourceSha": "576ee8b20e4dc1c7d21ff64c175fb134f3783698d198eb768c44038c8b78b94f"
+      "sourceSha": "f383226b1c4d75eb9cc813cc47cccfb3d12cb87ecfb2cd914549564721e5739a"
     },
     "poses-library": {
       "file": "packs/poses-library.json",
