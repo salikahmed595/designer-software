@@ -41,7 +41,8 @@ import { psdLayerCountOfFile } from './files';
 import { findConceptCopies, guardConfig, jobPaths, productionMcpConfig, productionSettings, sha256File, type JobPaths } from './gate';
 import { rulesBlock } from './rules';
 import { conceptAnatomy, type ConceptCritic } from './concept-critique';
-import { MAX_DRAW_RUN_ANATOMY_CHARS, anatomyBlockReport, anatomyForAssetsReport, freezeAnatomy, pickAnatomy, readFrozenAnatomy, type AnatomyLibrary, type AnatomyPack, type AssetAnatomy } from './anatomy';
+import { MAX_DRAW_RUN_ANATOMY_CHARS, anatomyBlockReport, anatomyForAssetsReport, freezeAnatomy, pickJobAnatomy, readFrozenAnatomy, type AnatomyLibrary, type AnatomyPack, type AssetAnatomy } from './anatomy';
+import { conceptAppeal } from './appeal';
 import type { LimitHit } from './limits';
 import { FINAL_OPTION, backToThumbnails, finalConceptMessage, finalConceptRequest, pickThumbnail, type FinalConceptStart } from './concept-gate';
 import { FEEDBACK_STAGES, STAGE_LABEL, type FeedbackStage } from '../src/state/feedback';
@@ -515,6 +516,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
           const qa = conceptQa({ head: img.png.subarray(0, 33), bytes: img.png.length, ratio: rec.job.ratio });
           const description: string | null = img.description ?? null;
           const anatomy = final && qa.passed ? await conceptAnatomy(deps.critiqueConcept, { jobId: rec.id, root: rec.paths.root, workDir: path.join(rec.paths.control, `concept-v${version}-check`), concept: rel, vector, anatomy: await jobAnatomy(rec), at: now(), signal: (rec.abort = new AbortController()).signal }).finally(() => { rec.abort = null; }) : null;
+          const appeal = final && qa.passed ? conceptAppeal(img.vector?.assets, await jobAnatomy(rec), now()) : null; // appeal (advisory)
           const reqs = !final && qa.passed ? await scoreThumbnail(deps.scoreThumbnail, { file, job: rec.job, jobId: rec.id, workDir: path.join(rec.paths.control, `concept-v${version}-requirements`), at: now() }) : null; // E5 (advisory)
           if (cancelled(rec)) return;
           const dims = pngSize(img.png.subarray(0, 33));
@@ -522,7 +524,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
             ...rec.o,
             concept: {
               ...rec.o.concept,
-              versions: [...rec.o.concept.versions, { version, file: rel, sha256, createdAt: now(), attempt, round, option, width: dims?.width ?? null, height: dims?.height ?? null, qa, feedback, model: img.model, description, vector, ...(final ? { kind: 'final' as const } : {}), ...(reqs ? { reqs } : {}), ...(anatomy ? { anatomy } : {}) }],
+              versions: [...rec.o.concept.versions, { version, file: rel, sha256, createdAt: now(), attempt, round, option, width: dims?.width ?? null, height: dims?.height ?? null, qa, feedback, model: img.model, description, vector, ...(final ? { kind: 'final' as const } : {}), ...(reqs ? { reqs } : {}), ...(anatomy ? { anatomy } : {}), ...(appeal ? { appeal } : {}) }],
             },
           };
           await writeJson(file.replace(/\.png$/, '.json'), { version, round, option, sha256, model: img.model, attempt, qa, feedback, referenceOnly: true });
@@ -1038,7 +1040,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     const library = deps.anatomy ? (() => { try { return deps.anatomy!(); } catch { return null; } })() : null;
     const anatomy: Record<string, string[]> = {};
     for (const a of library ? buildRegistry(job.plan, job) : []) {
-      const frozen = await freezeAnatomy(path.join(paths.brief, 'anatomy'), a, pickAnatomy({ name: a.name, detail: a.detail }, { brief: job.brief, styleName: job.styleName }, library));
+      const frozen = await freezeAnatomy(path.join(paths.brief, 'anatomy'), a, pickJobAnatomy({ name: a.name, detail: a.detail }, { brief: job.brief, styleName: job.styleName }, library));
       if (frozen.length) anatomy[a.id] = frozen;
     }
     const data: StoredJobData = { ...rest, skills: withOrchestration(job.skills), reference: reference ? { file: `reference.${reference.ext}`, ext: reference.ext, role: reference.role } : null, moreReferences: moreStored, studioRules, anatomy };

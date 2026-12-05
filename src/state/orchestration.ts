@@ -17,6 +17,7 @@ import { CONCEPT_LIMITS } from './see-everything';
 import { isBlocking, jsonObjectIn, normaliseDefect, readCliResult, type StructureReport } from './quality';
 import type { ConceptAnatomy } from './concept-check';
 import type { PartRedo } from './part-redo';
+import type { AppealResult } from './appeal';
 import { briefForAI } from './brief-refine';
 import type { AgentQuestion, GoalCard } from './studio-live';
 import type { ReqCheck } from './requirements';
@@ -104,6 +105,8 @@ export interface ConceptVersion {
   reqs?: ReqCheck | null;
   /** B2 + B5-text (src/state/concept-check.ts): the advisory anatomy checklist of a final concept; never blocks approval */
   anatomy?: ConceptAnatomy | null;
+  /** appeal (src/state/appeal.ts): the advisory appeal check of a character job's final concept; never blocks approval */
+  appeal?: AppealResult | null;
 }
 export interface Approval { by: string; at: number }
 export interface ConceptLock extends Approval { version: number; sha256: string }

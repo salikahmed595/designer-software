@@ -8,6 +8,7 @@ import { thumbnailChoices, type ConceptVersion, type Orchestration } from '../st
 import { ReqScore } from './ReqList';
 import { ConceptChecklist } from './ConceptChecklist';
 import { ConceptPartFix } from './ConceptPartFix';
+import { AppealChecklist } from './AppealChecklist';
 
 type Run = (action: 'concept/pick' | 'concept/approve' | 'concept/reject' | 'concept/part', body?: Record<string, unknown>) => Promise<void>;
 export type FeedbackBox = (p: { label: string; button: string; onSend: (text: string) => Promise<void> }) => JSX.Element;
@@ -50,6 +51,7 @@ export function ConceptGate({ jobId, o, busy, apps, run, Feedback }: { jobId: st
         <ConceptPartFix jobId={jobId} o={o} v={final} busy={busy} run={run} />
         {final.description && <p className="orch-note">{final.description}</p>}
         {final.anatomy ? <ConceptChecklist jobId={jobId} v={final} /> : <PartTiles jobId={jobId} v={final} />}
+        <AppealChecklist v={final} />
         <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void run('concept/approve', { version: final.version })}>
           Approve final concept (start drawing)
         </button>

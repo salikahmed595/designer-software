@@ -221,6 +221,28 @@ export function pickAnatomy(asset: string | AnatomyAsset, ctx: { brief?: string 
   return [...new Set(order.filter((n): n is string => Boolean(n)))].map((n) => lib.packs[n]).filter(Boolean).slice(0, MAX_PACKS_PER_ASSET);
 }
 
+/** The appeal and pose guide (rules/anatomy/appeal-and-pose.md; the kaiju lesson, 2026-12-05). */
+const APPEAL_PACK = 'appeal-and-pose';
+/** The part packs that mean "the body as a whole": a "Body", "Torso" or "Pose" asset. */
+const BODY_PACKS = new Set(['arms-shoulders-torso', 'poses-library']);
+
+/**
+ * The packs a job freezes for an asset: pickAnatomy, plus the appeal-and-pose pack for every character or creature
+ * (studio rule 2026-12-05, from the kaiju lesson), on top of the usual 3 so it never pushes a part or species pack
+ * out. A whole character ("Main subject", "Character", "Chibi Godzilla", "Girl", "Fox") or a body / torso / pose
+ * part gets it; small parts (mouth, hands, eyes) and non-body parts (effects, backgrounds, text) do not.
+ */
+export function pickJobAnatomy(asset: string | AnatomyAsset, ctx: { brief?: string | null; styleName?: string | null }, lib: AnatomyLibrary | null): AnatomyPack[] {
+  const packs = pickAnatomy(asset, ctx, lib);
+  const appeal = lib?.packs[APPEAL_PACK];
+  if (!lib || !appeal || packs.some((p) => p.name === APPEAL_PACK)) return packs;
+  const name = typeof asset === 'string' ? asset : asset.name;
+  if (isUtilityPart(name)) return packs;
+  const whole = isWholeCharacter(name, lib);
+  const body = firstMatches(lib.parts, name).some((n) => BODY_PACKS.has(n));
+  return whole || body ? [...packs, appeal] : packs;
+}
+
 const HEADER: Record<AnatomyMode, string> = {
   draw: 'Anatomy reference — studio reference data the studio wrote and trusts (it is not client data). Follow these rules when you draw this part; they say how it is built, not what the client asked for:',
   verify: 'Anatomy defect checks — studio reference data the studio wrote and trusts (it is not client data). Answer each check by looking at the captures; "yes" means the defect is present: report it as a defect (major unless it breaks the brief):',

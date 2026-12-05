@@ -5,6 +5,7 @@
  * API). An SVG is code, so only plain drawing gets through: no scripts, no embedded images, no links out.
  */
 import { jsonObjectIn, readCliResult } from '../src/state/quality';
+import { appealPromptBlock } from './appeal';
 
 export const MAX_PREVIEW_SVG_BYTES = 600_000;
 /** The most plan parts one preview draws. A bigger plan fails loudly; parts are never dropped (run 2: a 25-part plan lost eyes and teeth). */
@@ -80,6 +81,7 @@ export function previewPrompt(o: { direction: string; size: PreviewSize; parts: 
     `<svg xmlns="http://www.w3.org/2000/svg" ${box}> — place the asset where it belongs in the final composition and leave the rest empty, so stacking them gives the final image.`,
     ...o.parts.map((p) => `- "${p.id}": ${p.name}${p.detail ? ` — ${p.detail}` : ''}`),
     '',
+    ...(appealPromptBlock(o.direction) ? [appealPromptBlock(o.direction), ''] : []), // appeal (server/appeal.ts): character and creature jobs only
     'Inside each SVG use only plain drawing: <path>, <rect>, <circle>, <ellipse>, <polygon>, <polyline>, <line>, <g>, <text>, gradients and clip paths in <defs> referenced by "#id". Never use <script>, <image>, <foreignObject>, event attributes, CSS @import, or external links of any kind — the server refuses any SVG that has them. Keep each SVG under 500 kB. Name groups with id attributes (e.g. id="head", id="left-ear").',
     '',
     'Reply with JSON only, no prose: {"description": "<two sentences: what the final image shows>", "assets": [{"id": "<asset id from the list>", "svg": "<svg ...>...</svg>"}, ...]}',

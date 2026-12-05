@@ -17,6 +17,11 @@
       "source": "species/anthro.md",
       "sourceSha": "fc016546af585d2c3cc98df26568e09223e3b8479cf3671e2c8d177e529843c3"
     },
+    "appeal-and-pose": {
+      "file": "packs/appeal-and-pose.json",
+      "source": "appeal-and-pose.md",
+      "sourceSha": "1ab4667589a0d5d537e5cc1dbbba0a3fd28990823039206904687ae3358795b9"
+    },
     "arms-shoulders-torso": {
       "file": "packs/arms-shoulders-torso.json",
       "source": "arms-shoulders-torso.md",
