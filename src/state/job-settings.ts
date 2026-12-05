@@ -21,11 +21,29 @@ export interface JobSettings {
   maxRedos: number | null;
   /** the drawing agent's turn cap per run for this job (null = the creator role's cap in models.json) */
   maxTurns?: number | null;
+  /**
+   * C4 mouth-first: after which part the run parks for the designer's quick look. 'auto' = the riskiest part
+   * (mouth/teeth, then hands/paws, then eyes); 'off' = no look; otherwise one part's asset id. Optional so settings
+   * saved before this existed still read as 'auto'.
+   */
+  pauseAfter?: PauseAfter;
+}
+/** 'auto' (the riskiest part), 'off', or an asset id */
+export type PauseAfter = string;
+
+/** C4: what a parked quick look shows (orchestration.mouthFirst.look) */
+export interface PartLook { asset: string; name: string; stage: string; pass: string; run: number; at: number; capture: boolean; label: string | null }
+/** C4: the quick looks of this job: the parts already looked at ("pass/asset", each pass once) and the one shown now */
+export interface MouthFirstState { seen: string[]; look: PartLook | null }
+
+/** The look target of these settings: missing settings or an old file mean 'auto'. */
+export function pauseTarget(s: Pick<JobSettings, 'pauseAfter'> | null | undefined): PauseAfter {
+  return s?.pauseAfter || 'auto';
 }
 
 export const DEFAULT_DELIVERABLES: Deliverables = { psd: true, ai: true, eps: true, png: true, pngSizes: [] };
 export const DEFAULT_SETTINGS: JobSettings = {
-  skill: null, canvas: null, dpi: null, colourMode: null, palette: [], fonts: [], exactText: null, deliverables: DEFAULT_DELIVERABLES, maxRedos: null, maxTurns: null,
+  skill: null, canvas: null, dpi: null, colourMode: null, palette: [], fonts: [], exactText: null, deliverables: DEFAULT_DELIVERABLES, maxRedos: null, maxTurns: null, pauseAfter: 'auto',
 };
 
 type Result = { ok: true; value: JobSettings } | { ok: false; error: string };
@@ -80,6 +98,10 @@ export function cleanSettings(raw: unknown): Result {
   if (raw.maxTurns != null) {
     if (!isInt(raw.maxTurns, 50, 1000)) return { ok: false, error: 'The turn cap must be a whole number from 50 to 1000.' };
     s.maxTurns = raw.maxTurns;
+  }
+  if (raw.pauseAfter != null && raw.pauseAfter !== '') {
+    if (typeof raw.pauseAfter !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(raw.pauseAfter)) return { ok: false, error: 'Pick a part to look at, the riskiest part, or off.' };
+    s.pauseAfter = raw.pauseAfter;
   }
   return { ok: true, value: s };
 }

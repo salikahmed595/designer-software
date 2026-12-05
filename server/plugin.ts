@@ -19,6 +19,7 @@
  *   GET  /api/production/jobs/:id/concepts/:n          a preview image (for the designer; never reachable from production)
  *   GET  /api/production/jobs/:id/concepts/:n/assets/:a one asset of a vector preview, as PNG
  *   GET  /api/production/jobs/:id/breakdown/:n         the client breakdown: 1 sketch, 2 line art, 3 colour
+ *   GET  /api/production/jobs/:id/part-look            C4: the capture of the part the job stopped after for a quick look
  *   POST /api/production/jobs/:id/concept/pick         {version}      pick a thumbnail: draw the final concept from it (no production)
  *   POST /api/production/jobs/:id/concept/approve      {version}      approve the final concept: lock it and start production
  *   POST /api/production/jobs/:id/concept/reject       {feedback}     make a new concept that answers the feedback
@@ -81,6 +82,7 @@ import { appendUsage, parseRunUsage, readUsage, summarizeUsage } from './usage';
 import { mockConcept, mockCreate, mockReviewFinal, mockScoreThumbnail, mockStructure, mockVerify } from './mock-runner';
 import { maxStageCorrections } from '../src/state/quality';
 import { createOrchestrator } from './orchestrator';
+import { partLookFile } from './mouth-first';
 import { createImprover } from './improver';
 import { FEEDBACK_STAGES, appendFeedback, cleanFeedback } from './feedback';
 import { illustratorCliFor, structureChecker } from './structure';
@@ -915,6 +917,14 @@ export function productionBridge(): Plugin {
     if (req.method === 'GET' && conceptAsset && JOB_ID.test(conceptAsset[1])) {
       const file = orch.conceptAssetFile(conceptAsset[1], Number(conceptAsset[2]), conceptAsset[3]);
       if (!file || !(await exists(file))) return send(res, 404, { error: 'No such preview asset.' });
+      return sendPng(res, file);
+    }
+    // C4: the part the job stopped after for a quick look (only while it waits on that look)
+    const look = /^jobs\/([a-z0-9]+)\/part-look$/.exec(route);
+    if (req.method === 'GET' && look && JOB_ID.test(look[1])) {
+      const o = orch.get(look[1])?.orchestration;
+      const file = o ? partLookFile(jobsDir, look[1], o) : null;
+      if (!file || !(await exists(file))) return send(res, 404, { error: 'No quick look for this job.' });
       return sendPng(res, file);
     }
     const breakdown = /^jobs\/([a-z0-9]+)\/breakdown\/([1-3])$/.exec(route);

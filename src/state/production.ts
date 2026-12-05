@@ -12,7 +12,7 @@ import { ART_STYLES, type ArtStyle } from './styles';
 import { parsePlan, type DesignPlan } from './plan';
 import { planCoverageError } from './requirements';
 import { keepNote } from './see-everything';
-import { namesExistingCharacter, passStages, type Orchestration, type Pass } from './orchestration';
+import { buildRegistry, namesExistingCharacter, passStages, type Orchestration, type Pass } from './orchestration';
 import { engineOf, parseEngine, type Engine, type EngineId } from './engines';
 import { CRAFT_RULES } from './quality';
 import { MAX_REFINED } from './brief-refine';
@@ -579,13 +579,72 @@ const PASS_TODO: Record<Pass, string> = {
 /** The approved vector preview, handed to production as geometry to rebuild (paths relative to the production folder). */
 export interface Blueprint { scale: number; final: string; assets: Array<{ id: string; name: string; file: string }> }
 
+/* ---------- C4 mouth-first: the riskiest part first ---------- */
+
+/** The risky kinds of part, riskiest first: the mouth and teeth, then hands and paws, then eyes. */
+export const RISK_TIERS = [
+  { tier: 'mouth', label: 'mouth/teeth', pack: 'mouth-teeth-tongue', words: ['mouth', 'mouths', 'teeth', 'tooth', 'tongue', 'tongues', 'fang', 'fangs', 'jaw', 'jaws', 'lip', 'lips', 'maw', 'grin', 'smile', 'tusk', 'tusks', 'beak'] },
+  { tier: 'hands', label: 'hands/paws', pack: 'hands', words: ['hand', 'hands', 'paw', 'paws', 'finger', 'fingers', 'claw', 'claws', 'fist', 'fists', 'palm', 'palms', 'thumb', 'thumbs', 'talon', 'talons'] },
+  { tier: 'eyes', label: 'eyes', pack: 'head-face-eyes', words: ['eye', 'eyes', 'pupil', 'pupils', 'iris', 'irises', 'eyelash', 'eyelashes', 'lashes'] },
+] as const;
+export type RiskTier = (typeof RISK_TIERS)[number]['tier'];
+export interface RiskPart { id: string; name: string; detail?: string | null }
+export interface PartRisk { tier: RiskTier; label: string; rank: number; byName: boolean }
+
+const riskWords = (t: string) => t.toLowerCase().split(/[^a-z]+/).filter(Boolean);
+
+/**
+ * How risky one part is to draw: its own name first, then its detail text, then its anatomy packs. null = not a risky
+ * part (a background, a title, a body without a mouth). A part named for the mouth outranks one that only carries it.
+ */
+export function partRisk(part: { name: string; detail?: string | null }, packs: readonly string[] = []): PartRisk | null {
+  const name = riskWords(part.name);
+  const detail = riskWords(part.detail ?? '');
+  for (const [rank, t] of RISK_TIERS.entries()) {
+    const words: readonly string[] = t.words;
+    if (name.some((w) => words.includes(w))) return { tier: t.tier, label: t.label, rank: rank * 3, byName: true };
+  }
+  for (const [rank, t] of RISK_TIERS.entries()) {
+    const words: readonly string[] = t.words;
+    if (detail.some((w) => words.includes(w))) return { tier: t.tier, label: t.label, rank: rank * 3 + 1, byName: false };
+    if (packs.includes(t.pack)) return { tier: t.tier, label: t.label, rank: rank * 3 + 2, byName: false };
+  }
+  return null;
+}
+
+/** The parts in drawing order: risky parts first (mouth, hands, eyes), then the rest in the plan's order. */
+export function riskOrder<P extends RiskPart>(parts: readonly P[], anatomy: Record<string, readonly string[]> = {}): P[] {
+  const ranked = parts.map((p, i) => ({ p, i, r: partRisk(p, anatomy[p.id] ?? []) }));
+  return ranked.sort((a, b) => (a.r?.rank ?? 99) - (b.r?.rank ?? 99) || a.i - b.i).map((x) => x.p);
+}
+
+/** The one part the designer looks at first by default (null when no part is risky). */
+export function riskiestPart<P extends RiskPart>(parts: readonly P[], anatomy: Record<string, readonly string[]> = {}): P | null {
+  const first = riskOrder(parts, anatomy)[0];
+  return first && partRisk(first, anatomy[first.id] ?? []) ? first : null;
+}
+
+/** The prompt lines that order the drawing (empty when no part is risky). */
+export function riskOrderBlock(parts: readonly RiskPart[], anatomy: Record<string, readonly string[]> = {}): string[] {
+  if (!riskiestPart(parts, anatomy)) return [];
+  const order = riskOrder(parts, anatomy);
+  const tag = (p: RiskPart) => {
+    const r = partRisk(p, anatomy[p.id] ?? []);
+    return `"${p.id}"${r ? ` (${r.label})` : ''}`;
+  };
+  return [
+    '   RISKIEST PART FIRST: the mouth and teeth go wrong most often, then hands and paws, then eyes. Draw those parts before the body, the background and the effects, so the designer can look at them early.',
+    `   Draw the parts in this order: ${order.map(tag).join(', ')}.`,
+  ];
+}
+
 /**
  * Instructions for one production run of an orchestrated job. The concept was approved by the designer but is NOT
  * given to this run (it is reference only and outside the folders this run can reach). Everything about the job —
  * brief, approved plan, style contract, asset registry with stage status, and the corrections to make — is data in
  * production/job.json. The server checks every stage report and its files; a claim alone passes nothing.
  */
-export function buildOrchestratedPrompt(job: ProductionJob, productionDir: string, opts: { run: number; referenceFile: string | null; moreReferenceFiles?: Array<{ file: string; role: string }>; blueprint?: Blueprint | null; pass?: Pass }): string {
+export function buildOrchestratedPrompt(job: ProductionJob, productionDir: string, opts: { run: number; referenceFile: string | null; moreReferenceFiles?: Array<{ file: string; role: string }>; blueprint?: Blueprint | null; pass?: Pass; anatomy?: Record<string, readonly string[]> }): string {
   const pass: Pass = opts.pass ?? 'done';
   const ids = passStages(pass);
   const dir = productionDir.replace(/\\/g, '/');
@@ -593,6 +652,7 @@ export function buildOrchestratedPrompt(job: ProductionJob, productionDir: strin
   const n = opts.run;
   const e = engineOf(job.engine);
   const bp = opts.blueprint ?? null;
+  const riskLines = riskOrderBlock(buildRegistry(job.plan, job), opts.anatomy);
   const fmt = (x: number) => String(Math.round(x * 10000) / 10000);
   const source = bp
     ? [
@@ -617,7 +677,8 @@ export function buildOrchestratedPrompt(job: ProductionJob, productionDir: strin
     pass === 'comp'
       ? `4. Start a new, blank native document at ${size} (or open your own saved master from ${dir}/output/ when correcting this pass). Use one named group per asset (e.g. "Background", "Character"), its main parts grouped inside it, with subgroups 03 Color (bottom), 02 Line Art and 01 Sketch (top). Editable for a human: no clipping masks, no compound paths (draw a hole as its own shape on top), no flattened or rasterised vector art, plain layer names (never "Layer 1" or "Path 37").`
       : `4. Open your saved master from ${dir}/output/ (artwork.ai, and artwork.psd if there is one) and continue on that same file — never start a blank document now; the designer approved what is in it. Keep one named group per asset with subgroups 03 Color (bottom), 02 Line Art, 01 Sketch (top). Editable for a human: no clipping masks, no compound paths, no flattened or rasterised vector art, plain layer names.`,
-    `5. ${PASS_TODO[pass]} Do only these stages: ${ids.join(', ')}; never touch the stages job.json marks passed. For every asset in the registry, in order, for each of these stages:`,
+    `5. ${PASS_TODO[pass]} Do only these stages: ${ids.join(', ')}; never touch the stages job.json marks passed. For every asset in the registry, ${riskLines.length ? 'in the drawing order below (riskiest part first)' : 'in order'}, for each of these stages:`,
+    ...riskLines,
     `   a. do the stage with native tools on named layers; b. save an editable checkpoint copy to ${dir}/checkpoints/<asset id>/<stage>/${n}/ (.psd or .ai);`,
     `   c. export a canvas capture to ${dir}/evidence/<asset id>/<stage>/${n}/capture.png and a zoomed crop of the detailed area to capture-detail.png beside it; Read both and fix what is wrong before reporting (a stage that only rendered is not done);`,
     `   d. write ${dir}/stages/<asset id>/<stage>.json: {"status": "passed", "checkpoint": "checkpoints/<asset id>/<stage>/${n}/<file>", "captures": ["evidence/<asset id>/<stage>/${n}/capture.png", "evidence/<asset id>/<stage>/${n}/capture-detail.png"], "references": ["what you studied for this asset"], "self_check": "what you checked in the captures and fixed", "notes": "what you did"}`,

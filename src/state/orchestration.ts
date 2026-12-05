@@ -282,6 +282,8 @@ export interface Orchestration {
   resumeMessage?: string | null;
   /** E6: the designer's "stop after this part" stops ("asset/stage"); each is used once (server/run-map.ts) */
   breakpoints?: string[];
+  /** C4 mouth-first: the parts already looked at and the quick look shown now (server/mouth-first.ts) */
+  mouthFirst?: import('./job-settings').MouthFirstState;
   /** the designer's decisions (resume notes, gate notes, approvals over the verifier), newest last */
   designerDecisions?: DesignerDecision[];
   /** approvals the designer gave over the verifier: who, why, which pass and which stages were open */

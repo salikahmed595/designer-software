@@ -2,11 +2,15 @@
  * Slice B: designer controls on a job card.
  * - GateFeedback: "Request changes" at a gate, for the whole pass or one asset, optionally pinned to a spot on the preview.
  * - JobSettingsPanel: per-job settings (skill override, canvas, DPI, colour mode, locked palette, fonts, exact text,
- *   deliverables, redo cap) and an Advanced section that shows each role's model and effort from models.json.
+ *   deliverables, redo cap, C4 "pause for a quick look after" a part) and an Advanced section that shows each role's model
+ *   and effort from models.json.
+ * - PartLookPanel (C4 mouth-first): the capture of the part the job stopped after, while it waits for the designer.
  * The server checks every value again (src/state/job-settings.ts); these forms only collect them.
  */
 import { useId, useState, type MouseEvent } from 'react';
-import type { JobSettings } from '../state/job-settings';
+import { pauseTarget, type JobSettings } from '../state/job-settings';
+import type { Orchestration } from '../state/orchestration';
+import { riskiestPart, type RiskPart } from '../state/production';
 import { ROLES, ROLE_LABEL, type Models } from '../state/models';
 import { api } from './Produce';
 
@@ -61,7 +65,7 @@ export function GateFeedback({ src, alt, assets, onSend }: {
 const list = (t: string) => t.split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
 const num = (t: string) => (t.trim() === '' ? null : Number(t));
 
-export function JobSettingsPanel({ settings, onSave }: { settings?: JobSettings; onSave: (s: Record<string, unknown>) => Promise<void> }) {
+export function JobSettingsPanel({ settings, parts = [], onSave }: { settings?: JobSettings; parts?: readonly RiskPart[]; onSave: (s: Record<string, unknown>) => Promise<void> }) {
   const uid = useId();
   const s = settings;
   const [skill, setSkill] = useState(s?.skill ?? '');
@@ -75,6 +79,8 @@ export function JobSettingsPanel({ settings, onSave }: { settings?: JobSettings;
   const [files, setFiles] = useState({ psd: s?.deliverables.psd ?? true, ai: s?.deliverables.ai ?? true, eps: s?.deliverables.eps ?? true, png: s?.deliverables.png ?? true });
   const [sizes, setSizes] = useState((s?.deliverables.pngSizes ?? []).join(', '));
   const [redos, setRedos] = useState(s?.maxRedos ? String(s.maxRedos) : '');
+  const [pauseAfter, setPauseAfter] = useState(pauseTarget(s));
+  const riskiest = riskiestPart(parts);
   const [saved, setSaved] = useState(false);
   const [models, setModels] = useState<Models | null>(null);
   const [modelsError, setModelsError] = useState<string | null>(null);
@@ -88,6 +94,7 @@ export function JobSettingsPanel({ settings, onSave }: { settings?: JobSettings;
       ...(mode ? { colourMode: mode } : {}),
       ...(text.trim() ? { exactText: text.trim() } : {}),
       ...(num(redos) !== null ? { maxRedos: num(redos) } : {}),
+      pauseAfter,
     };
     setSaved(false);
     void onSave(body).then(() => setSaved(true));
@@ -128,6 +135,14 @@ export function JobSettingsPanel({ settings, onSave }: { settings?: JobSettings;
         </div>
         {field('sizes', 'Extra PNG sizes (px, comma separated)', sizes, setSizes)}
         {field('redos', 'Redo cap (production runs per pass before you are asked)', redos, setRedos, { inputMode: 'numeric' })}
+        <label htmlFor={`${uid}-look`} className="orch-label">Pause for a quick look after</label>
+        <select id={`${uid}-look`} className="field" value={pauseAfter} onChange={(e) => setPauseAfter(e.target.value)}>
+          <option value="auto">Riskiest part ({riskiest ? `now: ${riskiest.name}` : 'mouth, then hands, then eyes'})</option>
+          {parts.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          {pauseAfter !== 'auto' && pauseAfter !== 'off' && !parts.some((p) => p.id === pauseAfter) && <option value={pauseAfter}>{pauseAfter}</option>}
+          <option value="off">Off: no quick look</option>
+        </select>
+        <p className="orch-note">The run stops after this part and shows it to you. It waits until you press Resume.</p>
         <button type="button" className="btn btn-sm" onClick={save}>Save settings</button>
         {saved && <span className="orch-note" role="status"> Saved. They apply from the next run.</span>}
         <details onToggle={(e) => (e.currentTarget.open ? loadModels() : undefined)}>
@@ -142,5 +157,19 @@ export function JobSettingsPanel({ settings, onSave }: { settings?: JobSettings;
         </details>
       </details>
     </fieldset>
+  );
+}
+
+/** C4: the capture of the part the job stopped after, shown while the job waits on that look. */
+export function PartLookPanel({ jobId, o }: { jobId: string; o: Orchestration }) {
+  const look = o.mouthFirst?.look;
+  if (!look || o.state !== 'HUMAN_INTERVENTION_REQUIRED' || look.run !== o.productionRuns) return null;
+  return (
+    <figure className="part-look" aria-label="Quick look">
+      {look.capture
+        ? <img className="orch-concept" src={`/api/production/jobs/${jobId}/part-look?v=${look.at}`} alt={`Quick look: ${look.name}`} />
+        : <p className="orch-note">The agent saved no capture for {look.name}. Open its checkpoint in Rewind to look at it.</p>}
+      <figcaption className="orch-note">{look.name}{look.label ? ` (${look.label})` : ''} · run {look.run}</figcaption>
+    </figure>
   );
 }

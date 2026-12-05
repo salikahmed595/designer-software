@@ -10,7 +10,7 @@ import {
 import { ORCHESTRATION_SKILL, type JobView } from '../state/production';
 import { LiveStudio, type LiveAction } from './LiveJob';
 import { appFor, engineOf } from '../state/engines';
-import { GateFeedback, JobSettingsPanel } from './JobControls';
+import { GateFeedback, JobSettingsPanel, PartLookPanel } from './JobControls';
 import { CutWarnings } from './CutWarnings';
 import { ConceptGate, conceptStateLabel } from './ConceptGate';
 import { ReqList } from './ReqList';
@@ -106,11 +106,12 @@ export function OrchestratedJob({ job, act }: { job: JobView & { orchestration: 
       )}
 
       <CutWarnings warnings={o.cutWarnings} />
-      {!finished && <JobSettingsPanel settings={o.settings} onSave={(settings) => run('settings', { settings })} />}
+      {!finished && <JobSettingsPanel settings={o.settings} parts={o.registry} onSave={(settings) => run('settings', { settings })} />}
 
       {o.state === 'HUMAN_INTERVENTION_REQUIRED' && !o.question && (
         <section className="orch-blocker" aria-label="Needs you">
           <p role="alert">{o.blocker}</p>
+          <PartLookPanel jobId={job.id} o={o} />
           <Feedback label="Note for the next attempt (optional)" button="Resume" onSend={(feedback) => run('resume', { feedback })} />
           <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run('resume', {})}>Resume without a note</button>
           {o.resumeTo === 'STAGE_CORRECTING' && !o.limitPaused && o.concept.locked && (

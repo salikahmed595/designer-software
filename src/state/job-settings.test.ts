@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SETTINGS, cleanSettings, pinText, renderSettings } from './job-settings';
+import { DEFAULT_SETTINGS, cleanSettings, pauseTarget, pinText, renderSettings } from './job-settings';
 
 describe('job settings (slice B)', () => {
   it('defaults say nothing extra to the agent', () => {
@@ -50,5 +50,27 @@ describe('a note pinned to a spot on the preview (slice B)', () => {
     expect(pinText({ x: 1.2, y: 0.5 })).toBeNull();
     expect(pinText(null)).toBeNull();
     expect(pinText({ x: 'a', y: 0 })).toBeNull();
+  });
+});
+
+describe('pause after a part (C4 mouth-first)', () => {
+  it('defaults to a look after the riskiest part; it says nothing extra to the agent', () => {
+    expect(DEFAULT_SETTINGS.pauseAfter).toBe('auto');
+    expect(pauseTarget(undefined)).toBe('auto');
+    expect(pauseTarget(DEFAULT_SETTINGS)).toBe('auto');
+    expect(renderSettings({ ...DEFAULT_SETTINGS, pauseAfter: 'fox-mouth' })).toBe('');
+  });
+
+  it('the designer can turn it off or pick one part', () => {
+    expect(cleanSettings({ pauseAfter: 'off' })).toMatchObject({ ok: true, value: { pauseAfter: 'off' } });
+    expect(cleanSettings({ pauseAfter: 'fox-mouth' })).toMatchObject({ ok: true, value: { pauseAfter: 'fox-mouth' } });
+    expect(cleanSettings({ pauseAfter: '' })).toMatchObject({ ok: true, value: { pauseAfter: 'auto' } });
+    expect(pauseTarget({ ...DEFAULT_SETTINGS, pauseAfter: 'off' })).toBe('off');
+  });
+
+  it('refuses anything that is not auto, off or a part id', () => {
+    for (const bad of ['../etc', 'Fox Mouth', 42, 'x'.repeat(80), 'a/b']) {
+      expect(cleanSettings({ pauseAfter: bad }).ok).toBe(false);
+    }
   });
 });

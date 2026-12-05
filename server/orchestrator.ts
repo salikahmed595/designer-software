@@ -51,6 +51,7 @@ import {
 } from '../src/state/studio-live';
 import type { LiveChannel } from './process';
 import { runMapEvent, setBreakpoints as setRunBreakpoints, startRunMap, stepPlanBlock } from './run-map';
+import './mouth-first';
 
 /** How a designer note is also saved as skill feedback: as a gate note, as a change request, or not at all. */
 type Record_ = { source: 'gate' | 'change'; stage?: string | null } | null;
@@ -680,7 +681,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const questionsLeft = Math.max(0, MAX_QUESTIONS_PER_PASS - (rec.o.questionsThisPass ?? 0));
     const settingsBlock = rec.o.settings ? renderSettings(rec.o.settings) : '';
     const anatomy = await jobAnatomy(rec);
-    const prompt = `${renderGoal(goal)}\n\n${settingsBlock ? `${settingsBlock}\n\n` : ''}${askBlock(questionsLeft)}\n\n${stepPlanBlock(rec.o, active)}\n\n${lessons ? `${lessons}\n\n` : ''}${buildOrchestratedPrompt({ ...jobOf(rec), reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint, pass })}
+    const prompt = `${renderGoal(goal)}\n\n${settingsBlock ? `${settingsBlock}\n\n` : ''}${askBlock(questionsLeft)}\n\n${stepPlanBlock(rec.o, active)}\n\n${lessons ? `${lessons}\n\n` : ''}${buildOrchestratedPrompt({ ...jobOf(rec), reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint, pass, anatomy: rec.job.anatomy })}
 
 ${rulesBlock(rec.job.studioRules)}${anatomyText(rec, anatomy, 'draw', `Drawing run ${run}`, MAX_DRAW_RUN_ANATOMY_CHARS, true)}`;
     await fs.writeFile(path.join(p.control, `prompt-run-${run}.txt`), prompt);
