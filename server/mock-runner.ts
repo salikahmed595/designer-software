@@ -115,6 +115,7 @@ export async function mockReviewFinal(run: FinalReviewRun): Promise<{ ok: true; 
     review: {
       scores: Object.fromEntries(RUBRIC.map((r) => [r.id, r.weight])), notApplicable: {}, gates: Object.fromEntries(HARD_GATES.map((g) => [g.id, true])),
       defects: [], targets: [], comparedWith: ['brief', 'concept', ...(run.clientReferences?.length ? ['client references'] : []), 'demo-runner'],
+      ...(run.requirements?.items.length ? { requirements: run.requirements.items.map((r) => ({ id: r.id, answer: 'met' as const, where: 'demo-runner' })) } : {}),
     },
   };
 }
@@ -122,4 +123,9 @@ export async function mockReviewFinal(run: FinalReviewRun): Promise<{ ok: true; 
 /** Passes everything it is shown (demo); tests pass their own verifier to fail stages. */
 export async function mockVerify(run: VerifierRun): Promise<{ ok: true; verdicts: Verdict[] }> {
   return { ok: true, verdicts: run.items.map((i) => ({ asset: i.asset, stage: i.stage, pass: true, defects: [] })) };
+}
+
+/** Demo thumbnail scorer (E5): every requirement met, so the demo shows the score line. Tests pass their own. */
+export async function mockScoreThumbnail(r: { requirements: Array<{ id: string }> }): Promise<Array<{ id: string; answer: 'met'; where: string }>> {
+  return r.requirements.map((x) => ({ id: x.id, answer: 'met', where: 'demo-runner' }));
 }

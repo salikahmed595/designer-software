@@ -5,6 +5,7 @@
  *      that starts drawing. The designer can also redraw it with a note, or ask for new thumbnails.
  */
 import { thumbnailChoices, type ConceptVersion, type Orchestration } from '../state/orchestration';
+import { ReqScore } from './ReqList';
 
 type Run = (action: 'concept/pick' | 'concept/approve' | 'concept/reject', body?: Record<string, unknown>) => Promise<void>;
 export type FeedbackBox = (p: { label: string; button: string; onSend: (text: string) => Promise<void> }) => JSX.Element;
@@ -69,6 +70,7 @@ export function ConceptGate({ jobId, o, busy, apps, run, Feedback }: { jobId: st
           <li key={v.version}>
             {img(v, v.option ? `Thumbnail ${v.option} (version ${v.version})` : `Thumbnail version ${v.version}`)}
             {v.description && <p className="orch-note">{v.description}</p>}
+            <ReqScore check={v.reqs} />
             <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void run('concept/pick', { version: v.version })}>
               {v.option ? `Pick option ${v.option}` : 'Pick this thumbnail'}
             </button>

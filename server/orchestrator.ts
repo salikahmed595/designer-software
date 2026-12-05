@@ -17,6 +17,8 @@
 import { cleanSettings, pinText, renderSettings, type JobSettings } from '../src/state/job-settings';
 import { createHash, randomBytes } from 'node:crypto';
 import { briefForAI } from '../src/state/brief-refine';
+import { checkFrom, ledgerFor, type ReqLedger } from '../src/state/requirements';
+import { scoreThumbnail, type ScoreThumbnail } from './requirements-check';
 import { describeTouch, keepNote, type ClientReference, type TouchEvidence } from '../src/state/see-everything';
 import { clientReferencesOf, conceptCuts, recordHandsOff, withCutWarnings } from './see-everything';
 import { existsSync, promises as fs } from 'node:fs';
@@ -91,6 +93,8 @@ export interface VerifierRun {
   decisions?: DesignerDecision[];
   /** see-everything E1: every client reference picture (absolute paths), main first */
   clientReferences?: ClientReference[];
+  /** E2: the brief requirements and which part serves which ids */
+  requirements?: ReqLedger;
 }
 
 /** The final art review of the assembled artwork (spec §13). Paths are absolute. */
@@ -113,6 +117,8 @@ export interface FinalReviewRun {
   decisions?: DesignerDecision[];
   /** see-everything E1: every client reference picture (absolute paths), main first */
   clientReferences?: ClientReference[];
+  /** E2: the brief requirements (the reviewer answers every id) */
+  requirements?: ReqLedger;
 }
 
 /** What the concept maker is asked for: the art direction, the canvas, the planned assets and the client references. */
@@ -158,6 +164,8 @@ export interface OrchestratorDeps {
   thumbnails?: number;
   /** optional read-only visual critic of the concept (its own process; never production) */
   critiqueConcept?: (r: { file: string; contract: StyleContract | null; jobId: string }) => Promise<ConceptQa & { description?: string | null }>;
+  /** E5: optional read-only scorer of a thumbnail against the brief requirements (advisory) */
+  scoreThumbnail?: ScoreThumbnail;
   /** `turnCap`: the run stopped at its turn cap (--max-turns), with that cap; null or absent otherwise */
   runCreator: (run: CreatorRun) => Promise<{ exitCode: number | null; account: string | null; limit?: LimitHit | null; turnCap?: number | null }>;
   runVerifier: (run: VerifierRun) => Promise<{ ok: true; verdicts: Verdict[] } | { ok: false; error: string; limit?: LimitHit | null }>;
@@ -503,13 +511,14 @@ export function createOrchestrator(deps: OrchestratorDeps) {
             qa = { passed: critic.passed, problems: critic.problems };
             description = critic.description ?? description;
           }
+          const reqs = !final && qa.passed ? await scoreThumbnail(deps.scoreThumbnail, { file, job: rec.job, jobId: rec.id, workDir: path.join(rec.paths.control, `concept-v${version}-requirements`), at: now() }) : null; // E5 (advisory)
           if (cancelled(rec)) return;
           const dims = pngSize(img.png.subarray(0, 33));
           rec.o = {
             ...rec.o,
             concept: {
               ...rec.o.concept,
-              versions: [...rec.o.concept.versions, { version, file: rel, sha256, createdAt: now(), attempt, round, option, width: dims?.width ?? null, height: dims?.height ?? null, qa, feedback, model: img.model, description, vector, ...(final ? { kind: 'final' as const } : {}) }],
+              versions: [...rec.o.concept.versions, { version, file: rel, sha256, createdAt: now(), attempt, round, option, width: dims?.width ?? null, height: dims?.height ?? null, qa, feedback, model: img.model, description, vector, ...(final ? { kind: 'final' as const } : {}), ...(reqs ? { reqs } : {}) }],
             },
           };
           await writeJson(file.replace(/\.png$/, '.json'), { version, round, option, sha256, model: img.model, attempt, qa, feedback, referenceOnly: true });
@@ -745,7 +754,7 @@ ${rulesBlock(rec.job.studioRules)}${anatomyText(rec, anatomy, 'draw', `Drawing r
     if (cancelled(rec)) return;
     rec.abort = new AbortController();
     const verdict = items.length > 0
-      ? await deps.runVerifier({ jobId: rec.id, paths: p, items, contract: contractOf(rec), brief: reviewBrief(rec), run, signal: rec.abort.signal, concept: path.join(p.root, lockedVersion.file), rules: rec.job.studioRules ?? null, decisions: rec.o.designerDecisions ?? [], clientReferences: clientReferencesOf(rec.job, p.brief) })
+      ? await deps.runVerifier({ jobId: rec.id, paths: p, items, contract: contractOf(rec), brief: reviewBrief(rec), run, signal: rec.abort.signal, concept: path.join(p.root, lockedVersion.file), rules: rec.job.studioRules ?? null, decisions: rec.o.designerDecisions ?? [], clientReferences: clientReferencesOf(rec.job, p.brief), requirements: ledgerFor(rec.job) })
       : { ok: true as const, verdicts: [] };
     rec.abort = null;
     if (cancelled(rec)) return;
@@ -849,7 +858,8 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     if (cancelled(rec)) return;
     if (!review.ok && review.limit) return pauseForLimit(rec, review.limit, 'STAGE_CORRECTING');
     if (!review.ok) return escalate(rec, `The final art review could not run, so the artwork was not passed: ${review.error}`, 'STAGE_CORRECTING');
-    const verdictFinal = judgeFinalReview(review.review, undefined, clientReferencesOf(rec.job, p.brief).length);
+    const verdictFinal = judgeFinalReview(review.review, undefined, clientReferencesOf(rec.job, p.brief).length, ledgerFor(rec.job).items);
+    rec.o = { ...rec.o, reqCheck: ledgerFor(rec.job).items.length ? checkFrom(ledgerFor(rec.job).items, review.review.requirements ?? [], 'final', now()) : null }; // E2
     await fs.appendFile(path.join(p.logs, 'final_review.jsonl'), `${JSON.stringify({ run, at: now(), version, pass: verdictFinal.pass, score: verdictFinal.score, reasons: verdictFinal.reasons, ...review.review })}\n`);
     const scoreText = verdictFinal.score === null ? 'no score' : `score ${verdictFinal.score}/100`;
     if (!verdictFinal.pass) {
@@ -904,7 +914,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
       text: rec.job.text, brief: reviewBrief(rec), contract: contractOf(rec),
       assets: rec.o.registry.map((a) => ({ id: a.id, name: a.name, app: appFor(engine.id, a.app), detail: a.detail })),
       concept: path.join(p.root, conceptFile), references: await referenceFiles(rec.job), rules: rec.job.studioRules ?? null,
-      anatomy: finalAnatomy, decisions: rec.o.designerDecisions ?? [], clientReferences: clientReferencesOf(rec.job, p.brief),
+      anatomy: finalAnatomy, decisions: rec.o.designerDecisions ?? [], clientReferences: clientReferencesOf(rec.job, p.brief), requirements: ledgerFor(rec.job),
     });
     rec.abort = null;
     return result;

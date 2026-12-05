@@ -17,6 +17,7 @@ import { CONCEPT_LIMITS } from './see-everything';
 import { isBlocking, jsonObjectIn, normaliseDefect, readCliResult, type StructureReport } from './quality';
 import { briefForAI } from './brief-refine';
 import type { AgentQuestion, GoalCard } from './studio-live';
+import type { ReqCheck } from './requirements';
 
 export const JOB_STATES = [
   'BRIEF_PENDING', 'ART_DIRECTION_READY', 'CONCEPT_GENERATING', 'CONCEPT_QA', 'CONCEPT_REVIEW', 'CONCEPT_APPROVED',
@@ -96,6 +97,8 @@ export interface ConceptVersion {
   vector?: { final: string; assets: Array<{ id: string; name: string; svg: string; png: string }> } | null;
   /** B1: a thumbnail (a direction to pick) or the detailed final concept drawn from the pick (the only one production may use); absent = thumbnail */
   kind?: 'thumbnail' | 'final';
+  /** E5: this thumbnail scored against the brief requirements before the pick (advisory) */
+  reqs?: ReqCheck | null;
 }
 export interface Approval { by: string; at: number }
 export interface ConceptLock extends Approval { version: number; sha256: string }
@@ -250,6 +253,8 @@ export interface Orchestration {
   passApprovals: Array<{ pass: PassId; sha256: string; by: string; at: number }>;
   /** the last structure check of artwork.ai (flow diagram step 10); absent when it has not run */
   structure?: { run: number; report: StructureReport; problems: string[] } | null;
+  /** E2: the last final review's answer per brief requirement ("n of n met") */
+  reqCheck?: ReqCheck | null;
   /** HUMAN_INTERVENTION_REQUIRED: why, and where resuming goes */
   blocker: string | null;
   resumeTo: 'CONCEPT_GENERATING' | 'STAGE_CORRECTING' | null;

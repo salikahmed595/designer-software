@@ -11,6 +11,7 @@
  * Pure functions only, so the browser, the server and the tests share one source of truth.
  */
 import { clientReferencesCompared } from './see-everything';
+import { finalReqReasons, readReqAnswers, type ReqAnswer, type Requirement } from './requirements';
 import type { Stage } from './orchestration';
 import type { StructureHygiene } from './sellable';
 
@@ -139,11 +140,13 @@ export interface FinalReviewReply {
   targets: Array<{ asset: string; stage: Stage; defect: string }>;
   /** what the reviewer actually compared the artwork with: "brief", "concept", "references" */
   comparedWith: string[];
+  /** E2: met / not met per brief requirement id */
+  requirements?: ReqAnswer[];
 }
 export interface FinalJudgement { pass: boolean; score: number | null; reasons: string[] }
 
 /** The server's verdict. The reviewer's own total, if any, is ignored. */
-export function judgeFinalReview(r: FinalReviewReply, threshold = FINAL_THRESHOLD, clientReferences = 0): FinalJudgement {
+export function judgeFinalReview(r: FinalReviewReply, threshold = FINAL_THRESHOLD, clientReferences = 0, requirements: Requirement[] = []): FinalJudgement {
   const reasons: string[] = [];
   let got = 0;
   let possible = 0;
@@ -164,6 +167,7 @@ export function judgeFinalReview(r: FinalReviewReply, threshold = FINAL_THRESHOL
   if (blocking.length > 0) reasons.push(`${blocking.length} critical/major defect${blocking.length === 1 ? '' : 's'}: ${blocking.slice(0, 3).join(' | ')}`);
   if (!r.comparedWith.map((x) => x.toLowerCase()).includes('brief')) reasons.push('The review did not compare the artwork with the client brief.');
   reasons.push(...clientReferencesCompared(r.comparedWith, clientReferences));
+  reasons.push(...finalReqReasons(r.requirements, requirements));
   if (score === null) reasons.push('No criterion could be scored.');
   else if (score < threshold) reasons.push(`Score ${score}/100 is below the ${threshold} threshold.`);
   return { pass: reasons.length === 0, score, reasons };
@@ -225,7 +229,7 @@ export function readFinalReviewReply(cliOutput: string): { ok: true; review: Fin
     if (r && typeof r === 'object' && typeof r.asset === 'string' && STAGE_IDS.includes(String(r.stage))) targets.push({ asset: r.asset, stage: r.stage as Stage, defect: line });
   }
   const comparedWith = (Array.isArray(o.comparedWith) ? o.comparedWith : []).filter((x): x is string => typeof x === 'string').map((x) => x.trim()).filter(Boolean).slice(0, 10);
-  return { ok: true, review: { scores, gates, notApplicable, defects, targets, comparedWith } };
+  return { ok: true, review: { scores, gates, notApplicable, defects, targets, comparedWith, ...(Array.isArray(o.requirements) ? { requirements: readReqAnswers(o.requirements) } : {}) } };
 }
 
 /* ---------- the brief check ---------- */

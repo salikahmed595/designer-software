@@ -7,6 +7,7 @@
 import { explainCliError } from './cli-error';
 import { TEMPLATES } from './catalog';
 import { extractPlanJson } from './plan';
+import { withRequirementIds } from './requirements';
 
 export interface BriefField { id: string; label: string; hint: string }
 export interface BriefPreset { id: string; label: string; templates: string[]; fields: BriefField[] }
@@ -249,7 +250,7 @@ export function parseRefinedBrief(cliOutput: string, preset: BriefPreset): { ok:
 const TAG: Record<BriefSource, string> = { client: 'client', reference: 'reference', answer: 'answer', assumed: 'ASSUMED' };
 /** The brief as editable text: one heading per checklist field, every detail tagged with its source. */
 export function renderRefinedBrief(b: RefinedBrief): string {
-  return b.sections.map((s) => `## ${s.label}\n${s.items.map((i) => `- ${i.text} [${TAG[i.source]}]`).join('\n')}`).join('\n\n').slice(0, MAX_REFINED);
+  return withRequirementIds(b.sections.map((s) => `## ${s.label}\n${s.items.map((i) => `- ${i.text} [${TAG[i.source]}]`).join('\n')}`).join('\n\n')).slice(0, MAX_REFINED);
 }
 
 /** What the planner and the agents read: the refined brief first, the client's own words kept with it. */

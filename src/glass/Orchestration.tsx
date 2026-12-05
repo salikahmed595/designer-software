@@ -13,6 +13,7 @@ import { appFor, engineOf } from '../state/engines';
 import { GateFeedback, JobSettingsPanel } from './JobControls';
 import { CutWarnings } from './CutWarnings';
 import { ConceptGate, conceptStateLabel } from './ConceptGate';
+import { ReqList } from './ReqList';
 
 export type JobAction = 'concept/approve' | 'concept/pick' | 'concept/reject' | 'pass/approve' | 'pass/reject' | 'final/approve' | 'final/reject' | 'resume' | 'pass/override' | 'cancel' | 'change' | 'settings' | LiveAction;
 export type Act = (id: string, action: JobAction, body?: Record<string, unknown>) => Promise<void>;
@@ -144,6 +145,7 @@ export function OrchestratedJob({ job, act }: { job: JobView & { orchestration: 
               ? <>Structure check of artwork.ai: {o.structure.report.compoundPaths} compound paths, {o.structure.report.clipping} clipping masks, {o.structure.report.groups.length} groups{o.structure.problems.length ? ` — ${o.structure.problems.length} problem(s)` : ' — passed'}.</>
               : <>Structure check: not run (no Illustrator file, or no checker connected).</>}
           </p>
+          <ReqList check={o.reqCheck} />
           <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void run('final/approve', { version: o.finalCandidate?.version })}>Approve this version</button>
           <Feedback label="What should change?" button="Send back for correction" onSend={(feedback) => run('final/reject', { feedback })} />
         </section>

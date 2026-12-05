@@ -26,7 +26,9 @@ export function goalFromBrief(job: { brief: string; refinedBrief?: string | null
     const out: string[] = [];
     for (const l of lines.slice(start + 1)) {
       if (l.startsWith('## ')) break;
-      const item = l.replace(/^\s*-\s*/, '').replace(/\s*\[(client|reference|answer|ASSUMED)\]\s*$/i, '').trim();
+      const id = /\s*\((R\d{2,3})\)\s*$/.exec(l); // E2: an item's requirement id stays with it on the goal card
+      const item = l.replace(/\s*\(R\d{2,3}\)\s*$/, '').replace(/^\s*-\s*/, '').replace(/\s*\[(client|reference|answer|ASSUMED)\]\s*$/i, '').trim();
+      if (item && id) { out.push(`${id[1]} ${item}`); continue; }
       if (item) out.push(item);
     }
     return out.slice(0, MAX_ITEMS);

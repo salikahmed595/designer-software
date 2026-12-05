@@ -78,7 +78,7 @@ import { createPauseGate, detectLimit } from './limits';
 import { realDeps, runEnv } from './agents';
 import { readModels, roleArgs, validateModels, writeModels } from './models';
 import { appendUsage, parseRunUsage, readUsage, summarizeUsage } from './usage';
-import { mockConcept, mockCreate, mockReviewFinal, mockStructure, mockVerify } from './mock-runner';
+import { mockConcept, mockCreate, mockReviewFinal, mockScoreThumbnail, mockStructure, mockVerify } from './mock-runner';
 import { maxStageCorrections } from '../src/state/quality';
 import { createOrchestrator } from './orchestrator';
 import { createImprover } from './improver';
@@ -106,6 +106,7 @@ import {
   type BridgeHealth, type DownloadFile, type HandInKind, type JobStatus, type JobView, type ProductionJob, type RunnerKind, type SkillUse, type SkillsState,
 } from '../src/state/production';
 import { buildPlanPrompt, demoPlan, planBriefData, readPlanReply, type DesignPlan } from '../src/state/plan';
+import { coveredPlan } from '../src/state/requirements';
 import {
   fakePsd, installSkill, listSkills, psdLayerCountOfFile, readSkillMap, readSkillText, saveCapped, skillDirs, skillInstallDir, writeSkillMap,
 } from './files';
@@ -282,7 +283,7 @@ export function productionBridge(): Plugin {
     },
     ...(mockRunner
       ? {
-        generateConcept: (r) => mockConcept(r), runCreator: (r) => mockCreate(r), runVerifier: (r) => mockVerify(r), reviewFinal: (r) => mockReviewFinal(r),
+        generateConcept: (r) => mockConcept(r), runCreator: (r) => mockCreate(r), runVerifier: (r) => mockVerify(r), reviewFinal: (r) => mockReviewFinal(r), scoreThumbnail: (r) => mockScoreThumbnail(r),
         checkStructure: async (r) => mockStructure(orch.get(r.jobId)?.orchestration?.registry.map((a) => a.name) ?? []),
       }
       : {
@@ -539,7 +540,7 @@ export function productionBridge(): Plugin {
       await runProcess(claudeBin, [...PLAN_ARGS, ...roleArgs((await models()).drafter)], dir, prompt, PLAN_TIMEOUT_MS, logFile, runEnv(process.env));
       await recordUsage('drafter', logFile, null);
       const output = await fs.readFile(logFile, 'utf8').catch(() => '');
-      const reply = readPlanReply(output);
+      const reply = coveredPlan(readPlanReply(output), job.refinedBrief); // E2: a plan that leaves a requirement id uncovered is refused
       const hit = reply.ok ? null : detectLimit(output, Date.now());
       if (hit) limits.pause(hit);
       return { problem: reply.ok ? null : accountProblem(output.slice(-4000)), value: hit ? { ok: false as const, error: `Paused: Claude’s ${limits.status()?.label ?? 'usage limit'} was reached, so it can’t plan right now. ${hit.message}` } : reply };

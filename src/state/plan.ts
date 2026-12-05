@@ -11,6 +11,7 @@ import { ART_STYLES } from './styles';
 import type { ProductionJob } from './production';
 import { engineOf } from './engines';
 import { keepNote, planCutWarnings, planReferenceLine, planReferences } from './see-everything';
+import { parseRequirements, partReqs, planRequirementLines } from './requirements';
 
 export const PLAN_APPS = ['Illustrator', 'Photoshop'] as const;
 export type PlanApp = (typeof PLAN_APPS)[number];
@@ -23,7 +24,7 @@ export interface DesignPlan {
   palette: Array<{ name: string; hex: string }>;
   typography: string;
   /** the parts to draw, each in the app that makes it */
-  parts: Array<{ name: string; app: PlanApp; detail: string }>;
+  parts: Array<{ name: string; app: PlanApp; detail: string; /** E2: the brief requirement ids (R01..) this part delivers */ reqs?: string[] }>;
   /** free assets worth looking for (icons, fonts, textures) */
   assets: string[];
   assumptions: string[];
@@ -72,7 +73,7 @@ export function parsePlan(raw: unknown): Parsed {
       const o = (p ?? {}) as Record<string, unknown>;
       const app = PLAN_APPS.find((a) => a === o.app);
       const name = str(o.name, PLAN_LIMITS.short);
-      return app && name ? { name, app, detail: str(o.detail, PLAN_LIMITS.detail) } : null;
+      return app && name ? { name, app, detail: str(o.detail, PLAN_LIMITS.detail), ...partReqs(o.reqs) } : null;
     })
     .filter((p): p is DesignPlan['parts'][number] => p !== null)
     .slice(0, PLAN_LIMITS.parts);
@@ -144,6 +145,7 @@ export function buildPlanPrompt(job: ProductionJob, planDir: string): string {
     '',
     `1. Read ${dir}/brief.json. It holds the artwork type, the art style, the size, the text to include, the client's brief, and possibly a note from the designer ("designerNote") with a previous plan to revise ("previousPlan").${job.refinedBrief ? ' It also holds "refinedBrief": the brief the designer wrote out with the client\'s answers; follow it first (details tagged [ASSUMED] are not confirmed, so keep them easy to change), and use "clientBrief" for the client\'s own words.' : ''}`,
     planReferenceLine(planReferences(job), dir),
+    ...planRequirementLines(job.refinedBrief),
     '3. Plan ONE finished artwork in the chosen art style. If a designer note is given, revise the previous plan to follow it and keep everything else.',
     `   ${APP_RULE[job.madeIn ?? 'Illustrator + Photoshop']}`,
     `   It will be drawn by hand, shape by shape, in ${drawnIn(job)}, with free licence-checked icons, open fonts and CC0 textures available. No AI image generation.`,
@@ -202,7 +204,7 @@ export function demoPlan(job: ProductionJob): DesignPlan {
     typography: job.text ? `"${job.text}" in a bold display font.` : 'No text.',
     parts: [
       { name: 'Background', app: paint, detail: 'Dark backdrop' },
-      { name: 'Main subject', app: vector, detail: 'Clean shapes' },
+      { name: 'Main subject', app: vector, detail: 'Clean shapes', ...partReqs(parseRequirements(job.refinedBrief).map((r) => r.id)) },
       { name: 'Title', app: vector, detail: 'Live text' },
     ],
     assets: [],

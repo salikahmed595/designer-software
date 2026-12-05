@@ -10,6 +10,7 @@ import { TEMPLATES, getTemplate, isHandmade, type MadeIn } from './catalog';
 import { MAX_MORE_REFS, MORE_REF_ROLES, RATIOS, REF_ROLES, cleanChanges, type Ratio, type RefRole } from './flow';
 import { ART_STYLES, type ArtStyle } from './styles';
 import { parsePlan, type DesignPlan } from './plan';
+import { planCoverageError } from './requirements';
 import { keepNote } from './see-everything';
 import { namesExistingCharacter, passStages, type Orchestration, type Pass } from './orchestration';
 import { engineOf, parseEngine, type Engine, type EngineId } from './engines';
@@ -476,6 +477,7 @@ export function validateJobRequest(map: SkillMap, raw: unknown): Validation {
     else if (r.refinedBrief.trim().length > MAX_REFINED) errors.push(`The refined brief must be ${MAX_REFINED} characters or fewer.`);
     else refinedBrief = r.refinedBrief.trim() || null;
   }
+  const uncovered = plan ? planCoverageError(plan, refinedBrief) : null; if (uncovered) errors.push(`The design plan: ${uncovered}`); // E2
 
   const flag = r.existingCharacter;
   if (flag !== undefined && flag !== null && typeof flag !== 'boolean') errors.push('The existing character box must be ticked or unticked.');

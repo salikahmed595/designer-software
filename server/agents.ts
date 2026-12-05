@@ -18,6 +18,7 @@ import { agentEnv, runOnLogin, type AgentAccount } from './accounts';
 import { readVerifierReply, type DesignerDecision } from '../src/state/orchestration';
 import { productionArgs } from './gate';
 import { clientReferencesBlock } from '../src/state/see-everything';
+import { readThumbnailReply, requirementsReviewBlock, requirementsVerifierBlock, thumbnailReqPrompt, withReqDefects } from '../src/state/requirements';
 import { engineOf } from '../src/state/engines';
 import { runProcess } from './process';
 import { mergePreview, previewPrompt, readPreviewReply } from './preview';
@@ -90,6 +91,7 @@ export function verifierPrompt(run: VerifierRun): string {
     ...clientReferencesBlock(run.clientReferences ?? []),
     '',
     ...decisionsBlock(run.decisions, run.items.map((i) => ({ id: i.asset, name: i.name }))),
+    ...requirementsVerifierBlock(run.requirements ?? { items: [], byPart: {} }, run.items.map((i) => ({ asset: i.asset, name: i.name }))),
     'Items:',
     ...items,
     '',
@@ -125,6 +127,7 @@ export function finalReviewPrompt(run: FinalReviewRun): string {
     ...clientReferencesBlock(run.clientReferences ?? []),
     '',
     ...decisionsBlock(run.decisions, run.assets),
+    ...requirementsReviewBlock(run.requirements),
     'Fail and list, at any place where it shows:',
     ...ALWAYS_REJECT.map((r) => `- ${r}`),
     '',
@@ -176,7 +179,7 @@ export function realDeps(o: {
   models?: () => Promise<Models>;
   /** production/usage.jsonl; no ledger when absent */
   usageFile?: string;
-}): Pick<OrchestratorDeps, 'generateConcept' | 'runCreator' | 'runVerifier' | 'reviewFinal'> {
+}): Pick<OrchestratorDeps, 'generateConcept' | 'runCreator' | 'runVerifier' | 'reviewFinal' | 'scoreThumbnail'> {
   const { env, claudeBin } = o;
   const argsFor = async (role: Role): Promise<string[]> => roleArgs((o.models ? await o.models().catch(() => DEFAULT_MODELS) : DEFAULT_MODELS)[role]);
   /** One line in the usage ledger for a finished run (nothing when the log has no result, e.g. it never started). */
@@ -253,7 +256,7 @@ export function realDeps(o: {
         await runProcess(claudeBin, [...VERIFIER_ARGS, ...(await argsFor('verifier'))], dir, prompt, VERIFIER_TIMEOUT_MS, logFile, runEnv(env), run.signal);
         await record('verifier', logFile, run.jobId, run.run);
         const output = await fs.readFile(logFile, 'utf8').catch(() => '');
-        const reply = readVerifierReply(output);
+        const reply = withReqDefects(readVerifierReply(output), output, run.requirements, run.items); // E2: a part's unmet requirement is a defect
         return { problem: reply.ok || run.signal.aborted ? null : accountProblem(output.slice(-4000)), value: withLimit(reply, output, run.signal) };
       });
       return result.value;
@@ -273,6 +276,21 @@ export function realDeps(o: {
         const output = await fs.readFile(logFile, 'utf8').catch(() => '');
         const reply = readFinalReviewReply(output);
         return { problem: reply.ok || run.signal.aborted ? null : accountProblem(output.slice(-4000)), value: withLimit(reply, output, run.signal) };
+      });
+      return result.value;
+    },
+
+    async scoreThumbnail(req) {
+      // E5: a read-only look at one thumbnail against the brief requirements (advisory; null on any failure)
+      await fs.mkdir(req.workDir, { recursive: true });
+      await fs.writeFile(path.join(req.workDir, 'mcp.json'), JSON.stringify({ mcpServers: {} }));
+      const logFile = path.join(req.workDir, 'requirements.log');
+      const prompt = thumbnailReqPrompt({ file: req.file, items: req.requirements });
+      await fs.writeFile(path.join(req.workDir, 'prompt.txt'), prompt);
+      const result = await runOnLogin(async () => {
+        await runProcess(claudeBin, [...VERIFIER_ARGS, ...(await argsFor('verifier'))], req.workDir, prompt, VERIFIER_TIMEOUT_MS, logFile, runEnv(env), req.signal);
+        await record('verifier', logFile, req.jobId, null);
+        return { problem: null, value: readThumbnailReply(await fs.readFile(logFile, 'utf8').catch(() => '')) };
       });
       return result.value;
     },
