@@ -13,8 +13,8 @@ const names = (packs: AnatomyPack[]) => packs.map((p) => p.name);
 
 describe('pickAnatomy: which anatomy packs an asset gets', () => {
   const table: Array<[string, string, string[]]> = [
-    ['Mouth, teeth and tongue', 'chibi Godzilla', ['mouth-teeth-tongue', 'reptiles-amphibians', 'stylisation-ladder']],
-    ['Eyes and brows', 'chibi Godzilla', ['reptiles-amphibians', 'stylisation-ladder', 'head-face-eyes']], // G3: a non-humanoid species leads
+    ['Mouth, teeth and tongue', 'chibi Godzilla', ['mouth-teeth-tongue', 'kaiju-godzilla', 'stylisation-ladder']],
+    ['Eyes and brows', 'chibi Godzilla', ['kaiju-godzilla', 'stylisation-ladder', 'head-face-eyes']], // G3: a non-humanoid species leads
     ['Eyes and brows', 'a cosy cafe', ['head-face-eyes', 'stylisation-ladder']],
     ['Steam puffs', 'chibi Godzilla', []],
     ['Background', 'a fox knight', []],
@@ -27,7 +27,7 @@ describe('pickAnatomy: which anatomy packs an asset gets', () => {
   });
 
   it('finds the species in the style name too, and never returns more than 3 packs', () => {
-    expect(names(pickAnatomy('Jaw', { brief: 'a mascot', styleName: 'Kaiju cartoon' }, FIXTURE))).toEqual(['mouth-teeth-tongue', 'reptiles-amphibians', 'stylisation-ladder']);
+    expect(names(pickAnatomy('Jaw', { brief: 'a mascot', styleName: 'Kaiju cartoon' }, FIXTURE))).toEqual(['mouth-teeth-tongue', 'kaiju-godzilla', 'stylisation-ladder']);
     for (const asset of ['Mouth, eyes, hands and feet', 'legs and teeth of the dragon']) {
       expect(pickAnatomy(asset, { brief: 'godzilla dog dragon', styleName: '' }, FIXTURE).length).toBeLessThanOrEqual(3);
     }
@@ -46,7 +46,7 @@ describe('pickAnatomy: which anatomy packs an asset gets', () => {
   it('only gives packs that exist, and nothing without a library', () => {
     const noLadder: AnatomyLibrary = { ...FIXTURE, ladder: null, packs: { ...FIXTURE.packs } };
     delete noLadder.packs['stylisation-ladder'];
-    delete noLadder.packs['reptiles-amphibians'];
+    delete noLadder.packs['kaiju-godzilla'];
     expect(names(pickAnatomy('Mouth', { brief: 'godzilla', styleName: '' }, noLadder))).toEqual(['mouth-teeth-tongue']);
     expect(pickAnatomy('Mouth', { brief: '', styleName: '' }, null)).toEqual([]);
   });
@@ -153,10 +153,19 @@ function readdirJson(d: string): string[] {
 
 describe('the real synced packs', () => {
   const lib = loadAnatomyLibrary(path.resolve(__dirname, '..', 'anatomy'));
+  it('owner rule 2026-12-05: every Godzilla or kaiju body part gets the Godzilla guide; a lizard still gets the reptile guide', () => {
+    for (const part of ['Hands and claws', 'Body and legs', 'Mouth, teeth and tongue', 'Head']) {
+      for (const brief of ['a chibi Godzilla emote', 'giant kaiju roaring', 'Gojira sticker']) {
+        expect(names(pickAnatomy(part, { brief, styleName: 'Chibi' }, lib!))).toContain('kaiju-godzilla');
+      }
+    }
+    expect(names(pickAnatomy('Hands', { brief: 'a cute lizard', styleName: '' }, lib!))).toContain('reptiles-amphibians');
+    expect(names(pickAnatomy('Hands', { brief: 'a cute lizard', styleName: '' }, lib!))).not.toContain('kaiju-godzilla');
+  });
   it.each([
-    ['Mouth, teeth and tongue', 'chibi Godzilla', ['mouth-teeth-tongue', 'reptiles-amphibians', 'stylisation-ladder']],
-    ['Eyes and brows', 'chibi Godzilla', ['reptiles-amphibians', 'stylisation-ladder', 'head-face-eyes']], // G3: a non-humanoid species leads
-    ['Dorsal plates, tail and outer rim', 'chibi Godzilla', ['creatures', 'reptiles-amphibians', 'stylisation-ladder']],
+    ['Mouth, teeth and tongue', 'chibi Godzilla', ['mouth-teeth-tongue', 'kaiju-godzilla', 'stylisation-ladder']],
+    ['Eyes and brows', 'chibi Godzilla', ['kaiju-godzilla', 'stylisation-ladder', 'head-face-eyes']], // G3: a non-humanoid species leads
+    ['Dorsal plates, tail and outer rim', 'chibi Godzilla', ['creatures', 'kaiju-godzilla', 'stylisation-ladder']],
     ['Steam puffs', 'chibi Godzilla', []],
   ])('"%s" with brief "%s"', (asset, brief, want) => {
     expect(pickAnatomy(asset, { brief, styleName: 'Chibi' }, lib).map((p) => p.name)).toEqual(want);
@@ -197,7 +206,7 @@ describe('finding 1: every picked pack survives the job-wide block', () => {
     const order = used.filter((n) => r.text.includes(`[${n}]`)).sort((a, b) => r.text.indexOf(`[${a}]`) - r.text.indexOf(`[${b}]`));
     expect(order[order.length - 1]).toBe('stylisation-ladder');
     // G3: the species leads the head and eyes lists, so it ranks before the mouth part
-    expect(r.text.indexOf('[reptiles-amphibians]')).toBeLessThan(r.text.indexOf('[mouth-teeth-tongue]'));
+    expect(r.text.indexOf('[kaiju-godzilla]')).toBeLessThan(r.text.indexOf('[mouth-teeth-tongue]'));
   });
 
   it('without a total cap (the drawing run) every Card is given in full', () => {
@@ -224,10 +233,10 @@ function cutLinesForTest(text: string, max: number): string {
 
 describe('finding 2: whole-character assets and the detail text', () => {
   it.each([
-    ['Main subject', '', 'a roaring chibi Godzilla', ['reptiles-amphibians', 'mouth-teeth-tongue', 'stylisation-ladder']],
-    ['Character', '', 'a calm chibi Godzilla', ['reptiles-amphibians', 'stylisation-ladder']],
-    ['Godzilla', '', 'Godzilla biting a skyscraper', ['reptiles-amphibians', 'mouth-teeth-tongue', 'stylisation-ladder']],
-    ['Godzilla', 'open mouth, tiny teeth', 'chibi kaiju', ['reptiles-amphibians', 'mouth-teeth-tongue', 'stylisation-ladder']],
+    ['Main subject', '', 'a roaring chibi Godzilla', ['kaiju-godzilla', 'mouth-teeth-tongue', 'stylisation-ladder']],
+    ['Character', '', 'a calm chibi Godzilla', ['kaiju-godzilla', 'stylisation-ladder']],
+    ['Godzilla', '', 'Godzilla biting a skyscraper', ['kaiju-godzilla', 'mouth-teeth-tongue', 'stylisation-ladder']],
+    ['Godzilla', 'open mouth, tiny teeth', 'chibi kaiju', ['kaiju-godzilla', 'mouth-teeth-tongue', 'stylisation-ladder']],
     ['Main subject', '', 'a girl laughing', ['head-face-eyes', 'mouth-teeth-tongue', 'stylisation-ladder']],
   ])('"%s" (detail "%s", brief "%s")', (name, detail, brief, want) => {
     expect(names(pickAnatomy({ name, detail }, { brief, styleName: 'Chibi' }, FIXTURE))).toEqual(want);
@@ -244,9 +253,9 @@ describe('finding 3: no species leak, no false part or species words (real packs
   const pick = (name: string, brief = 'a chibi Godzilla emote', detail = '') => names(pickAnatomy({ name, detail }, { brief, styleName: 'Chibi' }, lib));
   it('a human asset in a Godzilla brief gets no reptile pack', () => {
     const got = pick('Girl > Laughing face', 'a girl hugging Godzilla');
-    expect(got).not.toContain('reptiles-amphibians');
+    expect(got).not.toContain('kaiju-godzilla');
     expect(got).toContain('head-face-eyes');
-    expect(pick('Streamer face', 'streamer with a Godzilla plush')).not.toContain('reptiles-amphibians');
+    expect(pick('Streamer face', 'streamer with a Godzilla plush')).not.toContain('kaiju-godzilla');
   });
   it.each(['Body text', 'Licence plate', 'Name plates', 'Scale bar', 'Runes', 'Rates table', 'Mousepad', 'Sealed envelope'])('"%s" gets no pack', (name) => {
     expect(pick(name, 'a cosy cafe')).toEqual([]);
@@ -294,7 +303,7 @@ describe('G3 finding 1: no species leak from the brief (real packs)', () => {
   it.each(['Old man', 'Grandpa', 'Grandma', 'Toddler', 'Adult', 'Elderly woman', 'Infant'])('"%s" in a Godzilla or dragon brief gets no animal species', (name) => {
     for (const brief of ['chibi Godzilla roaring', 'a dragon and its keeper']) {
       const got = pick(name, brief);
-      expect(got).not.toContain('reptiles-amphibians');
+      expect(got).not.toContain('kaiju-godzilla');
       expect(got).not.toContain('dragons');
     }
   });
@@ -306,7 +315,7 @@ describe('G3 finding 1: no species leak from the brief (real packs)', () => {
   });
   it('a species word in the asset name wins over a human word ("Baby Godzilla" stays a reptile)', () => {
     const got = pick('Baby Godzilla', 'chibi Godzilla roaring');
-    expect(got[0]).toBe('reptiles-amphibians');
+    expect(got[0]).toBe('kaiju-godzilla');
     expect(got).not.toContain('body-types-ages');
   });
 });
@@ -315,13 +324,13 @@ describe('G3 findings 2 and 3: whole characters (real packs)', () => {
   const lib = loadAnatomyLibrary(path.resolve(__dirname, '..', 'anatomy'))!;
   const pick = (name: string, brief: string, detail = '') => names(pickAnatomy({ name, detail }, { brief, styleName: 'Chibi' }, lib));
   it.each([
-    ['Mouth, teeth and tongue', ['mouth-teeth-tongue', 'reptiles-amphibians', 'stylisation-ladder']],
-    ['Head', ['reptiles-amphibians', 'stylisation-ladder', 'head-face-eyes']],
-    ['Eyes', ['reptiles-amphibians', 'stylisation-ladder', 'head-face-eyes']],
-    ['Main subject', ['reptiles-amphibians', 'mouth-teeth-tongue', 'stylisation-ladder']],
-    ['Chibi Godzilla', ['reptiles-amphibians', 'mouth-teeth-tongue', 'stylisation-ladder']],
-    ['Godzilla character', ['reptiles-amphibians', 'mouth-teeth-tongue', 'stylisation-ladder']],
-    ['Cute little Godzilla mascot', ['reptiles-amphibians', 'mouth-teeth-tongue', 'stylisation-ladder']],
+    ['Mouth, teeth and tongue', ['mouth-teeth-tongue', 'kaiju-godzilla', 'stylisation-ladder']],
+    ['Head', ['kaiju-godzilla', 'stylisation-ladder', 'head-face-eyes']],
+    ['Eyes', ['kaiju-godzilla', 'stylisation-ladder', 'head-face-eyes']],
+    ['Main subject', ['kaiju-godzilla', 'mouth-teeth-tongue', 'stylisation-ladder']],
+    ['Chibi Godzilla', ['kaiju-godzilla', 'mouth-teeth-tongue', 'stylisation-ladder']],
+    ['Godzilla character', ['kaiju-godzilla', 'mouth-teeth-tongue', 'stylisation-ladder']],
+    ['Cute little Godzilla mascot', ['kaiju-godzilla', 'mouth-teeth-tongue', 'stylisation-ladder']],
     ['Girl', ['head-face-eyes', 'mouth-teeth-tongue', 'stylisation-ladder']],
     ['Old man', ['head-face-eyes', 'mouth-teeth-tongue', 'stylisation-ladder']],
     ['Palm trees', []],

@@ -14,6 +14,12 @@ Edit it to change what all new jobs follow. A job keeps the copy it was made wit
 - Text the brief did not ask for, watermarks, signatures, gibberish lettering.
 - Muddy colours, low contrast between the character and the background.
 
+## Anatomy (owner rule, 2026-12-05)
+- Every artwork uses the studio's anatomy datasets for what it shows: the job's anatomy packs (brief/anatomy/) for each part, the species or character guide (e.g. Godzilla/kaiju, dragons, cats), and the body-part guides (hands, mouth and teeth, feet, eyes, poses).
+- Read the pack for a part before drawing it, and check the drawing against that pack's Defects before calling the part done. Breaking a pack rule is a major defect.
+- Structure first: skeleton, weight and pose; then hands and claws; then mouth, teeth and tongue. Teeth sit in an even, mirrored row on a gum band; the lower teeth stand on the gum, not on the tongue.
+- If no pack fits the subject, say so in the report. Do not guess anatomy.
+
 ## Source files (PSD, AI, EPS)
 - Editable by a human: every asset in its own named group (Background, Character, and so on), main parts grouped inside.
 - No clipping masks. No compound paths. No flattened or rasterised art in vector files.

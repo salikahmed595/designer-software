@@ -53,7 +53,9 @@ export const PART_KEYWORDS = {
 
 /** Species words in the asset name, brief or style → the species pack. */
 export const SPECIES_KEYWORDS = {
-  'reptiles-amphibians': ['godzilla', 'kaiju', 'dinosaur', 'dino', 'trex', 'lizard', 'crocodile', 'alligator', 'gecko', 'iguana', 'chameleon', 'snake', 'serpent', 'turtle', 'tortoise', 'frog', 'toad', 'axolotl', 'reptile', 'amphibian'],
+  // owner rule 2026-12-05: Godzilla / kaiju jobs always get the studio's Godzilla guide
+  'kaiju-godzilla': ['godzilla', 'kaiju', 'gojira', 'shin godzilla', 'chibi godzilla'],
+  'reptiles-amphibians': ['dinosaur', 'dino', 'trex', 'lizard', 'crocodile', 'alligator', 'gecko', 'iguana', 'chameleon', 'snake', 'serpent', 'turtle', 'tortoise', 'frog', 'toad', 'axolotl', 'reptile', 'amphibian'],
   dragons: ['dragon', 'wyvern', 'drake'],
   felines: ['cat', 'kitten', 'kitty', 'lion', 'tiger', 'leopard', 'panther', 'cheetah', 'lynx', 'feline'],
   canines: ['dog', 'puppy', 'pup', 'wolf', 'fox', 'husky', 'corgi', 'shiba', 'canine'],

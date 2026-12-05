@@ -45,7 +45,7 @@ describe('npm run anatomy:sync', () => {
     expect(index.packs['mouth-teeth-tongue'].sourceSha).toBe(mouth.sourceSha);
     expect(index.parts.mouth).toEqual(['mouth-teeth-tongue']);
     expect(index.parts.jaw).toEqual(['mouth-teeth-tongue']);
-    expect(index.species.godzilla).toEqual(['reptiles-amphibians']);
+    expect(index.species.godzilla).toBeUndefined(); // godzilla maps to the kaiju-godzilla pack, which this test source lacks
     expect(index.species.crocodile).toEqual(['reptiles-amphibians']);
     // maps only point at packs that exist
     expect(index.parts.hand).toBeUndefined();

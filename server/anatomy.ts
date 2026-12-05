@@ -119,7 +119,7 @@ const isPerson = (w: string): boolean => HUMAN.has(w) || ROLE.has(w);
 const FILLER = new Set(['chibi', 'cute', 'baby', 'little', 'tiny', 'small', 'big', 'kawaii', 'character', 'mascot', 'emote', 'emotes', 'the', 'a', 'an', 'my', 'our']);
 /** Species packs whose head is not a human head: the human head pack's checks would clash with them. */
 const NON_HUMANOID = new Set([
-  'reptiles-amphibians', 'dragons', 'felines', 'canines', 'birds', 'bears', 'small-mammals', 'sea-creatures', 'insects-spiders', 'hoofed-animals', 'creatures',
+  'kaiju-godzilla', 'reptiles-amphibians', 'dragons', 'felines', 'canines', 'birds', 'bears', 'small-mammals', 'sea-creatures', 'insects-spiders', 'hoofed-animals', 'creatures',
 ]);
 /** Names that mean the whole character (the no-plan default is "Main subject"). */
 const WHOLE = new Set(['main subject', 'subject', 'character', 'main character', 'whole character', 'full character']);

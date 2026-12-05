@@ -107,6 +107,11 @@
       "source": "species/insects-spiders.md",
       "sourceSha": "2e6884ff98e3b2f5a1bda6fe5074b5b86d3d045fb249674a75eabe88bbdf6864"
     },
+    "kaiju-godzilla": {
+      "file": "packs/kaiju-godzilla.json",
+      "source": "species/kaiju-godzilla.md",
+      "sourceSha": "158a5bbed6f9842987993f631f0361a512b9a6a7124ecb3677e49931319009a7"
+    },
     "legs-weight-balance": {
       "file": "packs/legs-weight-balance.json",
       "source": "legs-weight-balance.md",
@@ -633,6 +638,9 @@
     "cheetah": [
       "felines"
     ],
+    "chibi godzilla": [
+      "kaiju-godzilla"
+    ],
     "chicken": [
       "birds"
     ],
@@ -733,7 +741,10 @@
       "fantasy-humanoids"
     ],
     "godzilla": [
-      "reptiles-amphibians"
+      "kaiju-godzilla"
+    ],
+    "gojira": [
+      "kaiju-godzilla"
     ],
     "grizzly": [
       "bears"
@@ -763,7 +774,7 @@
       "sea-creatures"
     ],
     "kaiju": [
-      "reptiles-amphibians"
+      "kaiju-godzilla"
     ],
     "kemono": [
       "anthro"
@@ -884,6 +895,9 @@
     ],
     "shiba": [
       "canines"
+    ],
+    "shin godzilla": [
+      "kaiju-godzilla"
     ],
     "skeleton": [
       "skulls"

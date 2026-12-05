@@ -1847,7 +1847,7 @@ describe('anatomy packs per asset', () => {
     const id = await toConceptReview(s, GODZILLA);
     const root = path.join(tmp, 'jobs', id);
     const job = await readJson(path.join(root, 'brief', 'job.json'));
-    expect(job.anatomy).toEqual({ [MOUTH]: ['mouth-teeth-tongue', 'reptiles-amphibians', 'stylisation-ladder'] });
+    expect(job.anatomy).toEqual({ [MOUTH]: ['mouth-teeth-tongue', 'kaiju-godzilla', 'stylisation-ladder'] });
     expect(await fs.readFile(path.join(root, 'brief', 'anatomy', `${MOUTH}.md`), 'utf8')).toContain('Teeth follow one row');
     expect(existsSync(path.join(root, 'brief', 'anatomy', 'steam-puffs.md'))).toBe(false);
     // the preview gets the Card (draw), never the Defects
@@ -1860,7 +1860,7 @@ describe('anatomy packs per asset', () => {
     expect(s.creatorRuns[0].prompt).toMatch(/studio reference data/i);
     const mouthItems = s.verifierRuns[0].items.filter((i) => i.asset === MOUTH);
     expect(mouthItems.length).toBeGreaterThan(0);
-    for (const i of mouthItems) expect(i.anatomy?.map((p) => p.name)).toEqual(['mouth-teeth-tongue', 'reptiles-amphibians', 'stylisation-ladder']);
+    for (const i of mouthItems) expect(i.anatomy?.map((p) => p.name)).toEqual(['mouth-teeth-tongue', 'kaiju-godzilla', 'stylisation-ladder']);
     for (const i of s.verifierRuns[0].items.filter((x) => x.asset === 'steam-puffs')) expect(i.anatomy ?? []).toEqual([]);
     expect(reviewRuns[0].anatomy?.map((a) => a.id)).toEqual([MOUTH]);
   });
@@ -1880,7 +1880,7 @@ describe('anatomy packs per asset', () => {
     expect(item.anatomy?.map((p) => p.name)).toContain('stylisation-ladder');
     // a new job picks up the new packs
     const id2 = await toConceptReview(s, GODZILLA);
-    expect((await readJson(path.join(tmp, 'jobs', id2, 'brief', 'job.json'))).anatomy[MOUTH]).toEqual(['mouth-teeth-tongue', 'reptiles-amphibians']);
+    expect((await readJson(path.join(tmp, 'jobs', id2, 'brief', 'job.json'))).anatomy[MOUTH]).toEqual(['mouth-teeth-tongue', 'kaiju-godzilla']);
   });
 
   it('a 5-asset Godzilla plan: every picked pack reaches the prompt that draws that asset, and a cut is logged', async () => {
