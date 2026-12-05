@@ -94,6 +94,8 @@ export interface ConceptVersion {
   description?: string | null;
   /** the vector preview: the merged SVG and every asset as its own SVG + PNG (paths relative to the job folder) */
   vector?: { final: string; assets: Array<{ id: string; name: string; svg: string; png: string }> } | null;
+  /** B1: a thumbnail (a direction to pick) or the detailed final concept drawn from the pick (the only one production may use); absent = thumbnail */
+  kind?: 'thumbnail' | 'final';
 }
 export interface Approval { by: string; at: number }
 export interface ConceptLock extends Approval { version: number; sha256: string }
@@ -229,6 +231,9 @@ export interface Orchestration {
     /** thumbnail rounds made so far, and the option being made now */
     round?: number;
     option?: string | null;
+    /** B1 (server/concept-gate.ts): picking thumbnails, or the final concept drawn from the picked version; absent = thumbnails */
+    step?: 'thumbnails' | 'final';
+    picked?: number | null;
   };
   registry: AssetRecord[];
   /** creator runs so far, and the defects / designer notes the next run must fix */
@@ -465,12 +470,15 @@ function newestRound(o: Orchestration): ConceptVersion[] {
 /** Flow diagram step 3: what the designer can pick from — the QA-passed thumbnails of the newest round. */
 export const thumbnailChoices = (o: Orchestration): ConceptVersion[] => newestRound(o).filter((x) => x.qa.passed);
 
-/** The designer picks one thumbnail of the newest round that passed QA; it is locked by version and hash. */
+/** B1: a thumbnail is never approved for production; it is picked, and the final concept drawn from it is approved. */
+export const PICK_FIRST = 'A thumbnail cannot start production. Pick it first: Lumora draws the final concept from it, and drawing starts only when you approve that final concept.';
+/** The designer approves the final concept (drawn from the picked thumbnail, newest round, QA passed); it is locked by version and hash. */
 export function approveConcept(o: Orchestration, version: number, sha256OnDisk: string, by: string, at: number): TransitionResult {
   const round = newestRound(o);
   if (o.state !== 'CONCEPT_REVIEW' || !round.length) return { ok: false, error: 'There is no concept waiting for approval.' };
   const picked = round.find((x) => x.version === version);
   if (!picked) return { ok: false, error: 'Only a thumbnail from the newest round can be picked.' };
+  if (picked.kind !== 'final') return { ok: false, error: PICK_FIRST };
   if (!picked.qa.passed) return { ok: false, error: 'This concept did not pass the automatic checks.' };
   if (picked.sha256 !== sha256OnDisk) return { ok: false, error: 'The concept file changed after it was made, so it cannot be approved.' };
   const label = picked.option ? `Thumbnail ${picked.option} (v${version})` : `Concept v${version}`;

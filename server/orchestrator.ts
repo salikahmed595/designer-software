@@ -40,6 +40,7 @@ import { findConceptCopies, guardConfig, jobPaths, productionMcpConfig, producti
 import { rulesBlock } from './rules';
 import { MAX_DRAW_RUN_ANATOMY_CHARS, anatomyBlockReport, anatomyForAssetsReport, freezeAnatomy, pickAnatomy, readFrozenAnatomy, type AnatomyLibrary, type AnatomyPack, type AssetAnatomy } from './anatomy';
 import type { LimitHit } from './limits';
+import { FINAL_OPTION, backToThumbnails, finalConceptMessage, finalConceptRequest, pickThumbnail, type FinalConceptStart } from './concept-gate';
 import { FEEDBACK_STAGES, STAGE_LABEL, type FeedbackStage } from '../src/state/feedback';
 import {
   MAX_QUESTIONS_PER_PASS, addAnswer, alreadyAnswered, applyLive, cleanGoal, emptyLive, goalFromBrief, guidanceText, parseQuestion, readLiveLine,
@@ -130,6 +131,8 @@ export interface ConceptRequest {
   workDir: string;
   /** aborted when the designer presses Stop */
   signal?: AbortSignal;
+  /** B1 (server/concept-gate.ts): the final concept runs on the `concept` role and starts from the picked thumbnail */
+  role?: 'preview' | 'concept'; startFrom?: FinalConceptStart | null;
 }
 /** A concept: the merged PNG, and for a vector preview every asset as its own SVG + PNG. */
 export type ConceptResult =
@@ -319,6 +322,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
 
   function message(rec: Rec): string | null {
     const o = rec.o;
+    const finalMessage = finalConceptMessage(o, o.concept.attempts, MAX_CONCEPT_ATTEMPTS); if (finalMessage) return finalMessage;
     switch (o.state) {
       case 'BRIEF_PENDING': case 'ART_DIRECTION_READY': return 'Preparing the art direction…';
       case 'CONCEPT_GENERATING': return o.concept.option && thumbnailCount() > 1
@@ -420,7 +424,8 @@ export function createOrchestrator(deps: OrchestratorDeps) {
 
   /** Flow diagram steps 2–3: one round = up to three thumbnails (A, B, C), each retried until it passes its checks. */
   async function conceptRound(rec: Rec, feedback: string | null): Promise<void> {
-    const options = THUMBNAIL_OPTIONS.slice(0, thumbnailCount());
+    const final = finalConceptRequest(rec.o, rec.paths.root);
+    const options = final ? [FINAL_OPTION] : THUMBNAIL_OPTIONS.slice(0, thumbnailCount());
     const round = (rec.o.concept.round ?? 0) + 1;
     rec.o = { ...rec.o, concept: { ...rec.o.concept, round } };
     let passed = 0;
@@ -428,7 +433,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const anatomyDraw = anatomyText(rec, await jobAnatomy(rec), 'draw', 'Concept preview');
     for (const option of options) {
       let lastError: string | null = null;
-      const hint = options.length > 1 ? THUMBNAIL_HINT[option] : null;
+      const hint = final ? final.hint : options.length > 1 ? THUMBNAIL_HINT[option] : null;
       rec.o = { ...rec.o, concept: { ...rec.o.concept, attempts: 0, option } };
       for (;;) {
         if (cancelled(rec)) return;
@@ -453,7 +458,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
               ...(rec.job.moreReferences ?? []).map((r) => ({ file: path.join(rec.paths.brief, r.file), role: r.role })),
             ],
             workDir: path.join(rec.paths.control, `concept-v${rec.o.concept.versions.length + 1}-attempt-${attempt}`),
-            signal: rec.abort.signal,
+            signal: rec.abort.signal, ...final?.request,
           }).finally(() => { rec.abort = null; });
           if (cancelled(rec)) return;
           if (!img.ok && img.limit) return pauseForLimit(rec, img.limit, 'CONCEPT_GENERATING');
@@ -504,7 +509,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
             ...rec.o,
             concept: {
               ...rec.o.concept,
-              versions: [...rec.o.concept.versions, { version, file: rel, sha256, createdAt: now(), attempt, round, option, width: dims?.width ?? null, height: dims?.height ?? null, qa, feedback, model: img.model, description, vector }],
+              versions: [...rec.o.concept.versions, { version, file: rel, sha256, createdAt: now(), attempt, round, option, width: dims?.width ?? null, height: dims?.height ?? null, qa, feedback, model: img.model, description, vector, ...(final ? { kind: 'final' as const } : {}) }],
             },
           };
           await writeJson(file.replace(/\.png$/, '.json'), { version, round, option, sha256, model: img.model, attempt, qa, feedback, referenceOnly: true });
@@ -1059,13 +1064,28 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     return okView(rec);
   }
 
-  async function rejectConcept(id: string, feedback: unknown, record: Record_ = { source: 'gate' }): Promise<ActionResult> {
+  /** B1: the designer picks a thumbnail; one final concept is drawn from it. Production is NOT enqueued here. */
+  async function pickConcept(id: string, version: unknown): Promise<ActionResult> {
+    const rec = find(id);
+    if (!rec) return fail(404, 'That job is not there.');
+    const v = rec.o.concept.versions.find((x) => x.version === version);
+    const sha = v ? await sha256File(path.join(rec.paths.root, v.file)).catch(() => '') : '';
+    const r = pickThumbnail(rec.o, typeof version === 'number' ? version : -1, sha, 'designer', now());
+    if (!r.ok) return fail(409, r.error);
+    rec.o = r.orchestration;
+    await save(rec);
+    track(() => conceptRound(rec, null), rec);
+    return okView(rec);
+  }
+
+  async function rejectConcept(id: string, feedback: unknown, record: Record_ = { source: 'gate' }, opts: { thumbnails?: unknown } = {}): Promise<ActionResult> {
     const rec = find(id);
     if (!rec) return fail(404, 'That job is not there.');
     const note = cleanNote(feedback);
     if (note.length < 3) return fail(400, 'Say what should change in the concept.');
     if (rec.o.state !== 'CONCEPT_REVIEW') return fail(409, 'There is no concept waiting for review.');
     move(rec, 'CONCEPT_GENERATING', 'designer', `Concept rejected: ${note}`);
+    if (opts.thumbnails === true) rec.o = backToThumbnails(rec.o);
     await gateFeedback(rec, 'concept', note, record);
     rec.o = { ...rec.o, concept: { ...rec.o.concept, attempts: 0 } };
     await save(rec);
@@ -1493,7 +1513,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
   return {
     ready,
     create,
-    approveConcept, rejectConcept, approvePass, rejectPass, approveFinal, rejectFinal, resume, cancel, resumeAfterLimit, requestChange, approveOverVerifier,
+    approveConcept, pickConcept, rejectConcept, approvePass, rejectPass, approveFinal, rejectFinal, resume, cancel, resumeAfterLimit, requestChange, approveOverVerifier,
     get: (id: string): JobView | undefined => {
       const rec = find(id);
       return rec ? view(rec) : undefined;

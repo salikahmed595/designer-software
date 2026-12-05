@@ -50,6 +50,13 @@ async function toConceptReview(s: ReturnType<typeof setup>) {
   return created.id;
 }
 
+/** B1 (concept gate): pick thumbnail v1, then approve the final concept drawn from it. */
+async function pickAndApprove(s: ReturnType<typeof setup>, id: string) {
+  await s.orch.pickConcept(id, 1);
+  await s.orch.idle();
+  return s.orch.approveConcept(id, s.orch.get(id)!.orchestration!.concept.versions.at(-1)!.version);
+}
+
 beforeEach(async () => {
   tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'lumora-runmap-'));
   now = 1_700_000_000_000;
@@ -61,7 +68,7 @@ describe('run map (E6)', () => {
     const s = setup((run) => mockCreate(run));
     const id = await toConceptReview(s);
     expect((await s.orch.setBreakpoints(id, ['fox/comp'])).ok).toBe(true);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     const p = s.runs[0].prompt;
     expect(p).toMatch(/RUN MAP/);
@@ -83,7 +90,7 @@ describe('run map (E6)', () => {
       return mockCreate(run);
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect(seen).toMatchObject({ parts: ['background', 'fox'], stages: ['comp'], steps: [{ n: 1, status: 'now' }, { n: 2, status: 'planned' }, { n: 3, asset: 'dragon' }], drift: expect.stringMatching(/dragon/) });
     expect(s.orch.get(id)!.orchestration!.state).toBe('PASS_REVIEW');
@@ -105,7 +112,7 @@ describe('run map (E6)', () => {
     });
     const id = await toConceptReview(s);
     expect((await s.orch.setBreakpoints(id, ['background/comp'])).ok).toBe(true);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     const parked = s.orch.get(id)!.orchestration!;
     expect(parked).toMatchObject({ state: 'HUMAN_INTERVENTION_REQUIRED', resumeSession: 'sess-bp', resumeTo: 'STAGE_CORRECTING', blocker: expect.stringMatching(/Stopped after Background · Colour comp/) });
@@ -154,7 +161,7 @@ describe('run map (E6)', () => {
         return mockCreate(run);
       });
       const id = await toConceptReview(s);
-      await s.orch.approveConcept(id, 1);
+      await pickAndApprove(s, id);
       await s.orch.idle();
       expect(calls).toEqual([`${id}:fox/comp`]);
       expect(s.orch.get(id)!.orchestration!.state).toBe('PASS_REVIEW');
@@ -172,7 +179,7 @@ describe('run map (E6)', () => {
       return mockCreate(run);
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect(s.orch.live(id)!.runMap!.flags).toEqual([expect.objectContaining({ asset: 'fox', confidence: 'low', step: 2 })]);
     expect(s.orch.get(id)!.orchestration!.state).toBe('PASS_REVIEW');

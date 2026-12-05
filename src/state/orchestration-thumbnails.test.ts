@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { THUMBNAILS, THUMBNAIL_HINT, approveConcept, newOrchestration, thumbnailChoices, type ConceptVersion, type Orchestration } from './orchestration';
+import { PICK_FIRST, THUMBNAILS, THUMBNAIL_HINT, approveConcept, newOrchestration, thumbnailChoices, type ConceptVersion, type Orchestration } from './orchestration';
 
 /** Flow diagram step 2–3: three thumbnails (Claude SVG), the designer picks one. */
 const v = (version: number, round: number, option: string, passed = true): ConceptVersion => ({
@@ -23,15 +23,19 @@ describe('three thumbnails, the designer picks one', () => {
     expect(thumbnailChoices(o).map((x) => x.version)).toEqual([4, 6]);
   });
 
-  it('the designer can pick any passed option of the newest round, and it is locked by hash', () => {
+  // B1 (2026-12-05): a thumbnail is picked (server/concept-gate.ts pickThumbnail), never approved for production
+  it('a thumbnail is never locked for production; the final concept drawn from the pick is, by hash', () => {
     const o = inReview([v(1, 1, 'A'), v(2, 1, 'B'), v(3, 1, 'C')]);
-    const r = approveConcept(o, 2, 'sha2', 'designer', 9);
+    expect(approveConcept(o, 2, 'sha2', 'designer', 9)).toEqual({ ok: false, error: PICK_FIRST });
+    const f = inReview([v(1, 1, 'A'), v(2, 1, 'B'), { ...v(4, 2, 'Final'), kind: 'final' }]);
+    const r = approveConcept(f, 4, 'sha4', 'designer', 9);
     expect(r.ok).toBe(true);
-    if (r.ok) expect(r.orchestration.concept.locked).toMatchObject({ version: 2, sha256: 'sha2' });
+    if (r.ok) expect(r.orchestration.concept.locked).toMatchObject({ version: 4, sha256: 'sha4' });
   });
 
-  it('refuses an option from an older round, one that failed QA, or a changed file', () => {
-    const o = inReview([v(1, 1, 'A'), v(2, 2, 'A'), v(3, 2, 'B', false)]);
+  it('refuses a final concept from an older round, one that failed QA, or a changed file', () => {
+    const final = (n: number, round: number, passed = true): ConceptVersion => ({ ...v(n, round, 'Final', passed), kind: 'final' });
+    const o = inReview([final(1, 1), final(2, 2), final(3, 2, false)]);
     expect(approveConcept(o, 1, 'sha1', 'designer', 9)).toMatchObject({ ok: false, error: expect.stringMatching(/newest round/) });
     expect(approveConcept(o, 3, 'sha3', 'designer', 9)).toMatchObject({ ok: false, error: expect.stringMatching(/automatic checks/) });
     expect(approveConcept(o, 2, 'other', 'designer', 9)).toMatchObject({ ok: false, error: expect.stringMatching(/changed/) });

@@ -61,8 +61,9 @@ export function mergePreview(assets: PreviewAsset[], size: PreviewSize): string 
 }
 
 /** Instructions for the read-only preview run. `direction` is the art direction (brief, style contract, rules). */
-export function previewPrompt(o: { direction: string; size: PreviewSize; parts: PreviewPart[]; references: Array<{ file: string; role: string }> }): string {
+export function previewPrompt(o: { direction: string; size: PreviewSize; parts: PreviewPart[]; references: Array<{ file: string; role: string }>; startFrom?: { png: string; svg: string | null; description: string | null } | null }): string {
   const box = `viewBox="0 0 ${o.size.width} ${o.size.height}"`;
+  const s = o.startFrom;
   return [
     'You are the art director of a 2D design studio. Before anything is drawn in Photoshop or Illustrator, design the FINAL artwork as a vector preview the designer approves. Production then rebuilds it natively, asset by asset, as editable layers — so draw it the way a professional illustrator would build it: clean closed shapes, deliberate line weights, a limited palette, every part a separate shape.',
     '',
@@ -73,6 +74,8 @@ export function previewPrompt(o: { direction: string; size: PreviewSize; parts: 
       ? `Client references — Read each image and use it for what its role says: ${o.references.map((r) => `${r.file} (${r.role})`).join(' ; ')}`
       : 'There are no client reference images.',
     '',
+    // B1 (server/concept-gate.ts): the final concept starts from the thumbnail the designer picked
+    ...(s ? [`The designer picked this thumbnail as the direction. Read it first and keep its composition, pose, palette and mood, at full finished detail: ${s.png}${s.svg ? ` ; its vector source (SVG): ${s.svg}` : ''}${s.description ? ` — it shows: ${s.description}` : ''}`, ''] : []),
     'Draw each of these assets as its own SVG, in this order (back to front). Every asset uses the WHOLE canvas: the same',
     `<svg xmlns="http://www.w3.org/2000/svg" ${box}> — place the asset where it belongs in the final composition and leave the rest empty, so stacking them gives the final image.`,
     ...o.parts.map((p) => `- "${p.id}": ${p.name}${p.detail ? ` — ${p.detail}` : ''}`),

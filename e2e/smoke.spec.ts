@@ -49,10 +49,17 @@ async function throughGates(request: APIRequestContext, id: string) {
   }
   await waitState(request, id, 'FINAL_REVIEW');
 }
-/** Thumbnail pick → three passes with their gates → final approval, through the API. */
-async function deliver(request: APIRequestContext, id: string) {
+/** B1: pick a thumbnail (the final concept is drawn from it), then approve that final concept, through the API. */
+async function pickThenApprove(request: APIRequestContext, id: string, version = 1) {
   await waitState(request, id, 'CONCEPT_REVIEW');
-  expect((await act(request, id, 'concept/approve', { version: 1 })).status()).toBe(200);
+  expect((await act(request, id, 'concept/pick', { version })).status()).toBe(200);
+  await expect.poll(async () => { const o = (await jobOf(request, id))?.orchestration; return o?.state === 'CONCEPT_REVIEW' && o.concept.step === 'final'; }, { timeout: 20000 }).toBe(true);
+  const final = (await jobOf(request, id))!.orchestration!.concept.versions.at(-1)!;
+  expect((await act(request, id, 'concept/approve', { version: final.version })).status()).toBe(200);
+}
+/** Thumbnail pick → final concept → three passes with their gates → final approval, through the API. */
+async function deliver(request: APIRequestContext, id: string) {
+  await pickThenApprove(request, id);
   await throughGates(request, id);
   const version = (await jobOf(request, id))!.orchestration!.finalCandidate!.version;
   expect((await act(request, id, 'final/approve', { version })).status()).toBe(200);
@@ -151,7 +158,7 @@ test('the whole job: choose artwork → brief → send → finished in Jobs', as
   await expect(job).toContainText('Mascot Character');
   await expect(job).toHaveAttribute('data-status', 'review', { timeout: 15000 });
   // Flow diagram: three thumbnails (Claude SVG), the designer picks one.
-  const conceptReview = job.getByRole('region', { name: 'Preview review' });
+  const conceptReview = job.getByRole('region', { name: 'Thumbnail pick' });
   const thumbs = conceptReview.getByRole('list', { name: 'Thumbnails' });
   await expect(thumbs.getByRole('img')).toHaveCount(3);
   for (const [i, option] of ['A', 'B', 'C'].entries()) {
@@ -165,6 +172,11 @@ test('the whole job: choose artwork → brief → send → finished in Jobs', as
   expect((await page.request.get(`/api/production/jobs/${jobId}/files/artwork.psd`)).status()).toBe(404);
   await noOverflow(page);
   await thumbs.getByRole('button', { name: 'Pick option A' }).click();
+  // B1: the pick draws the final concept; nothing is drawn until the designer approves it
+  const finalReview = job.getByRole('region', { name: 'Final concept review' });
+  await expect(finalReview.getByRole('img', { name: 'Final concept (version 4)' })).toBeVisible({ timeout: 15000 });
+  await noOverflow(page);
+  await finalReview.getByRole('button', { name: 'Approve final concept (start drawing)' }).click();
 
   // Production in three passes on one native file, each ending at a designer gate; changes redo only that pass.
   const passes = job.getByRole('list', { name: 'Passes' });
@@ -500,7 +512,8 @@ test('master orchestration gates: reject with feedback, no step out of order, no
   expect((await act(request, job.id, 'concept/approve', { version: 7 })).status()).toBe(409);
   expect((await act(request, job.id, 'concept/reject', { feedback: '' })).status()).toBe(400);
   expect((await request.get(`/api/production/jobs/${job.id}/files/artwork.psd`)).status()).toBe(404);
-  expect((await act(request, job.id, 'concept/approve', { version: 1 })).status()).toBe(200);
+  expect((await act(request, job.id, 'concept/approve', { version: 1 })).status(), 'a thumbnail is picked, never approved for production').toBe(409);
+  await pickThenApprove(request, job.id);
   await expect.poll(async () => (await jobOf(request, job.id))?.orchestration?.state, { timeout: 20000 }).toBe('PASS_REVIEW');
   expect((await act(request, job.id, 'final/approve', { version: '0'.repeat(64) })).status(), 'no final approval before the gates').toBe(409);
   expect((await act(request, job.id, 'pass/reject', { feedback: '' })).status()).toBe(400);
@@ -530,13 +543,13 @@ test('master orchestration gates: reject with feedback, no step out of order, no
   await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Jobs' }).click();
   await page.getByRole('button', { name: 'Refresh' }).click();
   const card = page.getByRole('list', { name: 'Jobs' }).getByRole('listitem').filter({ hasText: brief });
-  const review = card.getByRole('region', { name: 'Preview review' });
+  const review = card.getByRole('region', { name: 'Thumbnail pick' });
   await review.getByLabel('None of them? Say what should change').fill('Make the owl purple');
   await review.getByRole('button', { name: 'Make new thumbnails' }).click();
   await expect(card.getByRole('img', { name: 'Thumbnail A (version 4)' })).toBeVisible({ timeout: 15000 });
   await expect(card.getByRole('img', { name: 'Thumbnail C (version 6)' })).toBeVisible();
   expect((await jobOf(request, r.id))?.orchestration?.concept.versions.slice(3).map((v) => v.feedback)).toEqual(['Make the owl purple', 'Make the owl purple', 'Make the owl purple']);
-  expect((await act(request, r.id, 'concept/approve', { version: 1 })).status(), 'only a thumbnail of the newest round can be picked').toBe(409);
+  expect((await act(request, r.id, 'concept/pick', { version: 1 })).status(), 'only a thumbnail of the newest round can be picked').toBe(409);
   await noOverflow(page);
 });
 
@@ -546,7 +559,7 @@ test('designer controls: job settings, and a gate note for one asset pinned to t
   const made = await request.post('/api/production/jobs', { data: { styleId: 'chibi', ratio: 'Square', brief, templateId: 'mascot' } });
   const { job } = (await made.json()) as { job: ApiJob };
   await waitState(request, job.id, 'CONCEPT_REVIEW');
-  expect((await act(request, job.id, 'concept/approve', { version: 1 })).status()).toBe(200);
+  await pickThenApprove(request, job.id);
   await waitState(request, job.id, 'PASS_REVIEW');
   expect((await act(request, job.id, 'settings', { settings: { dpi: 5 } })).status()).toBe(400);
 

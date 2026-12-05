@@ -84,7 +84,7 @@ export function UsagePanel() {
       {models && !draft && (
         <div className="usage-models">
           <ul className="usage-model-list">
-            {ROLES.map((r) => <li key={r}><strong>{ROLE_LABEL[r]}</strong>: {models[r].model}, effort {models[r].effort}, up to {models[r].maxTurns} turns</li>)}
+            {ROLES.filter((r) => models[r]).map((r) => <li key={r}><strong>{ROLE_LABEL[r]}</strong>: {models[r].model}, effort {models[r].effort}, up to {models[r].maxTurns} turns</li>)}
           </ul>
           {saved && <p className="usage-line">Saved. The next runs use these models.</p>}
           <button type="button" className="btn btn-sm" onClick={() => { setDraft(structuredClone(models)); setSaved(false); }}>Edit models</button>
@@ -92,7 +92,7 @@ export function UsagePanel() {
       )}
       {draft && (
         <form className="usage-models" onSubmit={(e) => { e.preventDefault(); void save(); }}>
-          {ROLES.map((r) => (
+          {ROLES.filter((r) => draft[r]).map((r) => (
             <fieldset key={r} className="usage-role">
               <legend>{ROLE_LABEL[r]}</legend>
               <select aria-label={`${ROLE_LABEL[r]} model`} value={draft[r].model} onChange={(e) => change(r, { model: e.target.value })}>

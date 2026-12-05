@@ -135,7 +135,7 @@ export function JobSettingsPanel({ settings, onSave }: { settings?: JobSettings;
           {modelsError && <p role="alert">{modelsError}</p>}
           {models && (
             <ul>
-              {ROLES.map((r) => <li key={r}><strong>{ROLE_LABEL[r]}</strong>: {models[r].model}, effort {models[r].effort}, up to {models[r].maxTurns} turns</li>)}
+              {ROLES.filter((r) => models[r]).map((r) => <li key={r}><strong>{ROLE_LABEL[r]}</strong>: {models[r].model}, effort {models[r].effort}, up to {models[r].maxTurns} turns</li>)}
             </ul>
           )}
           <p className="orch-note">These are studio-wide (production/models.json). Change them under Usage and models.</p>

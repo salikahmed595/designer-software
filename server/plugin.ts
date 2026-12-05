@@ -19,7 +19,8 @@
  *   GET  /api/production/jobs/:id/concepts/:n          a preview image (for the designer; never reachable from production)
  *   GET  /api/production/jobs/:id/concepts/:n/assets/:a one asset of a vector preview, as PNG
  *   GET  /api/production/jobs/:id/breakdown/:n         the client breakdown: 1 sketch, 2 line art, 3 colour
- *   POST /api/production/jobs/:id/concept/approve      {version}      lock that concept and start production
+ *   POST /api/production/jobs/:id/concept/pick         {version}      pick a thumbnail: draw the final concept from it (no production)
+ *   POST /api/production/jobs/:id/concept/approve      {version}      approve the final concept: lock it and start production
  *   POST /api/production/jobs/:id/concept/reject       {feedback}     make a new concept that answers the feedback
  *   POST /api/production/jobs/:id/final/approve        {version}      export exactly that version
  *   POST /api/production/jobs/:id/final/reject         {feedback}     correct, then review again
@@ -642,7 +643,7 @@ export function productionBridge(): Plugin {
       return send(res, r.status, r.body);
     }
 
-    const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|pass\/approve|pass\/reject|pass\/override|final\/approve|final\/reject|resume|cancel|change|pause|guide|answer|goal|rewind|redo|settings|breakpoints)$/.exec(route);
+    const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/pick|concept\/reject|pass\/approve|pass\/reject|pass\/override|final\/approve|final\/reject|resume|cancel|change|pause|guide|answer|goal|rewind|redo|settings|breakpoints)$/.exec(route);
     const improve = /^(?:skills\/([a-z0-9][a-z0-9-]{0,63})\/(improve|rollback)|proposals\/([a-f0-9]{12})\/(approve|reject))$/.exec(route);
     const appFocus = /^apps\/(photoshop|illustrator)\/focus$/.exec(route);
     if (req.method !== 'POST' || (!action && !improve && !appFocus && intakeHit?.kind !== 'confirm' && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models', 'feedback', 'brief-presets', 'brief/analyse', 'brief/write', 'screens'].includes(route))) return handleFiles(req, res, route);
@@ -660,11 +661,12 @@ export function productionBridge(): Plugin {
       if (!orch.has(action[1])) return send(res, 404, { error: 'That job is not there.' });
       const b = (body ?? {}) as {
         version?: unknown; feedback?: unknown; sha256?: unknown; note?: unknown; stage?: unknown; save?: unknown;
-        text?: unknown; answer?: unknown; saveForSkill?: unknown; goal?: unknown; checkpoint?: unknown; asset?: unknown; pin?: unknown; settings?: unknown;
+        text?: unknown; answer?: unknown; saveForSkill?: unknown; goal?: unknown; checkpoint?: unknown; asset?: unknown; pin?: unknown; settings?: unknown; thumbnails?: unknown;
       };
       const [id, what] = [action[1], action[2]];
       const r = what === 'concept/approve' ? await orch.approveConcept(id, b.version)
-        : what === 'concept/reject' ? await orch.rejectConcept(id, b.feedback)
+        : what === 'concept/pick' ? await orch.pickConcept(id, b.version)
+        : what === 'concept/reject' ? await orch.rejectConcept(id, b.feedback, undefined, { thumbnails: b.thumbnails })
         : what === 'pass/approve' ? await orch.approvePass(id, b.sha256)
         : what === 'pass/reject' ? await orch.rejectPass(id, b.feedback, undefined, { asset: b.asset, pin: b.pin })
         // the designer's approval over the verifier: only this dashboard route calls it (local-only + origin checks above)

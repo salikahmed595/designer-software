@@ -5,15 +5,16 @@
  */
 import { useState } from 'react';
 import {
-  PASSES, STAGES, STAGE_LABEL, passInfo, thumbnailChoices, type JobState, type Orchestration, type StageStatus,
+  PASSES, STAGES, STAGE_LABEL, passInfo, type JobState, type Orchestration, type StageStatus,
 } from '../state/orchestration';
 import { ORCHESTRATION_SKILL, type JobView } from '../state/production';
 import { LiveStudio, type LiveAction } from './LiveJob';
 import { appFor, engineOf } from '../state/engines';
 import { GateFeedback, JobSettingsPanel } from './JobControls';
 import { CutWarnings } from './CutWarnings';
+import { ConceptGate, conceptStateLabel } from './ConceptGate';
 
-export type JobAction = 'concept/approve' | 'concept/reject' | 'pass/approve' | 'pass/reject' | 'final/approve' | 'final/reject' | 'resume' | 'pass/override' | 'cancel' | 'change' | 'settings' | LiveAction;
+export type JobAction = 'concept/approve' | 'concept/pick' | 'concept/reject' | 'pass/approve' | 'pass/reject' | 'final/approve' | 'final/reject' | 'resume' | 'pass/override' | 'cancel' | 'change' | 'settings' | LiveAction;
 export type Act = (id: string, action: JobAction, body?: Record<string, unknown>) => Promise<void>;
 
 const PHASES = ['Brief', 'Concept', 'Production', 'Review', 'Delivery'] as const;
@@ -62,8 +63,6 @@ export function OrchestratedJob({ job, act }: { job: JobView & { orchestration: 
       setBusy(false);
     }
   };
-  const choices = thumbnailChoices(o);
-  const picking = choices.some((v) => v.option) && choices.length > 1;
   const locked = o.concept.locked ? o.concept.versions.find((v) => v.version === o.concept.locked?.version) : undefined;
   const phase = PHASE_OF[o.state];
   const finished = o.state === 'DELIVERED' || o.state === 'CANCELLED';
@@ -75,7 +74,7 @@ export function OrchestratedJob({ job, act }: { job: JobView & { orchestration: 
           <li key={p} className={phase > i || o.state === 'DELIVERED' ? 'is-done' : phase === i ? 'is-now' : ''} aria-current={phase === i ? 'step' : undefined}>{p}</li>
         ))}
       </ol>
-      <p className="orch-state"><strong>{STATE_LABEL[o.state]}</strong>{o.productionRuns > 0 && <> · production run {o.productionRuns}</>}</p>
+      <p className="orch-state"><strong>{conceptStateLabel(o) ?? STATE_LABEL[o.state]}</strong>{o.productionRuns > 0 && <> · production run {o.productionRuns}</>}</p>
       {o.concept.locked && (
         <ol className="orch-passes" aria-label="Passes">
           {PASSES.map((p) => {
@@ -87,34 +86,7 @@ export function OrchestratedJob({ job, act }: { job: JobView & { orchestration: 
         </ol>
       )}
 
-      {o.state === 'CONCEPT_REVIEW' && choices.length > 0 && (
-        <section className="orch-review" aria-label="Preview review">
-          {picking && <h4 className="orch-gate">Pick one thumbnail</h4>}
-          <ul className={picking ? 'orch-thumbs' : 'orch-single'} aria-label={picking ? 'Thumbnails' : 'Preview'}>
-            {choices.map((v) => (
-              <li key={v.version}>
-                <img className="orch-concept" src={`/api/production/jobs/${job.id}/concepts/${v.version}`} alt={v.option ? `Thumbnail ${v.option} (version ${v.version})` : `Preview version ${v.version}`} />
-                {v.description && <p className="orch-note">{v.description}</p>}
-                <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void run('concept/approve', { version: v.version })}>
-                  {v.option ? `Pick option ${v.option}` : `Approve preview v${v.version}`}
-                </button>
-              </li>
-            ))}
-          </ul>
-          <p className="orch-note">{picking ? 'Each thumbnail is a different direction for the whole design, so you choose the result before anything is drawn.' : `Preview v${choices[0].version} — the whole design first, so you see the result before anything is drawn.`} {choices[0].vector ? <>Claude drew it as vectors, one asset at a time; once you choose, every asset is rebuilt as editable, named layers in {engine.apps.Illustrator} / {engine.apps.Photoshop}.</> : <>It is a <strong>reference only</strong>: the artwork is drawn from scratch in {engine.apps.Illustrator} / {engine.apps.Photoshop} after you choose.</>}</p>
-          {!picking && choices[0].vector && choices[0].vector.assets.length > 0 && (
-            <ul className="orch-assets" aria-label="Preview assets">
-              {choices[0].vector.assets.map((a) => (
-                <li key={a.id}>
-                  <img src={`/api/production/jobs/${job.id}/concepts/${choices[0].version}/assets/${a.id}`} alt={`${a.name} (asset)`} loading="lazy" />
-                  <span>{a.name}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-          <Feedback label={picking ? 'None of them? Say what should change' : 'What should change in the preview?'} button={picking ? 'Make new thumbnails' : 'Make a new preview'} onSend={(feedback) => run('concept/reject', { feedback })} />
-        </section>
-      )}
+      <ConceptGate jobId={job.id} o={o} busy={busy} apps={`${engine.apps.Illustrator} / ${engine.apps.Photoshop}`} run={run} Feedback={Feedback} />
 
       {o.state === 'PASS_REVIEW' && o.passCandidate && (
         <section className="orch-review" aria-label={passInfo(o.passCandidate.pass).gate}>

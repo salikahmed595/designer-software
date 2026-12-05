@@ -89,6 +89,96 @@ async function toConceptReview(s: ReturnType<typeof setup>, job = JOB) {
   return created.id;
 }
 
+/** B1: the designer picks a thumbnail (one final concept is drawn from it), then approves that final concept. */
+async function pickAndApprove(s: ReturnType<typeof setup>, id: string, version = 1) {
+  const picked = await s.orch.pickConcept(id, version);
+  if (!picked.ok) return picked;
+  await s.orch.idle();
+  const final = s.orch.get(id)!.orchestration!.concept.versions.at(-1)!;
+  return s.orch.approveConcept(id, final.version);
+}
+
+describe('B1: pick a thumbnail, then approve the final concept (owner rule: nothing is drawn before the final concept is approved)', () => {
+  it('a pick draws ONE final concept on the stronger model from the picked thumbnail and does NOT start production', async () => {
+    const calls: Array<{ role?: string; startFrom?: { png: string; svg: string | null; description: string | null } | null; prompt: string }> = [];
+    const s = setup({ thumbnails: 3, generateConcept: async (r) => { calls.push({ role: r.role, startFrom: r.startFrom ?? null, prompt: r.prompt }); return mockConcept(r); } });
+    const id = await toConceptReview(s);
+    expect(calls).toHaveLength(3);
+    expect(calls.every((c) => (c.role ?? 'preview') === 'preview')).toBe(true);
+    expect((await s.orch.pickConcept(id, 2)).ok).toBe(true);
+    await s.orch.idle();
+    const o = s.orch.get(id)!.orchestration!;
+    expect(calls).toHaveLength(4);
+    expect(calls[3].role).toBe('concept');
+    expect(calls[3].startFrom?.png).toMatch(/concept-v2\.png$/);
+    expect(calls[3].prompt).toMatch(/FINAL concept/);
+    expect(o.state).toBe('CONCEPT_REVIEW');
+    expect(o.concept).toMatchObject({ step: 'final', picked: 2, locked: null });
+    expect(o.concept.versions.at(-1)).toMatchObject({ version: 4, kind: 'final', option: 'Final' });
+    expect(s.orch.get(id)!.message).toMatch(/final concept is ready/i);
+    // production was not enqueued: no drawing run, no registry, no lock file
+    expect(s.creatorRuns).toHaveLength(0);
+    expect(o.registry).toEqual([]);
+    expect(existsSync(path.join(tmp, 'jobs', id, 'approvals', 'concept.json'))).toBe(false);
+  });
+
+  it('a thumbnail cannot be approved for production; only "Approve final concept" starts it', async () => {
+    const s = setup({ thumbnails: 3 });
+    const id = await toConceptReview(s);
+    const r = await s.orch.approveConcept(id, 1);
+    expect(r).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/Pick it first/) });
+    await s.orch.idle();
+    expect(s.creatorRuns).toHaveLength(0);
+    expect((await s.orch.pickConcept(id, 1)).ok).toBe(true);
+    await s.orch.idle();
+    expect(s.creatorRuns).toHaveLength(0);
+    // the thumbnail itself still cannot be approved in the final step
+    expect((await pickAndApprove(s, id)).ok).toBe(false);
+    expect((await s.orch.approveConcept(id, 4)).ok).toBe(true);
+    await s.orch.idle();
+    expect(s.orch.get(id)!.orchestration!.concept.locked).toMatchObject({ version: 4 });
+    expect(s.creatorRuns.length).toBeGreaterThan(0);
+  });
+
+  it('the final concept can be redrawn with a note (same pick), or the designer can go back to new thumbnails', async () => {
+    const s = setup({ thumbnails: 3 });
+    const id = await toConceptReview(s);
+    expect((await s.orch.pickConcept(id, 3)).ok).toBe(true);
+    await s.orch.idle();
+    expect((await s.orch.rejectConcept(id, 'Bigger eyes, show the teeth')).ok).toBe(true);
+    await s.orch.idle();
+    let o = s.orch.get(id)!.orchestration!;
+    expect(o.state).toBe('CONCEPT_REVIEW');
+    expect(o.concept).toMatchObject({ step: 'final', picked: 3 });
+    expect(o.concept.versions.map((v) => v.kind ?? 'thumbnail')).toEqual(['thumbnail', 'thumbnail', 'thumbnail', 'final', 'final']);
+    expect(s.conceptCalls.at(-1)!.prompt).toContain('Bigger eyes, show the teeth');
+    expect(s.creatorRuns).toHaveLength(0);
+    expect((await s.orch.rejectConcept(id, 'None of these directions work', undefined, { thumbnails: true })).ok).toBe(true);
+    await s.orch.idle();
+    o = s.orch.get(id)!.orchestration!;
+    expect(o.concept).toMatchObject({ step: 'thumbnails', picked: null });
+    expect(o.concept.versions.slice(5).map((v) => v.option)).toEqual(['A', 'B', 'C']);
+    expect(s.creatorRuns).toHaveLength(0);
+  });
+
+  it('a final concept interrupted by the usage limit or a restart resumes as the final concept, never as production', async () => {
+    let fail = false;
+    const s = setup({ generateConcept: async (r) => (fail ? { ok: false, error: 'could not be rendered (is Chrome installed?)' } : mockConcept(r)) });
+    const id = await toConceptReview(s);
+    fail = true;
+    expect((await s.orch.pickConcept(id, 1)).ok).toBe(true);
+    await s.orch.idle();
+    expect(s.orch.get(id)!.orchestration!.state).toBe('HUMAN_INTERVENTION_REQUIRED');
+    fail = false;
+    expect((await s.orch.resume(id, 'try again')).ok).toBe(true);
+    await s.orch.idle();
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.state).toBe('CONCEPT_REVIEW');
+    expect(o.concept.versions.at(-1)!.kind).toBe('final');
+    expect(s.creatorRuns).toHaveLength(0);
+  });
+});
+
 describe('brief → concept → designer review', () => {
   it('generates the concept server-side into the reference-only folder and waits for the designer', async () => {
     const s = setup();
@@ -117,7 +207,7 @@ describe('brief → concept → designer review', () => {
     const root = path.join(tmp, 'jobs', id);
     expect(await fs.readFile(path.join(root, 'brief', 'rules.md'), 'utf8')).toBe(RULES);
     expect(s.conceptCalls[0].prompt).toContain('- Never add lens flare');
-    expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
+    expect((await pickAndApprove(s, id)).ok).toBe(true);
     await s.orch.idle();
     await gates(s, id);
     expect((await readJson(path.join(root, 'production', 'job.json'))).studioRules).toBe(RULES);
@@ -134,7 +224,7 @@ describe('brief → concept → designer review', () => {
     expect(stored.brief).toBe('A fox knight PFP');
     expect(stored.refinedBrief).toBe(REFINED);
     expect(s.conceptCalls[0].prompt).toContain('Orange fur, silver armour');
-    expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
+    expect((await pickAndApprove(s, id)).ok).toBe(true);
     await s.orch.idle();
     await gates(s, id);
     const agentJob = await readJson(path.join(root, 'production', 'job.json'));
@@ -153,7 +243,7 @@ describe('brief → concept → designer review', () => {
     expect(existsSync(path.join(root, 'brief', 'reference-more-2.png'))).toBe(true);
     const stored = await readJson(path.join(root, 'brief', 'job.json'));
     expect(stored.moreReferences).toEqual([{ file: 'reference-more-1.png', ext: 'png', role: 'Character reference' }, { file: 'reference-more-2.png', ext: 'png', role: 'Background reference' }]);
-    expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
+    expect((await pickAndApprove(s, id)).ok).toBe(true);
     await s.orch.idle();
     await gates(s, id);
     const job = await readJson(path.join(root, 'production', 'job.json'));
@@ -197,7 +287,7 @@ describe('brief → concept → designer review', () => {
   it('after approval, production gets the approved vector preview as a blueprint: SVGs only, never a PNG, with the scale to the real canvas', async () => {
     const s = setup();
     const id = await toConceptReview(s);
-    expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
+    expect((await pickAndApprove(s, id)).ok).toBe(true);
     await s.orch.idle();
     await gates(s, id);
     const prod = path.join(tmp, 'jobs', id, 'production');
@@ -250,14 +340,14 @@ describe('brief → concept → designer review', () => {
     expect(o.state).toBe('CONCEPT_REVIEW');
     expect(o.concept.versions.map((v) => [v.version, v.feedback])).toEqual([[1, null], [2, 'Silver armour, not gold']]);
     expect(s.conceptCalls[1].prompt).toContain('Silver armour, not gold');
-    expect((await s.orch.approveConcept(id, 1)).ok).toBe(false);
+    expect((await pickAndApprove(s, id)).ok).toBe(false);
   });
 
   it('refuses to approve a concept whose file changed after it was made', async () => {
     const s = setup();
     const id = await toConceptReview(s);
     await fs.appendFile(path.join(tmp, 'jobs', id, 'concepts', 'reference_only', 'concept-v1.png'), 'tampered');
-    const r = await s.orch.approveConcept(id, 1);
+    const r = await pickAndApprove(s, id);
     expect(r).toMatchObject({ ok: false, error: expect.stringMatching(/changed/) });
     expect(s.creatorRuns).toHaveLength(0);
   });
@@ -274,11 +364,13 @@ describe('three thumbnails, the designer picks one (flow diagram)', () => {
     expect(s.conceptCalls[1].prompt).toMatch(/Option B of 3/);
     expect(s.conceptCalls[2].prompt).toMatch(/Option C of 3/);
     expect(s.orch.get(id)!.message).toMatch(/Pick one/);
-    const r = await s.orch.approveConcept(id, 2);
+    // B1: picking B draws the final concept (v4) from B; approving that locks it and starts production
+    const r = await pickAndApprove(s, id, 2);
     expect(r.ok).toBe(true);
     await s.orch.idle();
     const after = s.orch.get(id)!.orchestration!;
-    expect(after.concept.locked).toMatchObject({ version: 2, sha256: o.concept.versions[1].sha256 });
+    expect(after.concept.picked).toBe(2);
+    expect(after.concept.locked).toMatchObject({ version: 4, sha256: after.concept.versions[3].sha256 });
     expect(s.creatorRuns).toHaveLength(1);
   });
 
@@ -347,8 +439,8 @@ describe('three thumbnails, the designer picks one (flow diagram)', () => {
     const o = s.orch.get(id)!.orchestration!;
     expect(o.concept.versions.map((v) => [v.round, v.option])).toEqual([[1, 'A'], [1, 'B'], [1, 'C'], [2, 'A'], [2, 'B'], [2, 'C']]);
     expect(s.conceptCalls.slice(3).every((c) => c.prompt.includes('Warmer light, closer camera'))).toBe(true);
-    expect((await s.orch.approveConcept(id, 1)).ok).toBe(false);
-    expect((await s.orch.approveConcept(id, 6)).ok).toBe(true);
+    expect((await pickAndApprove(s, id)).ok).toBe(false);
+    expect((await pickAndApprove(s, id, 6)).ok).toBe(true);
   });
 });
 
@@ -366,7 +458,7 @@ describe('structure check before Gate 4 (flow diagram)', () => {
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     await s.orch.idle();
@@ -383,7 +475,7 @@ describe('structure check before Gate 4 (flow diagram)', () => {
   it('when the structure check cannot run, nothing reaches the designer: a human is asked', async () => {
     const s = setup({ checkStructure: async () => ({ ok: false, error: 'Illustrator did not answer.' }) });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     await s.orch.idle();
@@ -401,7 +493,7 @@ describe('structure check before Gate 4 (flow diagram)', () => {
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     await s.orch.idle();
@@ -417,13 +509,15 @@ describe('production gate', () => {
     const s = setup();
     const id = await toConceptReview(s);
     expect(s.creatorRuns).toHaveLength(0);
-    const r = await s.orch.approveConcept(id, 1);
+    const r = await pickAndApprove(s, id);
     expect(r.ok).toBe(true);
     await s.orch.idle();
     expect(s.creatorRuns).toHaveLength(1);
     const run = s.creatorRuns[0];
     const o = s.orch.get(id)!.orchestration!;
-    expect(o.concept.locked).toMatchObject({ version: 1, sha256: o.concept.versions[0].sha256, by: 'designer' });
+    // the lock is on the approved final concept (v2, drawn from thumbnail v1), never on the thumbnail
+    expect(o.concept.locked).toMatchObject({ version: 2, sha256: o.concept.versions[1].sha256, by: 'designer' });
+    expect(o.concept.versions[1].kind).toBe('final');
     expect(existsSync(path.join(tmp, 'jobs', id, 'approvals', 'concept.json'))).toBe(true);
 
     // master orchestration first, then the style skill
@@ -451,7 +545,7 @@ describe('production gate', () => {
     });
     const s = setup({ claudeJson: async () => craftJson });
     const id = await toConceptReview(s, { ...JOB, engine: 'craft' });
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     const run = s.creatorRuns[0];
@@ -472,7 +566,7 @@ describe('production gate', () => {
   it('asks a human instead of drawing when the job’s apps are not connected', async () => {
     const s = setup({ engineReady: (e) => (e === 'craft' ? 'PhotoCraft could not be started: its program is not where it was registered.' : null) });
     const id = await toConceptReview(s, { ...JOB, engine: 'craft' });
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     expect(s.creatorRuns).toHaveLength(0);
@@ -483,7 +577,7 @@ describe('production gate', () => {
   it('refuses production when a needed skill is missing', async () => {
     const s = setup({ missingSkills: async (names) => names.filter((n) => n === '2d-pfp') });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     expect(s.creatorRuns).toHaveLength(0);
@@ -494,7 +588,7 @@ describe('production gate', () => {
   it('waits at ASSET_PLANNING while no runner is available', async () => {
     const s = setup({ canRun: () => false });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     expect(state(s.orch, id)).toBe('ASSET_PLANNING');
@@ -506,13 +600,14 @@ describe('stages → verification → final review → export', () => {
   it('runs the happy path to FINAL_REVIEW with every stage passed or verified N/A and evidence paths', async () => {
     const s = setup();
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     const o = s.orch.get(id)!.orchestration!;
     expect(o.state).toBe('FINAL_REVIEW');
     const pass = ['PRODUCTION', 'STAGE_VERIFYING', 'PASS_REVIEW', 'PASS_APPROVED'];
-    expect(o.history.map((h) => h.to).slice(4)).toEqual(['CONCEPT_APPROVED', 'ASSET_PLANNING', ...pass, ...pass, ...pass, 'ASSEMBLY', 'FINAL_QA', 'FINAL_REVIEW']);
+    // B1: pick → the final concept is drawn and reviewed → approve
+    expect(o.history.map((h) => h.to).slice(4)).toEqual(['CONCEPT_GENERATING', 'CONCEPT_QA', 'CONCEPT_REVIEW', 'CONCEPT_APPROVED', 'ASSET_PLANNING', ...pass, ...pass, ...pass, 'ASSEMBLY', 'FINAL_QA', 'FINAL_REVIEW']);
     expect(o.history.filter((h) => h.to === 'PASS_REVIEW').map((h) => h.reason)).toEqual([
       expect.stringMatching(/Gate 1: approve the look/), expect.stringMatching(/Gate 2: feedback on colour/), expect.stringMatching(/Gate 3: feedback on line art/),
     ]);
@@ -536,7 +631,7 @@ describe('stages → verification → final review → export', () => {
   it('exports only the exact approved version, then delivers', async () => {
     const s = setup();
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     const version = s.orch.get(id)!.orchestration!.finalCandidate!.version;
@@ -553,14 +648,14 @@ describe('stages → verification → final review → export', () => {
     expect(await fs.readFile(path.join(root, 'exports', 'artwork.png'))).toEqual(await fs.readFile(path.join(root, 'production', 'output', 'preview.png')));
     expect(s.orch.exportFile(id, 'artwork.png')).toBe(path.join(root, 'exports', 'artwork.png'));
     const report = await readJson(path.join(root, 'final_report.json'));
-    expect(report).toMatchObject({ approvedVersion: version, concept: { version: 1 }, aiDisclosure: expect.stringMatching(/AI-assisted/) });
+    expect(report).toMatchObject({ approvedVersion: version, concept: { version: 2 }, aiDisclosure: expect.stringMatching(/AI-assisted/) });
     expect(s.orch.exportFile(id, 'artwork.psd')).toBe(path.join(root, 'exports', 'artwork.psd'));
   });
 
   it('refuses export when the files changed after approval', async () => {
     const s = setup();
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     const version = s.orch.get(id)!.orchestration!.finalCandidate!.version;
@@ -588,7 +683,7 @@ describe('stages → verification → final review → export', () => {
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id); // pass 1 and pass 2 use runs 1 and 2; pass 3 needs runs 3 and 4
     expect(s.creatorRuns).toHaveLength(4);
@@ -610,7 +705,7 @@ describe('stages → verification → final review → export', () => {
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     expect(s.creatorRuns).toHaveLength(4);
@@ -627,14 +722,14 @@ describe('stages → verification → final review → export', () => {
     reviewRuns.length = 0;
     const s = setup();
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     expect(s.reviewRuns).toHaveLength(1);
     const r = s.reviewRuns[0];
     expect(r.preview).toBe(path.join(r.paths.production, 'output', 'preview.png'));
     expect(r.brief).toBe(JOB.brief);
-    expect(r.concept).toMatch(/concept-v1\.png$/);
+    expect(r.concept).toMatch(/concept-v2\.png$/); // the approved final concept (B1), not the picked thumbnail
     expect(r.assets.map((a) => a.id)).toEqual(['background', 'fox']);
     expect(r.references).toEqual([]);
     const o = s.orch.get(id)!.orchestration!;
@@ -662,7 +757,7 @@ describe('stages → verification → final review → export', () => {
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     expect(s.creatorRuns).toHaveLength(4);
@@ -694,7 +789,7 @@ describe('stages → verification → final review → export', () => {
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     const second = await readJson(path.join(s.creatorRuns[3].paths.production, 'job.json'));
@@ -705,7 +800,7 @@ describe('stages → verification → final review → export', () => {
   it('when the final reviewer cannot run, a human is asked — the artwork is never passed unreviewed', async () => {
     const s = setup({ reviewFinal: async () => ({ ok: false, error: 'The final reviewer did not answer.' }) });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     const o = s.orch.get(id)!.orchestration!;
@@ -723,7 +818,7 @@ describe('stages → verification → final review → export', () => {
     await fs.writeFile(path.join(refs, 'anime-cel', 'notes.txt'), 'not an image');
     const s = setup({ referencesDir: refs });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     expect(s.reviewRuns.at(-1)!.references.sort()).toEqual([path.join(refs, 'anime-cel', 'pro-1.png'), path.join(refs, 'pfp', 'pro-2.jpg')].sort());
@@ -742,7 +837,7 @@ describe('stages → verification → final review → export', () => {
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id); // Gate 1 approved; run 2 skips the fox's colour stage; run 3 continues with it
     const o = s.orch.get(id)!.orchestration!;
@@ -769,7 +864,7 @@ describe('stages → verification → final review → export', () => {
     expect((await s.orch.setSettings(id, { maxTurns: 600 })).ok).toBe(true);
     expect((await s.orch.setSettings(id, { maxTurns: 20 })).ok).toBe(false);
     expect((await s.orch.setSettings(id, { maxTurns: 600 })).ok).toBe(true);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect(s.creatorRuns[0].maxTurns).toBe(600);
     expect(state(s.orch, id)).toBe('PASS_REVIEW'); // run 2 drew the fox; nobody had to step in
@@ -782,7 +877,7 @@ describe('stages → verification → final review → export', () => {
   it('a run that drew no part at all still asks a person (it would only repeat itself)', async () => {
     const s = setup({ runCreator: async () => ({ exitCode: 1, account: null }) });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     const o = s.orch.get(id)!.orchestration!;
     expect(o.state).toBe('HUMAN_INTERVENTION_REQUIRED');
@@ -809,7 +904,7 @@ describe('stages → verification → final review → export', () => {
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     // fail 1 → correction; fail 2 → over the limit of 1 → blocked, the designer is asked
     expect(state(s.orch, id)).toBe('HUMAN_INTERVENTION_REQUIRED');
@@ -840,7 +935,7 @@ describe('stages → verification → final review → export', () => {
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect(state(s.orch, id)).toBe('HUMAN_INTERVENTION_REQUIRED');
     expect((await s.orch.resume(id, 'Client agreed to drop the shards')).ok).toBe(true);
@@ -870,7 +965,7 @@ describe('stages → verification → final review → export', () => {
     it('records who and why, passes the open stages and moves on to the gate even with a part blocked', async () => {
       const s = s0 = blockedFox();
       const id = await toConceptReview(s);
-      await s.orch.approveConcept(id, 1);
+      await pickAndApprove(s, id);
       await s.orch.idle();
       expect(state(s.orch, id)).toBe('HUMAN_INTERVENTION_REQUIRED');
       expect(s.orch.get(id)!.orchestration!.registry.find((a) => a.id === 'fox')!.stages.comp.status).toBe('blocked');
@@ -899,7 +994,7 @@ describe('stages → verification → final review → export', () => {
     it('is refused while the job is paused only by the usage limit or waits on an agent question', async () => {
       const s = setup({ runCreator: async () => ({ exitCode: 1, account: null, limit: { kind: 'session', retryAt: null, message: 'limit' } }) });
       const id = await toConceptReview(s);
-      await s.orch.approveConcept(id, 1);
+      await pickAndApprove(s, id);
       await s.orch.idle();
       expect(s.orch.get(id)!.orchestration!.limitPaused).toBe(true);
       expect(await s.orch.approveOverVerifier(id, 'Approve it anyway')).toMatchObject({ ok: false, status: 409 });
@@ -909,7 +1004,7 @@ describe('stages → verification → final review → export', () => {
   it('a tool failure the agent reports is recorded as blocked with the exact reason', async () => {
     const s = setup({ creator: { fail: { asset: 'background', stage: 'sketch', reason: 'Photoshop connector has no brush tool' } } });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     const o = s.orch.get(id)!.orchestration!;
@@ -927,7 +1022,7 @@ describe('stages → verification → final review → export', () => {
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     const o = s.orch.get(id)!.orchestration!;
@@ -939,7 +1034,7 @@ describe('stages → verification → final review → export', () => {
   it('the client breakdown (sketch → line art → colour) is part of the approved version and is exported with it', async () => {
     const s = setup();
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     const root = path.join(tmp, 'jobs', id);
@@ -957,7 +1052,7 @@ describe('stages → verification → final review → export', () => {
     let n = 0;
     const s = setup({ runCreator: async (run) => mockCreate(run, { noBreakdown: n++ === 2 }) });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     expect(n).toBe(4);
@@ -969,7 +1064,7 @@ describe('stages → verification → final review → export', () => {
     let n = 0;
     const s = setup({ runCreator: async (run) => mockCreate(run, { noPreview: n++ === 0 }) });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect(state(s.orch, id)).toBe('PASS_REVIEW');
     expect(n).toBe(2);
@@ -982,7 +1077,7 @@ describe('stages → verification → final review → export', () => {
   it('a final rejection starts a correction run with the designer note, then a new review', async () => {
     const s = setup();
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     expect((await s.orch.rejectFinal(id, 'Move the title up 40 px')).ok).toBe(true);
@@ -997,7 +1092,7 @@ describe('the designer gates between passes (flow diagram)', () => {
   it('Gate 1 shows the colour comp; nothing more is drawn until the designer answers', async () => {
     const s = setup();
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     const o = s.orch.get(id)!.orchestration!;
     expect(o.state).toBe('PASS_REVIEW');
@@ -1014,7 +1109,7 @@ describe('the designer gates between passes (flow diagram)', () => {
   it('a gate is approved only for the exact preview the designer saw; the approval is saved', async () => {
     const s = setup();
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect((await s.orch.approvePass(id, 'not-the-hash')).ok).toBe(false);
     const sha = s.orch.get(id)!.orchestration!.passCandidate!.sha256;
@@ -1035,7 +1130,7 @@ describe('the designer gates between passes (flow diagram)', () => {
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect((await s.orch.approvePass(id, s.orch.get(id)!.orchestration!.passCandidate!.sha256)).ok).toBe(true);
     await s.orch.idle();
@@ -1056,7 +1151,7 @@ describe('the designer gates between passes (flow diagram)', () => {
   it('Gate 2 "changes" redoes the colour pass with the note, on the same file, then asks again', async () => {
     const s = setup();
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     const sha = s.orch.get(id)!.orchestration!.passCandidate!.sha256;
     expect((await s.orch.approvePass(id, sha)).ok).toBe(true);
@@ -1081,7 +1176,7 @@ describe('the designer gates between passes (flow diagram)', () => {
   it('after a restart, an approved gate picks up with the next pass', async () => {
     const s = setup({ canRun: () => false });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect(state(s.orch, id)).toBe('ASSET_PLANNING');
     let allow = true;
@@ -1111,7 +1206,7 @@ describe('cancel and restart', () => {
       }),
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await vi.waitFor(() => expect(state(s.orch, id)).toBe('PRODUCTION'), { timeout: 15000 });
     expect((await s.orch.cancel(id)).ok).toBe(true);
     await s.orch.idle();
@@ -1123,7 +1218,7 @@ describe('cancel and restart', () => {
   it('after a restart, a job that was mid-run asks a human and keeps its history', async () => {
     const s = setup({ runCreator: () => new Promise(() => undefined) });
     const id = await toConceptReview(s);
-    void s.orch.approveConcept(id, 1);
+    void pickAndApprove(s, id);
     await vi.waitFor(() => expect(state(s.orch, id)).toBe('PRODUCTION'), { timeout: 15000 });
     // a new server process loads the same folder
     const again = setup();
@@ -1154,7 +1249,7 @@ describe('limit-aware pause (subscription only: the job waits, it never switches
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     const v = s.orch.get(id)!;
     expect(hits).toEqual([HIT]);
@@ -1174,7 +1269,7 @@ describe('limit-aware pause (subscription only: the job waits, it never switches
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     setPaused(false);
     expect(s.orch.resumeAfterLimit()).toEqual([id]);
@@ -1188,8 +1283,10 @@ describe('limit-aware pause (subscription only: the job waits, it never switches
   it('no drawing run starts while the queue is paused; kick() after the pause lifts starts it', async () => {
     const { s, setPaused } = limited();
     const id = await toConceptReview(s);
+    expect((await s.orch.pickConcept(id, 1)).ok).toBe(true);
+    await s.orch.idle();
     setPaused(true);
-    await s.orch.approveConcept(id, 1);
+    expect((await s.orch.approveConcept(id, 2)).ok).toBe(true);
     await s.orch.idle();
     expect(s.creatorRuns).toHaveLength(0);
     expect(state(s.orch, id)).toBe('ASSET_PLANNING');
@@ -1208,7 +1305,7 @@ describe('limit-aware pause (subscription only: the job waits, it never switches
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect(hits).toHaveLength(1);
     expect(s.orch.get(id)!.orchestration!.limitPaused).toBe(true);
@@ -1239,7 +1336,7 @@ describe('limit-aware pause (subscription only: the job waits, it never switches
   it('a job blocked for another reason is never resumed by the server', async () => {
     const s = setup({ missingSkills: async (names) => names.filter((n) => n === '2d-pfp') });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect(s.orch.resumeAfterLimit()).toEqual([]);
     expect(state(s.orch, id)).toBe('HUMAN_INTERVENTION_REQUIRED');
@@ -1253,7 +1350,7 @@ describe('designer feedback from the gates, and approved lessons in the drawing 
     const id = await toConceptReview(s);
     expect((await s.orch.rejectConcept(id, 'The fox looks too young')).ok).toBe(true);
     await s.orch.idle();
-    await s.orch.approveConcept(id, s.orch.get(id)!.orchestration!.concept.versions.at(-1)!.version);
+    await pickAndApprove(s, id, s.orch.get(id)!.orchestration!.concept.versions.at(-1)!.version);
     await s.orch.idle();
     expect((await s.orch.rejectPass(id, 'Colours too muddy in the fur')).ok).toBe(true);
     await s.orch.idle();
@@ -1267,7 +1364,7 @@ describe('designer feedback from the gates, and approved lessons in the drawing 
     const asked: string[][] = [];
     const s = setup({ lessons: async (names) => { asked.push(names); return 'Designer lessons for "2d-pfp": - four fingers'; } });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect(asked[0]).toEqual(['universal-artwork-production-agent', '2d-pfp']);
     // slice C: the designer's goal card comes first; the approved lessons come before the drawing instructions
@@ -1281,7 +1378,7 @@ describe('designer feedback from the gates, and approved lessons in the drawing 
 describe('request change: on a job in progress or already delivered (plan slice 6)', () => {
   async function delivered(s: ReturnType<typeof setup>) {
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     await s.orch.approveFinal(id, s.orch.get(id)!.orchestration!.finalCandidate!.version);
@@ -1312,7 +1409,7 @@ describe('request change: on a job in progress or already delivered (plan slice 
     const notes: unknown[] = [];
     const s = setup({ onFeedback: (f) => { notes.push(f); } });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect(state(s.orch, id)).toBe('PASS_REVIEW');
     const runsBefore = s.creatorRuns.length;
@@ -1330,7 +1427,7 @@ describe('request change: on a job in progress or already delivered (plan slice 
     const prompts: string[] = [];
     const s = setup({ runCreator: async (run) => { prompts.push(run.prompt); if (prompts.length === 1) await hold; return mockCreate(run); } });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     for (let i = 0; i < 50 && prompts.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
     expect(state(s.orch, id)).toBe('PRODUCTION');
     const r = await s.orch.requestChange(id, { note: 'Add a small scar on the left ear', stage: 'line_art', save: false });
@@ -1385,7 +1482,7 @@ describe('bug audit: cancel, stale preview, approval race, unreadable jobs', () 
     const s = setup({ lessons: async () => { await cancelNow?.(); return ''; } });
     const id = await toConceptReview(s);
     cancelNow = () => s.orch.cancel(id);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect(state(s.orch, id)).toBe('CANCELLED');
     expect(s.creatorRuns).toHaveLength(0);
@@ -1398,7 +1495,7 @@ describe('bug audit: cancel, stale preview, approval race, unreadable jobs', () 
     const orig = s.deps.runCreator;
     id = await toConceptReview(s);
     s.deps.runCreator = async (run) => { const r = await orig(run); void s.orch.cancel(id); return r; };
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect(state(s.orch, id)).toBe('CANCELLED');
     expect(s.verifierRuns).toHaveLength(0);
@@ -1408,7 +1505,7 @@ describe('bug audit: cancel, stale preview, approval race, unreadable jobs', () 
     let runs = 0;
     const s = setup({ runCreator: async (run) => { runs++; return mockCreate(run, runs >= 2 ? { noPreview: true } : {}); } });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect(state(s.orch, id)).toBe('PASS_REVIEW'); // Gate 1 with run 1's preview
     const c = s.orch.get(id)!.orchestration!.passCandidate!;
@@ -1423,7 +1520,7 @@ describe('bug audit: cancel, stale preview, approval race, unreadable jobs', () 
   it('6: a Cancel that lands while the approval is checking the file wins', async () => {
     const s = setup();
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     const c = s.orch.get(id)!.orchestration!.passCandidate!;
     const approving = s.orch.approvePass(id, c.sha256);
@@ -1458,7 +1555,7 @@ describe('live studio (slice C)', () => {
     const s = setup();
     const id = await toConceptReview(s, { ...JOB, refinedBrief: REFINED });
     expect(s.orch.get(id)!.orchestration!.goal).toEqual({ mustHave: ['Orange fur'], mustAvoid: ['Gold trim'], answers: [], locks: [] });
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect(s.creatorRuns[0].prompt.startsWith("DESIGNER'S GOAL")).toBe(true);
     expect(s.creatorRuns[0].prompt).toContain('- Gold trim');
@@ -1484,7 +1581,7 @@ describe('live studio (slice C)', () => {
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     let o = s.orch.get(id)!.orchestration!;
     expect(o.state).toBe('HUMAN_INTERVENTION_REQUIRED');
@@ -1513,7 +1610,7 @@ describe('live studio (slice C)', () => {
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     for (let i = 0; i < 3; i++) {
       expect(s.orch.get(id)!.orchestration!.question).not.toBeNull();
@@ -1538,7 +1635,7 @@ describe('live studio (slice C)', () => {
     });
     const sent: string[] = [];
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await waitFor(() => !!live);
     live!.attach((t) => {
       sent.push(t);
@@ -1559,7 +1656,7 @@ describe('live studio (slice C)', () => {
   it('guidance with no run going waits for the next run', async () => {
     const s = setup();
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect((await s.orch.guide(id, 'Warmer shadows')).ok).toBe(true);
     expect(s.orch.live(id)!.guidance[0]).toMatchObject({ status: 'queued', mode: 'next-run' });
@@ -1584,7 +1681,7 @@ describe('live studio (slice C)', () => {
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await waitFor(() => !!signal);
     expect((await s.orch.pause(id)).ok).toBe(true);
     await s.orch.idle();
@@ -1603,7 +1700,7 @@ describe('live studio (slice C)', () => {
     const s = setup();
     const id = await toConceptReview(s, { ...JOB, refinedBrief: REFINED });
     await s.orch.setGoal(id, { mustHave: ['Orange fur'], mustAvoid: ['Gold trim'], answers: [{ question: 'Inner ears?', answer: 'Cream white' }], locks: [] });
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     expect(s.verifierRuns[0].brief).toMatch(/Inner ears\? → Cream white/);
@@ -1625,7 +1722,7 @@ describe('live studio (slice C)', () => {
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await waitFor(() => !!signal);
     await s.orch.pause(id);
     await s.orch.idle();
@@ -1635,7 +1732,7 @@ describe('live studio (slice C)', () => {
   it('rewind: the timeline lists the saved checkpoints; restoring one redoes only that asset from the next stage', async () => {
     const s = setup();
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     expect(state(s.orch, id)).toBe('FINAL_REVIEW');
@@ -1657,7 +1754,7 @@ describe('live studio (slice C)', () => {
   it('redo one part: one asset and stage with the note, the rest kept', async () => {
     const s = setup();
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     const r = await s.orch.redoPart(id, { asset: 'fox', stage: 'line_art', note: 'Redo the line art of the hands only' });
@@ -1691,7 +1788,7 @@ describe('an Adobe app closes mid-job (slice A)', () => {
     let s!: ReturnType<typeof setup>;
     s = setup({ runCreator: (run) => hang(s, signals)(run) });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await waitFor(() => signals.length === 1);
     expect(s.orch.appClosed('Photoshop 2023')).toEqual([id]);
     await s.orch.idle();
@@ -1720,7 +1817,7 @@ describe('an Adobe app closes mid-job (slice A)', () => {
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect(s.orch.get(id)!.orchestration!).toMatchObject({ state: 'HUMAN_INTERVENTION_REQUIRED', blocker: expect.stringMatching(/Illustrator 2022 closed/) });
     expect(s.verifierRuns).toHaveLength(0);
@@ -1735,7 +1832,7 @@ describe('an Adobe app closes mid-job (slice A)', () => {
     let s!: ReturnType<typeof setup>;
     s = setup({ runCreator: (run) => hang(s, signals)(run) });
     const id = await toConceptReview(s, { ...JOB, engine: 'craft' });
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await waitFor(() => signals.length === 1);
     expect(s.orch.appClosed('Photoshop 2023')).toEqual([]);
     expect(s.orch.handsOff('Photoshop')).toEqual([]);
@@ -1749,7 +1846,7 @@ describe('an Adobe app closes mid-job (slice A)', () => {
     let s!: ReturnType<typeof setup>;
     s = setup({ runCreator: (run) => hang(s, signals)(run) });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await waitFor(() => signals.length === 1);
     expect(s.orch.handsOff('Illustrator')).toEqual([id]);
     await s.orch.idle();
@@ -1770,7 +1867,7 @@ describe('designer controls per job (slice B)', () => {
     expect((await s.orch.setSettings(id, { dpi: 5 })).ok).toBe(false);
     expect((await s.orch.setSettings(id, { palette: ['#ff6a1a', '#111111'], exactText: 'FOX', dpi: 300 })).ok).toBe(true);
     expect(s.orch.get(id)!.orchestration!.settings).toMatchObject({ palette: ['#FF6A1A', '#111111'], dpi: 300 });
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     const p = s.creatorRuns[0].prompt;
     expect(p).toContain('Locked palette (use only these colours): #FF6A1A, #111111');
@@ -1793,7 +1890,7 @@ describe('designer controls per job (slice B)', () => {
     const root = path.join(tmp, 'jobs', id);
     expect((await readJson(path.join(root, 'plans', 'style_contract.json'))).size).toBe('1120 x 1120 px');
     expect(s.orch.get(id)!.orchestration!.styleContract!.size).toBe('1120 x 1120 px');
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     const job = await readJson(path.join(root, 'production', 'job.json'));
@@ -1814,7 +1911,7 @@ describe('designer controls per job (slice B)', () => {
     const id = await toConceptReview(s);
     expect(await s.orch.setSettings(id, { skill: 'not-here' })).toMatchObject({ ok: false, status: 409 });
     expect((await s.orch.setSettings(id, { skill: 'vtuber-master' })).ok).toBe(true);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect(s.creatorRuns[0].job.skills.map((k) => k.name)).toContain('vtuber-master');
     expect(s.creatorRuns[0].job.skills.map((k) => k.name)).not.toContain('2d-pfp');
@@ -1831,7 +1928,7 @@ describe('designer controls per job (slice B)', () => {
     });
     const id = await toConceptReview(s);
     await s.orch.setSettings(id, { maxRedos: 2 });
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect(s.creatorRuns).toHaveLength(2);
     expect(s.orch.get(id)!.orchestration!).toMatchObject({ state: 'HUMAN_INTERVENTION_REQUIRED', blocker: expect.stringMatching(/after 2 production runs/) });
@@ -1840,7 +1937,7 @@ describe('designer controls per job (slice B)', () => {
   it('a gate note for one asset, pinned to a spot, reopens only that asset and tells the agent where', async () => {
     const s = setup();
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect((await s.orch.rejectPass(id, 'Ear tip is too sharp', { source: 'gate' }, { asset: 'nope' })).ok).toBe(false);
     expect((await s.orch.rejectPass(id, 'Ear tip is too sharp', { source: 'gate' }, { asset: 'fox', pin: { x: 0.3, y: 0.2 } })).ok).toBe(true);
@@ -1871,7 +1968,7 @@ describe('anatomy packs per asset', () => {
     // the preview gets the Card (draw), never the Defects
     expect(s.conceptCalls[0].prompt).toContain('Teeth follow one row');
     expect(s.conceptCalls[0].prompt).not.toContain('Teeth differ in size');
-    expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
+    expect((await pickAndApprove(s, id)).ok).toBe(true);
     await s.orch.idle();
     await gates(s, id);
     expect(s.creatorRuns[0].prompt).toContain('Teeth follow one row');
@@ -1889,7 +1986,7 @@ describe('anatomy packs per asset', () => {
     const id = await toConceptReview(s, GODZILLA);
     // the studio re-syncs: the mouth card changes and the ladder goes away
     lib = { ...FIXTURE, ladder: null, packs: { ...FIXTURE.packs, 'mouth-teeth-tongue': { ...FIXTURE.packs['mouth-teeth-tongue'], card: '- NEW CARD', defects: '- NEW DEFECT (yes = defect)', sourceSha: 'b'.repeat(64) } } };
-    expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
+    expect((await pickAndApprove(s, id)).ok).toBe(true);
     await s.orch.idle();
     expect(s.creatorRuns[0].prompt).toContain('Teeth follow one row');
     expect(s.creatorRuns[0].prompt).not.toContain('NEW CARD');
@@ -1916,7 +2013,7 @@ describe('anatomy packs per asset', () => {
     for (const n of all) expect(s.conceptCalls[0].prompt).toContain(lib.packs[n].card.split('\n')[0]);
     const status = await readJson(path.join(root, 'status.json'));
     expect((status.orchestration.anatomyNotes ?? []).join(' ')).toMatch(/cut/i);
-    expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
+    expect((await pickAndApprove(s, id)).ok).toBe(true);
     await s.orch.idle();
     for (const n of all) expect(s.creatorRuns[0].prompt).toContain(lib.packs[n].card);
   });
@@ -1934,7 +2031,7 @@ describe('anatomy packs per asset', () => {
     const s = setup({ anatomy: () => lib });
     const job: ProductionJob = { ...JOB, brief: 'A sticker sheet', plan: { ...JOB.plan!, parts: [...parts, 'mouth'].map((name) => ({ name, app: 'Illustrator' as const, detail: '' })) } };
     const id = await toConceptReview(s, job);
-    expect((await s.orch.approveConcept(id, 1)).ok).toBe(true);
+    expect((await pickAndApprove(s, id)).ok).toBe(true);
     await s.orch.idle();
     const prompt = s.creatorRuns[0].prompt;
     const block = prompt.slice(prompt.indexOf('Anatomy packs per asset:'));
@@ -1965,7 +2062,7 @@ describe('see everything (E1, D3)', () => {
     const s = setup();
     const id = await toConceptReview(s, THREE);
     const brief = path.join(tmp, 'jobs', id, 'brief');
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     const want = [
@@ -1981,7 +2078,7 @@ describe('see everything (E1, D3)', () => {
   it('a final review that ignored the client pictures is not passed', async () => {
     const s = setup({ reviewFinal: async (run) => { reviewRuns.push(run); const r = await mockReviewFinal(run); return r.ok ? { ok: true, review: { ...r.review, comparedWith: ['brief', 'concept'] } } : r; } });
     const id = await toConceptReview(s, THREE);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     await gates(s, id);
     const log = (await fs.readFile(path.join(tmp, 'jobs', id, 'logs', 'final_review.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
@@ -1998,7 +2095,7 @@ describe('see everything (E1, D3)', () => {
   it('a long designer note is kept in full when the designer approves over the verifier', async () => {
     const s = setup({ maxStageCorrections: 0, runVerifier: async (run) => ({ ok: true, verdicts: run.items.map((i) => ({ asset: i.asset, stage: i.stage, pass: i.asset !== 'fox', defects: i.asset === 'fox' ? ['[critical] fox mouth: reads as lips. Expected: gum band. Fix: redraw'] : [] })) }) });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await s.orch.idle();
     expect(state(s.orch, id)).toBe('HUMAN_INTERVENTION_REQUIRED');
     const long = `Accepted: ${'k'.repeat(900)}`;
@@ -2023,7 +2120,7 @@ describe('see everything (E1, D3)', () => {
       },
     });
     const id = await toConceptReview(s);
-    await s.orch.approveConcept(id, 1);
+    await pickAndApprove(s, id);
     await waitFor(() => signals.length === 1);
     const at = Date.UTC(2026, 11, 5, 14, 3, 22);
     const ev = { app: 'Illustrator' as const, at, why: 'typed' as const, fg: 'Illustrator', under: 'Illustrator', prevFg: 'chrome', idleMs: 200, keys: true, mouse: false };

@@ -71,7 +71,10 @@ beforeAll(async () => {
   await maker.ready;
   jobId = (await maker.create(JOB)).id;
   await maker.idle();
-  await maker.approveConcept(jobId, 1);
+  // B1: pick the thumbnail, then approve the final concept drawn from it
+  await maker.pickConcept(jobId, 1);
+  await maker.idle();
+  await maker.approveConcept(jobId, 2);
   await maker.idle();
   if (maker.get(jobId)?.orchestration?.state !== 'HUMAN_INTERVENTION_REQUIRED') throw new Error('the job did not block');
 

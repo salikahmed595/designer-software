@@ -16,6 +16,8 @@ export const DEFAULT_MODELS: Models = {
   // 400: 6-part passes stopped at 250 turns in the full real run (2026-12-04); a job can set its own cap
   creator: { model: 'opus', effort: 'high', maxTurns: 400 },
   preview: { model: 'sonnet', effort: 'medium', maxTurns: 12 },
+  // B1 (2026-12-05): the one detailed final concept the designer approves before any drawing; the stronger model
+  concept: { model: 'opus', effort: 'high', maxTurns: 16 },
   verifier: { model: 'sonnet', effort: 'medium', maxTurns: 40 },
   finalReview: { model: 'sonnet', effort: 'medium', maxTurns: 30 },
   drafter: { model: 'sonnet', effort: 'low', maxTurns: 10 },

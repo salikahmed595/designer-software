@@ -212,6 +212,34 @@ describe('the vector preview (Claude, on the subscription — no paid image API)
     expect(!r.ok && r.error).toMatch(/"fox" was refused: it contains a script/);
     expect(r).toMatchObject({ retry: true }); // an unusable reply: another attempt may work
   }, 60_000);
+  // C1 (2026-12-05): run 2 came back without eyes and teeth; a part that draws nothing now fails the attempt
+  it('fails the attempt, naming the part, when a part drew nothing (after rendering)', async () => {
+    const fake = await fakeClaude({ assets: [{ id: 'background', svg: box('<rect width="1024" height="1024" fill="#ff6a1a"/>') }, { id: 'fox', svg: box('<g id="empty"></g>') }] });
+    const deps = realDeps({ env: {}, claudeBin: fake.bin, appDir: path.join(tmp, 'app'), skillDirs: () => [] });
+    const r = await deps.generateConcept(REQ({ workDir: path.join(tmp, 'preview-empty') }));
+    expect(r).toMatchObject({ ok: false, retry: true });
+    expect(!r.ok && r.error).toMatch(/part "fox" \(Fox\) drew nothing/);
+    expect(!r.ok && r.error).not.toMatch(/background/);
+  }, 60_000);
+
+  // B1 (2026-12-05): the final concept is drawn on the stronger model, from the picked thumbnail
+  it('the final concept runs on the concept role (Opus by default) and Reads the picked thumbnail first', async () => {
+    const fake = await fakeClaude({ assets: [{ id: 'background', svg: box('<rect width="1024" height="1024" fill="#ff6a1a"/>') }, { id: 'fox', svg: box('<circle cx="512" cy="512" r="200" fill="#111"/>') }] });
+    const deps = realDeps({ env: {}, claudeBin: fake.bin, appDir: path.join(tmp, 'app'), skillDirs: () => [] });
+    const startFrom = { png: 'D:/job/concepts/reference_only/concept-v2.png', svg: 'D:/job/concepts/reference_only/concept-v2/final.svg', description: 'A fox on orange' };
+    const r = await deps.generateConcept(REQ({ workDir: path.join(tmp, 'preview-final'), role: 'concept', startFrom }));
+    expect(r.ok).toBe(true);
+    const seen = await fake.seen();
+    expect(seen.args.slice(seen.args.indexOf('--model'), seen.args.indexOf('--model') + 2)).toEqual(['--model', DEFAULT_MODELS.concept.model]);
+    expect(DEFAULT_MODELS.concept.model).toBe('opus');
+    expect(seen.args).not.toContain('Write');
+    expect(seen.prompt).toContain('D:/job/concepts/reference_only/concept-v2.png');
+    expect(seen.prompt).toContain('D:/job/concepts/reference_only/concept-v2/final.svg');
+    const thumb = await deps.generateConcept(REQ({ workDir: path.join(tmp, 'preview-thumb') }));
+    expect(thumb.ok).toBe(true);
+    const seen2 = await fake.seen();
+    expect(seen2.args[seen2.args.indexOf('--model') + 1]).toBe(DEFAULT_MODELS.preview.model);
+  }, 60_000);
 });
 
 describe('the drawing agent’s command line follows the job’s apps', () => {
