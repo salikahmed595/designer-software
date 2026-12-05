@@ -20,6 +20,7 @@ import type { PartRedo } from './part-redo';
 import { briefForAI } from './brief-refine';
 import type { AgentQuestion, GoalCard } from './studio-live';
 import type { ReqCheck } from './requirements';
+import type { PaletteCheck } from './traits';
 
 export const JOB_STATES = [
   'BRIEF_PENDING', 'ART_DIRECTION_READY', 'CONCEPT_GENERATING', 'CONCEPT_QA', 'CONCEPT_REVIEW', 'CONCEPT_APPROVED',
@@ -263,6 +264,8 @@ export interface Orchestration {
   structure?: { run: number; report: StructureReport; problems: string[] } | null;
   /** E2: the last final review's answer per brief requirement ("n of n met") */
   reqCheck?: ReqCheck | null;
+  /** E4: base fills against the job palette after the colour pass (advisory) */
+  paletteCheck?: PaletteCheck | null;
   /** HUMAN_INTERVENTION_REQUIRED: why, and where resuming goes */
   blocker: string | null;
   resumeTo: 'CONCEPT_GENERATING' | 'STAGE_CORRECTING' | null;

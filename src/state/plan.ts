@@ -13,6 +13,7 @@ import { engineOf } from './engines';
 import { keepNote, planCutWarnings, planReferenceLine, planReferences } from './see-everything';
 import { parseRequirements, partReqs, planRequirementLines } from './requirements';
 import { PLAN_COUNTS_PROMPT, planCountsField, type PlanPartCounts } from './plan-counts';
+import { paletteSource, type PaletteSource } from './traits';
 
 export const PLAN_APPS = ['Illustrator', 'Photoshop'] as const;
 export type PlanApp = (typeof PLAN_APPS)[number];
@@ -22,7 +23,7 @@ export interface DesignPlan {
   understood: string;
   concept: string;
   composition: string;
-  palette: Array<{ name: string; hex: string }>;
+  palette: Array<{ name: string; hex: string; /** E4: measured from the references, the brand kit, or the planner's eye */ source?: PaletteSource }>;
   typography: string;
   /** the parts to draw, each in the app that makes it */
   parts: Array<{ name: string; app: PlanApp; detail: string; /** E2: the brief requirement ids (R01..) this part delivers */ reqs?: string[] }>;
@@ -65,9 +66,9 @@ export function parsePlan(raw: unknown): Parsed {
     .map((c) => {
       const o = (c ?? {}) as Record<string, unknown>;
       const hex = hexColour(o.hex);
-      return hex ? { name: str(o.name, PLAN_LIMITS.short) || hex, hex } : null;
+      return hex ? { name: str(o.name, PLAN_LIMITS.short) || hex, hex, ...paletteSource(o.source) } : null;
     })
-    .filter((c): c is { name: string; hex: string } => c !== null)
+    .filter((c): c is DesignPlan['palette'][number] => c !== null)
     .slice(0, PLAN_LIMITS.colours);
   if (palette.length < 2) return { ok: false, error: 'The plan needs at least two colours with valid hex codes (like #FF6A1A).' };
 

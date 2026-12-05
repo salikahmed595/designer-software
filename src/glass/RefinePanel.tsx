@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useState } from 'react';
 import { clientMessage, fieldsToText, textToFields, type BriefPresets, type BriefQuestion } from '../state/brief-refine';
 import { MAX_ANSWER, refineStatus, type FlowAction, type FlowState } from '../state/flow';
 import { api } from './Produce';
+import { CharacterCard } from './CharacterCard';
+import { cardNeeded, hasConfirmedCard } from '../state/traits';
 
 const post = <T,>(path: string, body: unknown) => api<T>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
@@ -61,6 +63,10 @@ export function RefinePanel({ state, dispatch, request, busy, setBusy, onSkip, e
   const [warn, setWarn] = useState(false);
   const [copied, setCopied] = useState(false);
   const titleId = useId();
+  // E3: a character or emote brief is used only after the designer confirmed the character card
+  const { presets } = useBriefPresets();
+  const needsCard = presets !== null && cardNeeded(state.brief.templateId, presets);
+  const cardMissing = needsCard && !!r?.refined && !hasConfirmedCard(r.refined);
 
   const run = async (what: () => Promise<void>) => {
     setError(null);
@@ -130,10 +136,12 @@ export function RefinePanel({ state, dispatch, request, busy, setBusy, onSkip, e
             <div className="refine-result">
               <label htmlFor={`${titleId}-refined`} className="step-title">Refined brief <span className="optional">(edit anything; [ASSUMED] means the client did not say)</span></label>
               <textarea id={`${titleId}-refined`} className="field refine-text" rows={12} value={r.refined} onChange={(e) => dispatch({ type: 'editRefined', text: e.target.value })} />
+              {needsCard && <CharacterCard refined={r.refined} request={request} busy={busy} onConfirm={(text) => dispatch({ type: 'editRefined', text })} />}
+              {cardMissing && <p className="muted" role="status">Confirm the character card before using this brief: the plan is made from it.</p>}
               <div className="refine-actions">
                 {status.refinedForJob
                   ? <span className="muted" role="status">Using this brief. The client’s original is kept with the job.</span>
-                  : <button type="button" className="btn btn-primary" disabled={busy || status.outdated || !r.refined.trim()} onClick={() => dispatch({ type: 'useRefined' })}>Use this brief</button>}
+                  : <button type="button" className="btn btn-primary" disabled={busy || status.outdated || !r.refined.trim() || cardMissing} onClick={() => dispatch({ type: 'useRefined' })}>Use this brief</button>}
                 <button type="button" className="btn" disabled={busy} onClick={() => dispatch({ type: 'discardRefine' })}>Discard</button>
               </div>
             </div>

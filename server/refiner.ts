@@ -13,6 +13,8 @@ import {
 } from '../src/state/brief-refine';
 import type { ProductionJob } from '../src/state/production';
 import { ART_STYLES } from '../src/state/styles';
+import { parseTraitCard, traitsPrompt, withBriefConflicts, type MeasuredPalette, type TraitCard } from '../src/state/traits';
+import { measureReferencePalette } from './palette';
 
 export interface RefinerDeps {
   presetsFile: string;
@@ -20,6 +22,8 @@ export interface RefinerDeps {
   workRoot: string;
   /** one read-only `claude -p` run in `dir`; returns its output (the CLI's JSON lines) */
   run: (prompt: string, dir: string) => Promise<string>;
+  /** E4: the dominant colours of the reference pictures, measured by code (default: ./palette.ts) */
+  measurePalette?: (job: ProductionJob) => Promise<MeasuredPalette>;
 }
 
 type Result<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -108,7 +112,24 @@ export function createRefiner(deps: RefinerDeps) {
     return r.ok ? { ok: true, value: { brief: r.value, text: renderRefinedBrief(r.value), preset: preset.id } } : r;
   }
 
-  return { presets, savePresets, analyse, write };
+  /**
+   * E3 + E4: the character card (body plan and traits, each with the picture it came from; conflicts between the brief
+   * and the pictures, or between pictures, left for the designer) from one read-only run, and the palette measured by code.
+   */
+  async function traits(job: ProductionJob): Promise<Result<{ card: TraitCard; palette: MeasuredPalette }>> {
+    const { dir, input } = await prepare(job, {});
+    const r = await once(dir, traitsPrompt({ artwork: input.artwork, dir: input.dir, references: input.references }), (out) => parseTraitCard(out, input.references.length));
+    if (!r.ok) return r;
+    let palette: MeasuredPalette;
+    try {
+      palette = await (deps.measurePalette ?? measureReferencePalette)(job);
+    } catch (e) {
+      palette = { swatches: [], notes: [`The colours could not be measured: ${e instanceof Error ? e.message : 'unknown error'}`] };
+    }
+    return { ok: true, value: { card: withBriefConflicts(r.value, job.brief), palette } };
+  }
+
+  return { presets, savePresets, analyse, write, traits };
 }
 
 /** The designer's answers, from the request: each question with its answer, or the assumption to use instead. */

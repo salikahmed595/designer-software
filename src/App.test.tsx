@@ -176,6 +176,10 @@ function stubBridge(runner: Runner | 'offline' = 'claude', opts: StubOptions = {
       }
       return json({ preset: 'character', brief: { sections: [] }, text: '## Subject and identity\n- A wolf gamer [client]\n\n## Colours and palette\n- Black and red [answer]\n- Dark gradient background [ASSUMED]' });
     }
+    if (url.endsWith('/brief/traits') && init?.method === 'POST') {
+      refineCalls.push({ step: 'traits', body: JSON.parse(String(init.body)) });
+      return json({ card: { items: [{ id: 'view_angle', group: 'body', kind: 'view_angle', label: 'View angle', value: 'three-quarter', side: null, count: null, from: ['brief'], edited: false }], conflicts: [] }, palette: { swatches: [], notes: [] } });
+    }
     if (url.endsWith('/plan') && init?.method === 'POST') {
       planCalls.push(JSON.parse(String(init.body)));
       if (opts.rejectPlan) return json({ error: opts.rejectPlan }, 502);
@@ -367,10 +371,16 @@ describe('step 2 — the brief', () => {
       const end = (refined as HTMLTextAreaElement).value.length;
       // "[[" types a literal "[" in user-event
       await user.type(refined, '\n- Gold eyes [[answer]', { initialSelectionStart: end, initialSelectionEnd: end });
+      // E3: a character brief is used only after the character card is confirmed
+      expect(screen.getByRole('button', { name: /use this brief/i })).toBeDisabled();
+      await user.click(screen.getByRole('button', { name: /read the character card/i }));
+      await user.click(await screen.findByRole('button', { name: /confirm the card/i }));
+      expect(refineCalls[2]).toMatchObject({ step: 'traits', body: { brief: 'A wolf gamer' } });
       await user.click(screen.getByRole('button', { name: /use this brief/i }));
       await user.click(screen.getByRole('button', { name: /^plan with claude/i }));
       await screen.findByRole('button', { name: /approve plan and draw/i });
-      expect(planCalls[0].refinedBrief).toMatch(/Gold eyes \[answer\]$/);
+      expect(planCalls[0].refinedBrief).toMatch(/^## Character card\n- Body plan, view angle: three-quarter \(brief\) \[client\]/);
+      expect(planCalls[0].refinedBrief).toMatch(/Gold eyes \[answer\] \(R\d+\)$/);
       expect(planCalls[0].brief).toBe('A wolf gamer');
       await user.click(screen.getByRole('button', { name: /approve plan and draw/i }));
       await waitFor(() => expect(posted).toHaveLength(1));

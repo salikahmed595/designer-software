@@ -27,6 +27,8 @@ export interface HygienePath {
   hidden: boolean;
   locked: boolean;
   area: number;
+  /** the fill colour as #RRGGBB, when the connector sends it (the palette check after the colour pass reads it) */
+  fill?: string;
 }
 export interface StructureHygiene {
   artboard: { width: number; height: number } | null;

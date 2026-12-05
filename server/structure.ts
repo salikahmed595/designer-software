@@ -49,6 +49,7 @@ function parseHygiene(v: unknown): StructureHygiene | undefined {
     paths.push({
       layer, ...(text(p.group) !== null ? { group: text(p.group)! } : {}), ...(text(p.name) !== null ? { name: text(p.name)! } : {}),
       points, closed: p.closed as boolean, filled: p.filled as boolean, stroked: p.stroked as boolean, strokeWidth, hidden: p.hidden as boolean, locked: p.locked as boolean, area,
+      ...(typeof p.fill === 'string' && /^#[0-9a-f]{6}$/i.test(p.fill) ? { fill: p.fill.toUpperCase() } : {}), // E4: the palette check
     });
   }
   return { artboard, paths, emptyGroups, emptyLayers };

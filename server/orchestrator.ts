@@ -63,6 +63,8 @@ type ConceptImage = { ok: true; png: Buffer; model: string } | { ok: false; erro
 import { judgeFinalReview, structureProblems, type FinalReviewReply, type StructureReport } from '../src/state/quality';
 import { runSellableCheck } from './sellable';
 import { partRedoMessage, runPartRedo, startPartRedo, type ConceptPartRunner } from './concept-part';
+import { runPaletteCheck } from './palette';
+import { paletteNote } from '../src/state/traits';
 
 export type StoredJobData = Omit<ProductionJob, 'reference' | 'moreReferences'> & {
   reference: { file: string; ext: string; role: string } | null;
@@ -801,7 +803,8 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     const sha256 = await sha256File(preview);
     rec.hasPreview = true;
     rec.o = { ...rec.o, passCandidate: { pass, sha256, createdAt: now() }, corrections: [] };
-    move(rec, 'PASS_REVIEW', 'server', `${passInfo(pass).label}: every asset verified — ${passInfo(pass).gate}`, ['production/output/preview.png']);
+    if (pass === 'color') rec.o = { ...rec.o, paletteCheck: await runPaletteCheck({ refinedBrief: rec.job.refinedBrief, settingsPalette: rec.o.settings?.palette ?? [], out: p.output, logs: p.logs, run, check: deps.checkStructure && engineOf(rec.job.engine).id === 'adobe' ? (file) => deps.checkStructure!({ file, jobId: rec.id }) : null }) }; // E4
+    move(rec, 'PASS_REVIEW', 'server', `${passInfo(pass).label}: every asset verified — ${passInfo(pass).gate}${pass === 'color' ? paletteNote(rec.o.paletteCheck) : ''}`, ['production/output/preview.png']);
     await save(rec);
   }
 

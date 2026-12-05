@@ -52,6 +52,7 @@
  *   GET  /api/production/brief-presets | POST {presets}  the brief checklists per artwork category (production/brief-presets.json)
  *   POST /api/production/brief/analyse   {job request}             the brief refiner: Claude asks clarifying questions (read-only run)
  *   POST /api/production/brief/write     {job request, refine}     the brief refiner: Claude writes the tagged brief from the answers
+ *   POST /api/production/brief/traits    {job request}             E3/E4: the character card (read-only run) and the palette measured from the pictures
  * A brief that forbids AI (or aiPermission "forbidden") goes to the hand-made route: no concept, no agent.
  * So does an existing film / TV / game / anime character (existingCharacter, or detected in the brief when not sent).
  *
@@ -111,6 +112,7 @@ import {
 } from '../src/state/production';
 import { buildPlanPrompt, demoPlan, planBriefData, readPlanReply, type DesignPlan } from '../src/state/plan';
 import { coveredPlan } from '../src/state/requirements';
+import { cardGateError, withPaletteSource } from '../src/state/traits';
 import {
   fakePsd, installSkill, listSkills, psdLayerCountOfFile, readSkillMap, readSkillText, saveCapped, skillDirs, skillInstallDir, writeSkillMap,
 } from './files';
@@ -651,7 +653,7 @@ export function productionBridge(): Plugin {
     const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/pick|concept\/reject|concept\/part|pass\/approve|pass\/reject|pass\/override|final\/approve|final\/reject|resume|cancel|change|pause|guide|answer|goal|rewind|redo|settings|breakpoints|lock)$/.exec(route);
     const improve = /^(?:skills\/([a-z0-9][a-z0-9-]{0,63})\/(improve|rollback)|proposals\/([a-f0-9]{12})\/(approve|reject))$/.exec(route);
     const appFocus = /^apps\/(photoshop|illustrator)\/focus$/.exec(route);
-    if (req.method !== 'POST' || (!action && !improve && !appFocus && intakeHit?.kind !== 'confirm' && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models', 'feedback', 'brief-presets', 'brief/analyse', 'brief/write', 'screens'].includes(route))) return handleFiles(req, res, route);
+    if (req.method !== 'POST' || (!action && !improve && !appFocus && intakeHit?.kind !== 'confirm' && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models', 'feedback', 'brief-presets', 'brief/analyse', 'brief/write', 'brief/traits', 'screens'].includes(route))) return handleFiles(req, res, route);
     // Every POST is JSON. Browsers can't send JSON to another site without asking first, which blocks other websites.
     if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: 'Send JSON.' });
     let body: unknown;
@@ -724,14 +726,14 @@ export function productionBridge(): Plugin {
       return r.ok ? send(res, 200, { presets: r.presets, error: null }) : send(res, 400, { error: r.error });
     }
 
-    if (route === 'brief/analyse' || route === 'brief/write') {
+    if (route === 'brief/analyse' || route === 'brief/write' || route === 'brief/traits') {
       if (runner === 'off') return send(res, 503, { error: `Claude can’t read the brief right now. ${detail}` });
       const asked = validatePlanRequest((await skillsState()).map, body);
       if (!asked.ok) return send(res, 400, { error: asked.errors.join(' ') });
       if (planning >= MAX_PLANS_AT_ONCE) return send(res, 429, { error: 'Claude is already busy with two briefs or plans. Try again in a minute.' });
       planning += 1;
       try {
-        const r = route === 'brief/analyse' ? await refiner.analyse(asked.job) : await refiner.write(asked.job, (body as { refine?: unknown }).refine);
+        const r = route === 'brief/traits' ? await refiner.traits(asked.job) : route === 'brief/analyse' ? await refiner.analyse(asked.job) : await refiner.write(asked.job, (body as { refine?: unknown }).refine);
         return r.ok ? send(res, 200, r.value) : send(res, 502, { error: r.error });
       } finally {
         planning -= 1;
@@ -803,11 +805,13 @@ export function productionBridge(): Plugin {
       if (runner === 'off') return send(res, 503, { error: `Claude can’t plan right now. ${detail}` });
       const asked = validatePlanRequest((await skillsState()).map, body);
       if (!asked.ok) return send(res, 400, { error: asked.errors.join(' ') });
+      const cardGate = cardGateError(asked.job, (await refiner.presets()).presets); // E3: the designer confirms the character card before planning
+      if (cardGate) return send(res, 409, { error: cardGate });
       if (planning >= MAX_PLANS_AT_ONCE) return send(res, 429, { error: 'Claude is already planning two jobs. Try again in a minute.' });
       planning += 1;
       try {
         const made = await planWithCounts((n, p) => makePlan(asked.job, n, p), asked.job, asked.note, asked.previous, loadAnatomyLibrary(path.resolve(process.env.LUMORA_ANATOMY_DIR ?? 'anatomy')), { fillMissing: runner === 'mock' });
-        return made.ok ? send(res, 200, { plan: made.plan }) : send(res, 502, { error: made.error });
+        return made.ok ? send(res, 200, { plan: withPaletteSource(made.plan, asked.job.refinedBrief) }) : send(res, 502, { error: made.error });
       } finally {
         planning -= 1;
       }
@@ -1009,6 +1013,10 @@ export function productionBridge(): Plugin {
 
 /** Mock runner: a fixed, valid refiner reply (tests and demos; no Claude run). */
 function mockRefineReply(prompt: string): string {
+  if (prompt.includes('write a character card')) {
+    const body = [{ key: 'view_angle', value: 'Mock: three-quarter', from: ['picture 1'] }, { key: 'body_shape', value: 'Mock: pear', from: ['picture 1'] }];
+    return JSON.stringify({ type: 'result', is_error: false, result: JSON.stringify({ body, traits: [{ kind: 'other', label: 'Mock trait', value: 'Mock value', from: ['brief'] }], conflicts: [] }) });
+  }
   const result = prompt.includes('Step 1 of 2')
     ? {
         understood: 'Mock: the brief as read.',
