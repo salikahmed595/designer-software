@@ -267,6 +267,8 @@ export interface Orchestration {
   /** the drawing session the next run continues (after Pause or an answer), and what it is told */
   resumeSession?: string | null;
   resumeMessage?: string | null;
+  /** E6: the designer's "stop after this part" stops ("asset/stage"); each is used once (server/run-map.ts) */
+  breakpoints?: string[];
   /** the designer's decisions (resume notes, gate notes, approvals over the verifier), newest last */
   designerDecisions?: DesignerDecision[];
   /** approvals the designer gave over the verifier: who, why, which pass and which stages were open */

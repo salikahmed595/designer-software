@@ -642,7 +642,7 @@ export function productionBridge(): Plugin {
       return send(res, r.status, r.body);
     }
 
-    const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|pass\/approve|pass\/reject|pass\/override|final\/approve|final\/reject|resume|cancel|change|pause|guide|answer|goal|rewind|redo|settings)$/.exec(route);
+    const action = /^jobs\/([a-z0-9]{12})\/(concept\/approve|concept\/reject|pass\/approve|pass\/reject|pass\/override|final\/approve|final\/reject|resume|cancel|change|pause|guide|answer|goal|rewind|redo|settings|breakpoints)$/.exec(route);
     const improve = /^(?:skills\/([a-z0-9][a-z0-9-]{0,63})\/(improve|rollback)|proposals\/([a-f0-9]{12})\/(approve|reject))$/.exec(route);
     const appFocus = /^apps\/(photoshop|illustrator)\/focus$/.exec(route);
     if (req.method !== 'POST' || (!action && !improve && !appFocus && intakeHit?.kind !== 'confirm' && !['jobs', 'plan', 'skills/assign', 'skills/add', 'limits/resume', 'models', 'feedback', 'brief-presets', 'brief/analyse', 'brief/write', 'screens'].includes(route))) return handleFiles(req, res, route);
@@ -680,6 +680,7 @@ export function productionBridge(): Plugin {
         : what === 'settings' ? await orch.setSettings(id, b.settings)
         : what === 'rewind' ? await orch.rewind(id, b.checkpoint, b.note)
         : what === 'redo' ? await orch.redoPart(id, { asset: b.asset, stage: b.stage, note: b.note })
+        : what === 'breakpoints' ? await orch.setBreakpoints(id, (b as { breakpoints?: unknown }).breakpoints)
         : await orch.cancel(id);
       return r.ok ? send(res, 200, { job: r.job }) : send(res, r.status, { error: r.error });
     }

@@ -46,6 +46,7 @@ import {
   redoPartRule, renderGoal, rewindRule, type CheckpointRef, type LiveState,
 } from '../src/state/studio-live';
 import type { LiveChannel } from './process';
+import { runMapEvent, setBreakpoints as setRunBreakpoints, startRunMap, stepPlanBlock } from './run-map';
 
 /** How a designer note is also saved as skill feedback: as a gate note, as a change request, or not at all. */
 type Record_ = { source: 'gate' | 'change'; stage?: string | null } | null;
@@ -668,7 +669,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const questionsLeft = Math.max(0, MAX_QUESTIONS_PER_PASS - (rec.o.questionsThisPass ?? 0));
     const settingsBlock = rec.o.settings ? renderSettings(rec.o.settings) : '';
     const anatomy = await jobAnatomy(rec);
-    const prompt = `${renderGoal(goal)}\n\n${settingsBlock ? `${settingsBlock}\n\n` : ''}${askBlock(questionsLeft)}\n\n${lessons ? `${lessons}\n\n` : ''}${buildOrchestratedPrompt({ ...jobOf(rec), reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint, pass })}
+    const prompt = `${renderGoal(goal)}\n\n${settingsBlock ? `${settingsBlock}\n\n` : ''}${askBlock(questionsLeft)}\n\n${stepPlanBlock(rec.o, active)}\n\n${lessons ? `${lessons}\n\n` : ''}${buildOrchestratedPrompt({ ...jobOf(rec), reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint, pass })}
 
 ${rulesBlock(rec.job.studioRules)}${anatomyText(rec, anatomy, 'draw', `Drawing run ${run}`, MAX_DRAW_RUN_ANATOMY_CHARS, true)}`;
     await fs.writeFile(path.join(p.control, `prompt-run-${run}.txt`), prompt);
@@ -678,9 +679,10 @@ ${rulesBlock(rec.job.studioRules)}${anatomyText(rec, anatomy, 'draw', `Drawing r
     rec.abort = new AbortController();
     rec.o = { ...rec.o, resumeSession: null, resumeMessage: null };
     rec.live = { ...rec.live, actions: [], finished: false, guidance: rec.live.guidance.map((g) => (g.status === 'queued' ? { ...g, status: 'sent' as const } : g)) };
+    startRunMap(rec, { resume: !!resumeSession, active });
     const live: LiveChannel = {
       onLine: (line) => {
-        for (const e of readLiveLine(line)) rec.live = applyLive(rec.live, e, now());
+        for (const e of readLiveLine(line)) { rec.live = applyLive(rec.live, e, now()); void runMapEvent(rec, e); }
       },
       attach: (w) => {
         rec.send = w;
@@ -1498,6 +1500,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     },
     list: (): JobView[] => [...recs.values()].map(view),
     pause, appClosed, handsOff, guide, answer, setGoal, setSettings, checkpoints, rewind, redoPart,
+    setBreakpoints: (id: string, raw: unknown) => setRunBreakpoints(find(id), raw, { save, okView, fail }),
     /** what the agent of this job is doing now (in memory), or undefined */
     live: (id: string): LiveState | undefined => find(id)?.live,
     /** jobs found on disk whose files could not be read (shown to the designer, never silently dropped) */

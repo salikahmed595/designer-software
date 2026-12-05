@@ -6,8 +6,9 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 import { STAGES, STAGE_LABEL, type Orchestration, type Stage } from '../state/orchestration';
 import { MAX_QUESTIONS_PER_PASS, type CheckpointRef, type GoalCard, type Guidance, type LiveState } from '../state/studio-live';
+import { RunMapPanel } from './RunMap';
 
-export type LiveAction = 'pause' | 'guide' | 'answer' | 'goal' | 'rewind' | 'redo' | 'cancel';
+export type LiveAction = 'pause' | 'guide' | 'answer' | 'goal' | 'rewind' | 'redo' | 'cancel' | 'breakpoints';
 type Run = (action: LiveAction, body?: Record<string, unknown>) => Promise<void>;
 
 interface CaptureStatus { state: 'starting' | 'ok' | 'minimized' | 'not-open' | 'error'; app: string | null; title: string | null; at: number; error?: string }
@@ -156,6 +157,7 @@ export function LiveStudio({ jobId, o, act, busy, skill }: { jobId: string; o: O
           {live.actions.map((a, i) => <li key={`${a.at}-${i}`}><time dateTime={new Date(a.at).toISOString()}>{new Date(a.at).toLocaleTimeString()}</time> {a.text}</li>)}
         </ol>
       )}
+      <RunMapPanel map={live?.runMap} names={Object.fromEntries(o.registry.map((a) => [a.id, a.name]))} breakpoints={o.breakpoints ?? []} run={run} busy={busy} at={Date.now()} />
       {running && (
         <div className="live-controls">
           <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run('pause')}>Pause</button>

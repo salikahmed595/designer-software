@@ -134,6 +134,8 @@ export interface LiveState {
   /** the drawing app the agent used last */
   app: LiveApp | null;
   finished: boolean;
+  /** E6: the agent's step plan for this pass, the step it draws now, drift and its unsure pins */
+  runMap?: RunMap;
 }
 export const emptyLive = (): LiveState => ({ session: null, actions: [], guidance: [], app: null, finished: false });
 
@@ -142,7 +144,8 @@ export type LiveEvent =
   | { kind: 'action'; text: string; app: LiveApp | null }
   | { kind: 'said'; text: string }
   | { kind: 'read'; id: string }
-  | { kind: 'result' };
+  | { kind: 'result' }
+  | StepEvent;
 
 const APPS: Record<string, LiveApp> = { photoshop: 'Photoshop', illustrator: 'Illustrator', photocraft: 'PhotoCraft', vectorcraft: 'VectorCraft' };
 
@@ -177,7 +180,11 @@ export function readLiveLine(line: string): LiveEvent[] {
   const out: LiveEvent[] = [];
   for (const c of content as Array<Record<string, unknown>>) {
     if (e.type === 'assistant' && c.type === 'tool_use' && typeof c.name === 'string') out.push({ kind: 'action', ...describeTool(c.name, c.input) });
-    else if (e.type === 'assistant' && c.type === 'text' && typeof c.text === 'string' && c.text.trim()) out.push({ kind: 'said', text: c.text.trim().slice(0, 300) });
+    else if (e.type === 'assistant' && c.type === 'text' && typeof c.text === 'string' && c.text.trim()) {
+      const { events, rest } = readStepTags(c.text);
+      out.push(...events);
+      if (rest) out.push({ kind: 'said', text: rest.slice(0, 300) });
+    }
     else if (e.type === 'user' && c.type === 'text' && typeof c.text === 'string') {
       const m = /^\[Designer guidance (g\d+)\]/.exec(c.text);
       if (m) out.push({ kind: 'read', id: m[1] });
@@ -199,6 +206,7 @@ export function applyLive(s: LiveState, ev: LiveEvent, at: number): LiveState {
       const guidance = waiting < 0 ? s.guidance : s.guidance.map((g, i) => (i === waiting ? { ...g, status: 'answered' as const, reply: ev.text } : g));
       return { ...s, guidance, actions: act(`Says: ${ev.text}`) };
     }
+    default: return { ...s, runMap: applyStep(s.runMap ?? startMap([], []), ev, at) };
   }
 }
 
@@ -261,4 +269,152 @@ export function redoPartRule(o: Orchestration, r: { asset: string; stage: Stage;
     `Redo ${r.asset} / ${STAGE_LABEL[r.stage]}: ${note}`,
     at,
   );
+}
+
+/* ---------- E6 run map: the agent's step plan, "now", the next stop, drift and unsure pins ---------- */
+
+export interface RunStep {
+  /** step n of total, as the agent numbered it */
+  n: number;
+  total: number;
+  /** the part (asset id) and stage the step draws */
+  asset: string;
+  stage: string;
+  label: string;
+  status: 'planned' | 'now' | 'done';
+  startedAt?: number;
+  doneAt?: number;
+  /** the agent's one-line summary when it finished the step */
+  summary?: string;
+}
+/** a worry the agent pinned without stopping the run: a hint, never a pass or fail */
+export interface UnsureFlag { at: number; asset: string | null; confidence: 'low' | 'med'; worry: string; step: number | null }
+export interface RunMap {
+  /** the job's part ids and the stages of this pass (empty = unknown, nothing is checked) */
+  parts: string[];
+  stages: string[];
+  steps: RunStep[];
+  flags: UnsureFlag[];
+  /** why the agent left its own step list, or null */
+  drift: string | null;
+}
+export type StepEvent =
+  | { kind: 'step-plan'; n: number; total: number; asset: string; stage: string; label: string }
+  | { kind: 'step-start'; n: number; total: number; asset: string; stage: string; label: string }
+  | { kind: 'step-done'; n: number; total: number; summary: string }
+  | { kind: 'unsure'; asset: string | null; confidence: 'low' | 'med'; worry: string };
+
+const MAX_STEPS = 30;
+const MAX_FLAGS = 12;
+const MAX_LABEL = 120;
+export const stepKey = (asset: string, stage: string): string => `${asset}/${stage}`;
+export const startMap = (parts: string[], stages: string[]): RunMap => ({ parts: [...parts], stages: [...stages], steps: [], flags: [], drift: null });
+
+const ID = '([a-z0-9][a-z0-9-]{0,59})';
+const TAG_PLAN = new RegExp(`^\\[STEP PLAN (\\d{1,2})\\/(\\d{1,2}) ${ID} ([a-z_]{2,20})\\]\\s*(.*)$`, 'i');
+const TAG_DONE = /^\[STEP (\d{1,2})\/(\d{1,2}) DONE\]\s*(.*)$/i;
+const TAG_START = new RegExp(`^\\[STEP (\\d{1,2})\\/(\\d{1,2}) ${ID} ([a-z_]{2,20})\\]\\s*(.*)$`, 'i');
+const TAG_UNSURE = new RegExp(`^\\[UNSURE (${ID.slice(1, -1)}|-) (low|med)\\]\\s*(.+)$`, 'i');
+const clip = (t: string, max: number) => t.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max);
+
+/** The [STEP …] and [UNSURE …] lines of one agent message as events; the other lines are what it "says". */
+export function readStepTags(text: string): { events: StepEvent[]; rest: string } {
+  const events: StepEvent[] = [];
+  const rest: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const l = line.trim();
+    let m: RegExpExecArray | null;
+    if ((m = TAG_PLAN.exec(l))) events.push({ kind: 'step-plan', n: +m[1], total: +m[2], asset: m[3].toLowerCase(), stage: m[4].toLowerCase(), label: clip(m[5], MAX_LABEL) });
+    else if ((m = TAG_DONE.exec(l))) events.push({ kind: 'step-done', n: +m[1], total: +m[2], summary: clip(m[3], MAX_TEXT) });
+    else if ((m = TAG_START.exec(l))) events.push({ kind: 'step-start', n: +m[1], total: +m[2], asset: m[3].toLowerCase(), stage: m[4].toLowerCase(), label: clip(m[5], MAX_LABEL) });
+    else if ((m = TAG_UNSURE.exec(l))) events.push({ kind: 'unsure', asset: m[1] === '-' ? null : m[1].toLowerCase(), confidence: m[2].toLowerCase() as 'low' | 'med', worry: clip(m[3], MAX_TEXT) });
+    else rest.push(line);
+  }
+  return { events, rest: rest.join('\n').trim() };
+}
+
+/** Why this part / stage is not in the job's plan for this pass, or null (unknown lists check nothing). */
+function offPlan(m: RunMap, asset: string, stage: string): string | null {
+  if (m.parts.length && !m.parts.includes(asset)) return `"${asset}" is not a part of this job.`;
+  if (m.stages.length && !m.stages.includes(stage)) return `Stage "${stage}" is not drawn in this pass.`;
+  return null;
+}
+
+function applyStep(m: RunMap, ev: StepEvent, at: number): RunMap {
+  switch (ev.kind) {
+    case 'step-plan': {
+      // a (re)posted plan replaces only the steps not started yet; steps past the new total that were not started go
+      const started = m.steps.filter((x) => x.status !== 'planned');
+      const planned = m.steps.filter((x) => x.status === 'planned' && x.n !== ev.n);
+      const fresh: RunStep[] = started.some((x) => x.n === ev.n) ? [] : [{ n: ev.n, total: ev.total, asset: ev.asset, stage: ev.stage, label: ev.label, status: 'planned' }];
+      const steps = [...started, ...planned, ...fresh].filter((x) => x.status !== 'planned' || x.n <= ev.total).map((x) => ({ ...x, total: ev.total })).sort((a, b) => a.n - b.n).slice(0, MAX_STEPS);
+      // the plan as it stands now decides the drift (an earlier drift is cleared by a plan that fits the job)
+      const bad = steps.map((x) => ({ x, off: offPlan(m, x.asset, x.stage) })).find((y) => y.off);
+      return { ...m, steps, drift: bad ? `Plan drifted: step ${bad.x.n} — ${bad.off}` : null };
+    }
+    case 'step-start': {
+      const planned = m.steps.find((x) => x.n === ev.n);
+      const off = offPlan(m, ev.asset, ev.stage);
+      const drift = off ? `Plan drifted: step ${ev.n} — ${off}`
+        : m.steps.length === 0 ? `Plan drifted: the agent started step ${ev.n} before posting a step plan.`
+        : !planned ? `Plan drifted: Step ${ev.n} is not in the plan.`
+        : planned.asset !== ev.asset || planned.stage !== ev.stage ? `Plan drifted: Step ${ev.n} was planned as ${planned.asset} · ${planned.stage}, but the agent is drawing ${ev.asset} · ${ev.stage}.`
+        : null;
+      const step: RunStep = { ...(planned ?? { n: ev.n, total: ev.total, label: ev.label }), asset: ev.asset, stage: ev.stage, label: planned?.label || ev.label, status: 'now', startedAt: at };
+      return { ...m, steps: [...m.steps.filter((x) => x.n !== ev.n), step].sort((a, b) => a.n - b.n).slice(0, MAX_STEPS), drift: drift ?? m.drift };
+    }
+    case 'step-done':
+      return { ...m, steps: m.steps.map((x) => (x.n === ev.n ? { ...x, status: 'done' as const, doneAt: at, ...(ev.summary ? { summary: ev.summary } : {}) } : x)) };
+    case 'unsure': {
+      const now = [...m.steps].reverse().find((x) => x.status === 'now');
+      return { ...m, flags: [...m.flags, { at, asset: ev.asset, confidence: ev.confidence, worry: ev.worry, step: now?.n ?? null }].slice(-MAX_FLAGS) };
+    }
+  }
+}
+
+export interface RunMapSummary {
+  /** the step being drawn (the last one started and not done) */
+  now: RunStep | null;
+  /** where the run stops next: the designer's stop after a part, or the gate at the end of the pass */
+  nextStop: { kind: 'breakpoint' | 'gate'; step: RunStep } | null;
+  /** steps not done yet */
+  remaining: number;
+  /** a rough range for the time left, from how long the finished steps took (null: no step finished yet) */
+  estimate: { minMs: number; maxMs: number } | null;
+}
+
+export function runMapSummary(m: RunMap, breakpoints: string[], at: number): RunMapSummary {
+  const now = [...m.steps].reverse().find((x) => x.status === 'now') ?? null;
+  const open = m.steps.filter((x) => x.status !== 'done');
+  const stop = open.find((x) => breakpoints.includes(stepKey(x.asset, x.stage)));
+  const last = open.at(-1);
+  const took = m.steps.filter((x) => x.status === 'done' && x.startedAt !== undefined && x.doneAt !== undefined).map((x) => x.doneAt! - x.startedAt!);
+  let estimate: RunMapSummary['estimate'] = null;
+  if (took.length && open.length) {
+    const elapsed = now?.startedAt !== undefined ? Math.max(0, at - now.startedAt) : 0;
+    const span = (d: number) => Math.max(0, d * open.length - elapsed);
+    estimate = { minMs: span(Math.min(...took)), maxMs: span(Math.max(...took)) };
+  }
+  return { now, nextStop: stop ? { kind: 'breakpoint', step: stop } : last ? { kind: 'gate', step: last } : null, remaining: open.length, estimate };
+}
+
+/**
+ * The designer's new list for the steps not started yet, as one "Tell the agent" message (the existing guide()
+ * channel). Steps already started or done are never part of it, so they cannot be changed.
+ */
+export function editRemainingSteps(m: RunMap, edited: Array<{ asset: string; stage: string; label: string }>): { ok: true; text: string } | { ok: false; error: string } {
+  const started = m.steps.filter((x) => x.status !== 'planned').length;
+  if (edited.length > MAX_STEPS - started) return { ok: false, error: `At most ${MAX_STEPS} steps in a pass.` };
+  const total = started + edited.length;
+  const lines: string[] = [];
+  for (const [i, e] of edited.entries()) {
+    const label = clip(e.label ?? '', 80);
+    if (!label) return { ok: false, error: `Step ${started + i + 1} needs a name.` };
+    const off = offPlan(m, e.asset, e.stage);
+    if (off || !/^[a-z0-9][a-z0-9-]{0,59}$/.test(e.asset) || !/^[a-z_]{2,20}$/.test(e.stage)) return { ok: false, error: off ?? `Step ${started + i + 1}: unknown part or stage.` };
+    lines.push(`${started + i + 1}/${total} ${e.asset} ${e.stage} — ${label}`);
+  }
+  const text = `The designer changed the steps you have not started yet. Replace them with this list, in this order:\n${lines.join('\n') || '(none: stop adding steps; finish the step you are on)'}\nPost it again as [STEP PLAN n/N asset stage] lines, then go on. Steps you already started or finished stay as they are.`;
+  if (text.length > 1000) return { ok: false, error: 'The list is too long to send. Use shorter step names.' };
+  return { ok: true, text };
 }
