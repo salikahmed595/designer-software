@@ -23,6 +23,7 @@ Edit it to change what all new jobs follow. A job keeps the copy it was made wit
 ## Datasets and designer approval (owner rules, 2026-12-05)
 - Draw every subject from the studio dataset for its category and style (e.g. cats, Godzilla/kaiju, anime, chibi emotes): its anatomy packs and reference guides. Never draw a subject from memory alone.
 - Nothing is drawn in Photoshop or Illustrator until the designer has approved a concept image of the final artwork. Never start drawing on your own.
+- Never use a fan-art order (an existing film, TV, game or anime character) as a source for anatomy or likeness lessons (owner, 2026-12-07). Those orders are drawn by the designer.
 
 ## Source files (PSD, AI, EPS)
 - Editable by a human: every asset in its own named group (Background, Character, and so on), main parts grouped inside.
