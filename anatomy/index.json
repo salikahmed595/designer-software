@@ -5,12 +5,12 @@
     "adult-human-likeness": {
       "file": "packs/adult-human-likeness.json",
       "source": "adult-human-likeness.md",
-      "sourceSha": "059f413aa33f012ddd6cd71ad914f467807f4602da07eeadcbad88d673e8ca60"
+      "sourceSha": "9554b1b06c5b3442741c55ce118c715a27dfb6382c9ffd2258313e49b6b922a2"
     },
     "anime-faces": {
       "file": "packs/anime-faces.json",
       "source": "anime-faces.md",
-      "sourceSha": "c6f234283f8dc2a7e395bc13ce1ae720eb80b7b9c054252c5378abb06099f208"
+      "sourceSha": "10d5b28a137db0e8cf52d4cd178b49ce0ce856ca474453bbe28974e7267bc986"
     },
     "anthro": {
       "file": "packs/anthro.json",
@@ -80,7 +80,7 @@
     "feet-toes-footwear": {
       "file": "packs/feet-toes-footwear.json",
       "source": "feet-toes-footwear.md",
-      "sourceSha": "65921ef8f7211564562c1f8d180368934e82921aebba613584eb661227921d51"
+      "sourceSha": "94afd477372073d790e2132817933eff236046790da9532288a6b68921da352a"
     },
     "felines": {
       "file": "packs/felines.json",
@@ -100,7 +100,7 @@
     "head-face-eyes": {
       "file": "packs/head-face-eyes.json",
       "source": "head-face-eyes.md",
-      "sourceSha": "cf83e5abf1c773b9adcb69a98cf5008c5027f08afce1d9952a733204f2639dc6"
+      "sourceSha": "da79f3b54ca56b230b58ff4c62e5c62adf9f21dc95891474ec0b2984bab9d12f"
     },
     "holding-objects-and-groups": {
       "file": "packs/holding-objects-and-groups.json",
@@ -125,7 +125,7 @@
     "legs-weight-balance": {
       "file": "packs/legs-weight-balance.json",
       "source": "legs-weight-balance.md",
-      "sourceSha": "e5e98a6d2f1aa2ce5716b819b7f7ed2bf94188c77687329e9cdb85d2a06b576b"
+      "sourceSha": "c65d0da5fe94aedfd993c7ec2a8fd554d5e44461f44c1c3cc0eafadd42fa5a38"
     },
     "mascots-cartoon": {
       "file": "packs/mascots-cartoon.json",
@@ -180,7 +180,7 @@
     "streamer-chibi-likeness": {
       "file": "packs/streamer-chibi-likeness.json",
       "source": "streamer-chibi-likeness.md",
-      "sourceSha": "875fa54d6d241d4a9e2a37b97c795cd5a74736dfd1f67cc7df7dbcaaea1c9f59"
+      "sourceSha": "148bf1bc70b03911b3f13ab54063b9e15076b81ef9aaabcaf0f13f916ae788df"
     },
     "stylisation-ladder": {
       "file": "packs/stylisation-ladder.json",
