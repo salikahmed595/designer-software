@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ProductionJob } from '../src/state/production';
-import { mockConcept, mockCreate, mockReviewFinal, mockVerify } from './mock-runner';
+import { mockConcept, mockConceptPart, mockCreate, mockReviewFinal, mockVerify } from './mock-runner';
 import { createOrchestrator, type ConceptRequest, type OrchestratorDeps } from './orchestrator';
 import { FIXTURE, pack } from './anatomy.fixture';
 import { APPEAL_PACK, APPEAL_PROMPT_BLOCK } from './appeal';
@@ -42,6 +42,7 @@ function setup(lib: AnatomyLibrary) {
       const c = await mockConcept(r);
       return c.vector ? { ...c, vector: { ...c.vector, assets: c.vector.assets.map((a) => ({ ...a, svg: KAIJU })) } } : c;
     },
+    generateConceptPart: (r) => mockConceptPart(r),
     runCreator: (r) => mockCreate(r), runVerifier: (r) => mockVerify(r), reviewFinal: (r) => mockReviewFinal(r),
   };
   return { orch: createOrchestrator(deps), requests };
@@ -77,6 +78,20 @@ describe('appeal in the job (advisory)', () => {
     expect(o.state).toBe('CONCEPT_REVIEW');
     expect(o.concept.attempts).toBe(1);
     expect((await s.orch.approveConcept(id, final.version)).ok).toBe(true);
+  });
+
+  it('"Redo this part" measures the appeal again on the new version (it is never left without an appeal check)', async () => {
+    const s = setup(LIB);
+    const id = await toFinal(s, ['Main subject', 'Steam puffs']);
+    const final = s.orch.get(id)!.orchestration!.concept.versions.at(-1)!;
+    expect((await s.orch.reviseConceptPart(id, { version: final.version, asset: 'steam-puffs', note: 'Smaller puffs' })).ok).toBe(true);
+    await s.orch.idle();
+    const next = s.orch.get(id)!.orchestration!.concept.versions.at(-1)!;
+    expect(next.version).toBe(final.version + 1);
+    expect(next.appeal).toMatchObject({ advisory: true });
+    expect(next.appeal!.checked).toBeGreaterThan(0);
+    expect(next.appeal!.at).toBeGreaterThan(final.appeal!.at);
+    expect((await s.orch.approveConcept(id, next.version)).ok).toBe(true);
   });
 
   it('a job with no character (no appeal pack) gets no appeal result and no appeal block', async () => {

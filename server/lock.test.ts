@@ -96,10 +96,25 @@ describe('D1 setPartLock / lockedParts', () => {
     expect(setPartLock(r, 'fox', true, 'designer', 1)).toEqual({ ok: false, error: expect.stringMatching(/nothing.*finished/i) });
   });
 
-  it('a stage being drawn when the part is locked goes back to waiting (it is not drawn further)', () => {
+  it('a stage being drawn when the part is locked goes back to waiting, and the running agent is told to leave it alone', async () => {
     const r = buildRegistry(PLAN, { text: '' }).map((a) => ({ ...a, stages: { ...a.stages, comp: { ...a.stages.comp, status: 'passed' as const }, color: { ...a.stages.color, status: 'executing' as const } } }));
     const out = setPartLock(r, 'fox', true, 'designer', 2);
     expect(out.ok && out.registry.find((a) => a.id === 'fox')!.stages.color.status).toBe('pending');
+    // the same lock through the action while a run is drawing: the live session gets a message about it
+    const sent: string[] = [];
+    const rec: LockRec = { o: { ...newOrchestration(0), state: 'PRODUCTION', registry: r }, send: (t) => { sent.push(t); return true; } };
+    const io = { save: async () => undefined, okView: () => true, fail: () => false, now: () => 3 };
+    expect(await lockPart(rec, { asset: 'fox', locked: true }, io)).toBe(true);
+    expect(rec.o.registry.find((a) => a.id === 'fox')!.stages.color.status).toBe('pending');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatch(/Fox/);
+    expect(sent[0]).toMatch(/"fox"/);
+    expect(sent[0]).toMatch(/locked/i);
+    expect(sent[0]).toMatch(/do not (touch|redraw)/i);
+    // no run drawing (send is null): nothing is sent, the lock still lands on the goal card for the next run
+    const idle: LockRec = { o: { ...newOrchestration(0), state: 'PASS_REVIEW', registry: r }, send: null };
+    expect(await lockPart(idle, { asset: 'fox', locked: true }, io)).toBe(true);
+    expect(idle.o.goal!.locks.some((l) => l.includes('Fox'))).toBe(true);
   });
 });
 
@@ -134,6 +149,17 @@ describe('D1 lockPart action', () => {
     expect(r.o.registry.find((a) => a.id === 'fox')!.locked).toBeFalsy();
     expect(await lockPart(r, { asset: 'fox', locked: 'yes' }, io)).toMatchObject({ ok: false, status: 400 });
     expect(await lockPart(undefined, { asset: 'fox', locked: true }, io)).toMatchObject({ ok: false, status: 404 });
+  });
+
+  it('the End goal card lists locked parts by name, and drops them again on unlock (designer lines stay)', async () => {
+    const r = rec('PASS_REVIEW');
+    r.o = { ...r.o, goal: { mustHave: [], mustAvoid: [], answers: [], locks: ['the logo colours'] } };
+    await lockPart(r, { asset: 'fox', locked: true }, io);
+    expect(r.o.goal!.locks).toEqual(['the logo colours', expect.stringContaining('Fox')]);
+    await lockPart(r, { asset: 'fox', locked: true }, io);
+    expect(r.o.goal!.locks.filter((l) => l.includes('Fox'))).toHaveLength(1);
+    await lockPart(r, { asset: 'fox', locked: false }, io);
+    expect(r.o.goal!.locks).toEqual(['the logo colours']);
   });
 
   it('refuses while the checker is judging, and on finished jobs', async () => {
@@ -185,6 +211,7 @@ describe('D1 lock a part on the real orchestrator', () => {
     // Gate 1: the designer locks the background, then approves the pass
     expect((await orch.lockPart(id, { asset: 'background', locked: true })).ok).toBe(true);
     expect(orch.get(id)!.orchestration!.registry.find((a) => a.id === 'background')!.locked).toBeTruthy();
+    expect(orch.get(id)!.orchestration!.goal!.locks.some((l) => l.includes('Background'))).toBe(true);
     expect((await orch.approvePass(id, orch.get(id)!.orchestration!.passCandidate!.sha256)).ok).toBe(true);
     await orch.idle();
     expect(prompts).toHaveLength(2);

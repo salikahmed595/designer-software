@@ -14,7 +14,8 @@ import { partRisk } from './production';
 /** One named shape as the connector lists it. bounds = [x, y, width, height] in document units (y down). */
 export interface ShapeBox { name: string; bounds: [number, number, number, number] }
 export type PartCheckStatus = 'ok' | 'fail' | 'not_checked';
-export interface ShapeCheck { status: PartCheckStatus; problems: string[]; counted: string[] }
+/** compared: at least one counted item was held against a plan number ('ok' needs it; counted alone is 'not_checked'). */
+export interface ShapeCheck { status: PartCheckStatus; problems: string[]; counted: string[]; compared?: boolean }
 /** One result line in the live view (RunMap.checks), newest last. */
 export interface PartCheckLine { at: number; asset: string; stage: string; status: PartCheckStatus; text: string }
 
@@ -94,6 +95,7 @@ function digits(shapes: readonly ShapeBox[], kind: 'finger' | 'toe', plan: numbe
   for (const [, group] of groupBy(found)) {
     const where = ownerName(group[0].owner, kind === 'finger' ? 'hand' : 'foot');
     out.counted.push(`${where}: ${s(group.length, word[0], word[1])}`);
+    if (typeof plan === 'number') out.compared = true;
     if (typeof plan === 'number' && group.length !== plan) out.problems.push(`${where} has ${s(group.length, word[0], word[1])}; the plan says ${plan}.`);
     for (let i = 0; i < group.length; i++) for (let j = i + 1; j < group.length; j++) {
       const a = group[i], b = group[j];
@@ -119,6 +121,7 @@ function teeth(shapes: readonly ShapeBox[], counts: PlanPartCounts | null, out: 
     const name = row === 'all' ? 'teeth' : `${row} teeth`;
     out.counted.push(`${s(ts.length, row === 'all' ? 'tooth' : `${row} tooth`, name)}`);
     const plan = row === 'upper' ? counts?.upperTeeth : row === 'lower' ? counts?.lowerTeeth : undefined;
+    if (typeof plan === 'number') out.compared = true;
     if (typeof plan === 'number' && ts.length !== plan) out.problems.push(`${s(ts.length, `${row} tooth`, name)} drawn; the plan says ${plan}.`);
     // mirror: every tooth needs a partner of similar width on the other side of the middle (or sits on the middle)
     const left = new Set(ts);
@@ -138,6 +141,7 @@ function eyes(shapes: readonly ShapeBox[], plan: number | undefined, out: ShapeC
   const found = items(shapes, 'eye');
   if (!found.length) return;
   out.counted.push(s(found.length, 'eye', 'eyes'));
+  if (typeof plan === 'number') out.compared = true;
   if (typeof plan === 'number' && found.length !== plan) out.problems.push(`${s(found.length, 'eye', 'eyes')} drawn; the plan says ${plan}.`);
   const sorted = [...found].sort((a, b) => b.box[3] - a.box[3]);
   if (sorted.length >= 2 && sorted[0].box[3] > 0 && sorted[sorted.length - 1].box[3] / sorted[0].box[3] < EYE_HEIGHT_RATIO) {
@@ -150,18 +154,20 @@ function legs(shapes: readonly ShapeBox[], plan: number | undefined, out: ShapeC
   const found = items(shapes, 'leg');
   if (!found.length) return;
   out.counted.push(s(found.length, 'leg', 'legs'));
+  if (typeof plan === 'number') out.compared = true;
   if (typeof plan === 'number' && found.length !== plan) out.problems.push(`${s(found.length, 'leg', 'legs')} drawn; the plan says ${plan}.`);
 }
 
 /** Counts and measures one part's named shapes against the plan's counts for that part (null = no counts stated). */
 export function checkPartShapes(shapes: readonly ShapeBox[], counts: PlanPartCounts | null): ShapeCheck {
-  const out: ShapeCheck = { status: 'not_checked', problems: [], counted: [] };
+  const out: ShapeCheck = { status: 'not_checked', problems: [], counted: [], compared: false };
   digits(shapes, 'finger', counts?.fingersPerHand, out);
   digits(shapes, 'toe', counts?.toesPerFoot, out);
   teeth(shapes, counts, out);
   eyes(shapes, counts?.eyes, out);
   legs(shapes, counts?.legs, out);
-  out.status = out.problems.length ? 'fail' : out.counted.length ? 'ok' : 'not_checked';
+  // 'ok' only when something was really compared with a plan number; counted alone stays 'not checked'
+  out.status = out.problems.length ? 'fail' : out.counted.length && out.compared ? 'ok' : 'not_checked';
   return out;
 }
 
@@ -210,5 +216,6 @@ export function cropKind(part: { name: string; detail?: string | null }, packs: 
 export function checkLineText(name: string, stageLabel: string, r: ShapeCheck, why?: string): string {
   if (r.status === 'fail') return `${name} · ${stageLabel}: ${r.problems.slice(0, 3).join(' ')}`;
   if (r.status === 'ok') return `${name} · ${stageLabel}: counts OK (${r.counted.slice(0, 4).join('; ')}).`;
+  if (!why && r.counted.length) return `${name} · ${stageLabel}: not checked — ${r.counted.slice(0, 4).join('; ')} counted; the plan gives no number to compare.`;
   return `${name} · ${stageLabel}: not checked — ${why ?? 'no finger, toe, tooth, eye or leg shapes were named in the stage report.'}`;
 }

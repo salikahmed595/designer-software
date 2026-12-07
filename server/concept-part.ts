@@ -24,6 +24,7 @@ import { keepNote } from '../src/state/see-everything';
 import { emptyPartsError } from './concept-gate';
 import { mergePreview, partPrompt, readPreviewReply, type PreviewAsset, type PreviewPart, type PreviewSize } from './preview';
 import type { LimitHit } from './limits';
+import { APPEAL_PACK, conceptAppeal } from './appeal';
 
 /** The most parts one batch redraws (more is a full redraw: use "Redraw the final concept"). */
 export const MAX_PART_FIXES = 8;
@@ -144,7 +145,10 @@ export interface PartRedoCtx {
   set: (o: Orchestration) => void;
   save: () => Promise<void>;
   cancelled: () => boolean;
+  /** pauses the job on the limit (only when the redo cannot go back to the gate) */
   onLimit: (hit: LimitHit) => Promise<void>;
+  /** tells the server a usage limit was hit (the queue waits), without parking this job */
+  noteLimit: (hit: LimitHit) => void;
   setAbort: (a: AbortController | null) => void;
   generate: ConceptPartRunner;
   now: () => number;
@@ -162,8 +166,43 @@ export interface PartRedoCtx {
 
 const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
+/** The plain line when a part redo stopped before it finished; the notes are repeated so the designer keeps them. */
+export function partRedoStoppedText(why: string, notes: readonly PartNote[]): string {
+  const said = notes.map((n) => `${n.asset}: "${noteText(n)}"`).join('; ');
+  return `Part redo stopped (${why}); press Redo this part again.${said ? ` Your note${notes.length === 1 ? '' : 's'}: ${said}.` : ''}`;
+}
+
+/**
+ * A part redo that stopped before it finished (usage limit, app restart, an error) goes back to the final concept
+ * gate: the previous final stays the newest version and the notes stay on the redo record. It never becomes a full
+ * concept round (a resume of that would replace the final the designer liked). Null when no part redo is running.
+ */
+export function stopPartRedo(o: Orchestration, why: string, at: number): Orchestration | null {
+  const r = o.concept.partRedo;
+  if (r?.status !== 'running' || (o.state !== 'CONCEPT_GENERATING' && o.state !== 'CONCEPT_QA') || !o.history.at(-1)?.reason.startsWith('Redo ')) return null;
+  let next: Orchestration = { ...o, concept: { ...o.concept, partRedo: { ...r, status: 'failed', error: partRedoStoppedText(why, r.notes).slice(0, 1000) } } };
+  for (const to of o.state === 'CONCEPT_GENERATING' ? (['CONCEPT_QA', 'CONCEPT_REVIEW'] as const) : (['CONCEPT_REVIEW'] as const)) {
+    const t = transition(next, to, { actor: 'server', at, reason: `Part redo stopped (${why}); the previous final concept v${r.from} is kept` });
+    if (!t.ok) return null;
+    next = t.orchestration;
+  }
+  return next;
+}
+
 /** Runs the redo started by startPartRedo and leaves the job at CONCEPT_REVIEW with a new version, or the old one and why. */
 export async function runPartRedo(ctx: PartRedoCtx): Promise<void> {
+  try {
+    await redoParts(ctx);
+  } catch (e) {
+    // a bridge error: back to the gate with the previous final kept (not a parked full concept round)
+    const stopped = stopPartRedo(ctx.get(), `an error: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300), ctx.now());
+    if (!stopped) throw e;
+    ctx.set(stopped);
+    await ctx.save();
+  }
+}
+
+async function redoParts(ctx: PartRedoCtx): Promise<void> {
   const redo = ctx.get().concept.partRedo;
   const from = ctx.get().concept.versions.find((x) => x.version === redo?.from);
   if (!redo || redo.status !== 'running' || !from?.vector) return;
@@ -203,6 +242,13 @@ export async function runPartRedo(ctx: PartRedoCtx): Promise<void> {
     if (result.ok || result.limit || !result.retry) break;
   }
   if (!result.ok && result.limit) {
+    // back to the final concept gate (previous final and notes kept); the queue still waits for the limit
+    const stopped = stopPartRedo(ctx.get(), 'usage limit', ctx.now());
+    if (stopped) {
+      ctx.set(stopped);
+      await ctx.save();
+      return ctx.noteLimit(result.limit);
+    }
     ctx.set(failed(ctx.get(), 'Paused on the usage limit before the part was redrawn.'));
     return ctx.onLimit(result.limit);
   }
@@ -237,11 +283,17 @@ export async function runPartRedo(ctx: PartRedoCtx): Promise<void> {
   const anatomy = from.anatomy
     ? { ...from.anatomy, parts: from.anatomy.parts.map((p) => (redrawn.has(p.asset) ? { ...p, status: 'not_checked' as const, issues: [], note: 'Redrawn after the check: look at it yourself.' } : p)) }
     : null;
+  // the appeal check (advisory) was made for the old parts: measure it again on the new set (code only, no browser)
+  const appeal = from.appeal
+    ? conceptAppeal(replaceParts(assets, result.parts), [{ packs: [{ name: APPEAL_PACK }] }], ctx.now())
+      ?? { advisory: true as const, at: ctx.now(), passed: 0, checked: 0, items: [], note: 'Appeal not checked: this part was redrawn after the check — look at it yourself.' }
+    : null;
   const feedback = redo.notes.map((n) => `${n.asset}: ${noteText(n)}`).join(' ; ');
   const next: ConceptVersion = {
     version, file: rel, sha256: sha256(result.finalPng), createdAt: ctx.now(), attempt: 1, round: from.round, option: from.option,
     width: dims?.width ?? null, height: dims?.height ?? null, qa, feedback, model: result.model, description: from.description ?? null, vector, kind: 'final',
     ...(anatomy ? { anatomy } : {}),
+    ...(appeal ? { appeal } : {}),
   };
   await fs.writeFile(abs(rel.replace(/\.png$/, '.json')), JSON.stringify({ version, round: from.round, option: from.option, sha256: next.sha256, model: result.model, qa, feedback, redoOf: from.version, parts: redo.parts, referenceOnly: true }, null, 2));
   const done: PartRedo = qa.passed ? { ...redo, status: 'done', to: version } : { ...redo, status: 'failed', to: version, error: `The new picture failed the automatic checks: ${qa.problems.join(' ')}` };
@@ -253,7 +305,7 @@ export async function runPartRedo(ctx: PartRedoCtx): Promise<void> {
 /** The status line while a part is being redrawn (null = the usual one). */
 export function partRedoMessage(o: Orchestration): string | null {
   const r = o.concept.partRedo;
-  // only while this redo runs (after a restart and Resume, a full redraw runs instead: the usual line)
+  // only while this redo runs (a restart, a limit or an error sends it back to the final concept gate: stopPartRedo)
   if (o.state !== 'CONCEPT_GENERATING' || r?.status !== 'running' || !o.history.at(-1)?.reason.startsWith('Redo ')) return null;
   return `Redrawing ${r.parts.length === 1 ? `"${r.parts[0]}"` : `${r.parts.length} parts`} of the final concept (about a minute). Every other part stays exactly as it is.`;
 }

@@ -130,6 +130,70 @@ describe('B3: "Redo this part" redraws one part of the final concept', () => {
     expect((await s.orch.approveConcept(id, final.version)).ok).toBe(true);
   });
 
+  it('a part redo stopped by the usage limit goes back to the final concept gate: previous final and notes kept; the auto-resume never runs a full concept round', async () => {
+    const hits: unknown[] = [];
+    const s = setup({
+      generateConceptPart: async () => ({ ok: false, error: 'limit', retry: false, limit: { kind: 'session', retryAt: null, message: 'You have hit your session limit' } }),
+      onLimit: (hit) => { hits.push(hit); },
+    });
+    const { id, final } = await toFinal(s);
+    const conceptRuns = s.conceptCalls.length;
+    expect((await s.orch.reviseConceptPart(id, { version: final.version, asset: 'mouth', note: 'Show the lower teeth' })).ok).toBe(true);
+    await s.orch.idle();
+    let o = s.orch.get(id)!.orchestration!;
+    expect(hits).toHaveLength(1); // the queue still pauses on the limit
+    expect(o.state).toBe('CONCEPT_REVIEW');
+    expect(o.limitPaused).toBeFalsy();
+    expect(o.concept.versions.at(-1)!.version).toBe(final.version);
+    expect(o.concept.partRedo).toMatchObject({ status: 'failed', from: final.version, parts: ['mouth'], notes: [expect.objectContaining({ asset: 'mouth', note: 'Show the lower teeth' })] });
+    expect(o.concept.partRedo!.error).toMatch(/Part redo stopped \(usage limit\); press Redo this part again/);
+    expect(o.concept.partRedo!.error).toContain('Show the lower teeth');
+    // the limit resets: the server resumes parked jobs, and this one is not one of them
+    expect(s.orch.resumeAfterLimit()).not.toContain(id);
+    await s.orch.idle();
+    o = s.orch.get(id)!.orchestration!;
+    expect(s.conceptCalls.length).toBe(conceptRuns);
+    expect(o.state).toBe('CONCEPT_REVIEW');
+    expect(o.concept.versions.at(-1)!.version).toBe(final.version);
+    expect((await s.orch.approveConcept(id, final.version)).ok).toBe(true);
+  });
+
+  it('a part redo that throws (bridge error) also goes back to the gate with the previous final kept', async () => {
+    const s = setup({ generateConceptPart: async () => { throw new Error('pipe closed'); } });
+    const { id, final } = await toFinal(s);
+    const conceptRuns = s.conceptCalls.length;
+    expect((await s.orch.reviseConceptPart(id, { version: final.version, asset: 'mouth', note: 'Fix the teeth' })).ok).toBe(true);
+    await s.orch.idle();
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.state).toBe('CONCEPT_REVIEW');
+    expect(o.concept.partRedo).toMatchObject({ status: 'failed', error: expect.stringMatching(/Part redo stopped.*pipe closed.*press Redo this part again/) });
+    expect(s.conceptCalls.length).toBe(conceptRuns);
+  });
+
+  it('a server restart in the middle of a part redo returns to the final concept gate, never a full concept round', async () => {
+    let release: () => void = () => undefined;
+    const s = setup({ generateConceptPart: () => new Promise((_, reject) => { release = () => reject(new Error('stopped')); }) });
+    const { id, final } = await toFinal(s);
+    expect((await s.orch.reviseConceptPart(id, { version: final.version, asset: 'mouth', note: 'Fix the teeth' })).ok).toBe(true);
+    expect(s.orch.get(id)!.orchestration!.state).toBe('CONCEPT_GENERATING');
+    // a second server starts on the same jobs folder while the redo is still "running" on disk
+    const conceptCalls: number[] = [];
+    const again = createOrchestrator({
+      jobsDir: path.join(tmp, 'jobs'), now: () => (now += 1000), canRun: () => true, runnerKind: () => 'mock', claudeJson: async () => CLAUDE_JSON, nodeBin: process.execPath, thumbnails: 1,
+      generateConcept: async (r) => { conceptCalls.push(r.attempt); return mockConcept(r); }, generateConceptPart: (r) => mockConceptPart(r),
+      runCreator: (run) => mockCreate(run), runVerifier: (run) => mockVerify(run), reviewFinal: (run) => mockReviewFinal(run),
+    });
+    await again.ready;
+    await again.idle();
+    const o = again.get(id)!.orchestration!;
+    expect(o.state).toBe('CONCEPT_REVIEW');
+    expect(o.concept.versions.at(-1)!.version).toBe(final.version);
+    expect(o.concept.partRedo).toMatchObject({ status: 'failed', error: expect.stringMatching(/Part redo stopped \(the app was restarted\); press Redo this part again/) });
+    expect(conceptCalls).toEqual([]);
+    release();
+    await s.orch.idle();
+  });
+
   it('refuses: unknown part, no note, a stale version, thumbnails step, no redo set up', async () => {
     const s = setup();
     const { id, final } = await toFinal(s);

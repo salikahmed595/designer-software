@@ -6,10 +6,15 @@
  * it gets no verifier item, and it does not hold a pass back. The creator prompt lists it as off-limits
  * (`lockedParts`, passed to buildOrchestratedPrompt). The designer must unlock it before a redo or rewind.
  *
- * This module only edits the registry and saves: it never starts, resumes or moves a job.
+ * The lock also goes on the End goal card (`goal.locks`, one line per locked part), so it is in every run's prompt and
+ * every resume message; and when a run is drawing right now, the running agent is told at once (`rec.send`).
+ *
+ * This module only edits the registry and the goal card, tells a running agent, and saves: it never starts, resumes or
+ * moves a job.
  */
 import type { AssetRecord, JobState, Orchestration, StageStatus } from '../src/state/orchestration';
 import { STAGES, stageDone } from '../src/state/orchestration';
+import { goalFromBrief, type GoalCard } from '../src/state/studio-live';
 
 /** The parts the creator must leave alone, for the prompt line. */
 export const lockedParts = (registry: AssetRecord[]): Array<{ id: string; name: string }> =>
@@ -40,7 +45,27 @@ export function setPartLock(registry: AssetRecord[], asset: string, locked: bool
 }
 
 /** The part of the orchestrator's job record this action reads and writes. */
-export interface LockRec { o: Orchestration }
+export interface LockRec {
+  o: Orchestration;
+  /** the writer into the running drawing session, or null when no run is drawing */
+  send?: ((text: string) => boolean) | null;
+  /** the brief, for the goal card when the job has none saved yet */
+  job?: { brief: string; refinedBrief?: string | null };
+}
+
+/** The goal-card line for a locked part (found again by its part id on unlock). */
+export const lockGoalLine = (part: { id: string; name: string }): string => `${part.name} (part "${part.id}", locked by the designer)`;
+const isLockLine = (line: string, id: string): boolean => line.endsWith(`(part "${id}", locked by the designer)`);
+
+/** The message into a running drawing session when the designer locks a part while it draws. */
+export const lockLiveText = (part: { id: string; name: string }): string =>
+  `[Designer lock] The designer just locked the part ${part.name} ("${part.id}"): it is approved as it is. From now on do not touch, redraw, move or re-export its layers or files, even if your task list still names it. Carry on with the other parts. First reply in one short line saying you will leave it alone.`;
+
+function goalWithLock(rec: LockRec, part: { id: string; name: string }, locked: boolean): GoalCard {
+  const goal = rec.o.goal ?? (rec.job ? goalFromBrief(rec.job) : { mustHave: [], mustAvoid: [], answers: [], locks: [] });
+  const rest = goal.locks.filter((l) => !isLockLine(l, part.id));
+  return { ...goal, locks: locked ? [...rest, lockGoalLine(part)].slice(-30) : rest };
+}
 
 /** The checker is applying verdicts to its own copy of the registry: a lock now would be overwritten. */
 const BUSY: readonly JobState[] = ['STAGE_VERIFYING'];
@@ -57,7 +82,9 @@ export async function lockPart<R extends LockRec, A>(
   if (BUSY.includes(rec.o.state)) return io.fail(409, 'The checker is looking at the parts right now. Try again in a moment.');
   const r = setPartLock(rec.o.registry, raw.asset, raw.locked, 'designer', io.now());
   if (!r.ok) return io.fail(409, r.error);
-  rec.o = { ...rec.o, registry: r.registry };
+  const part = r.registry.find((a) => a.id === raw.asset)!;
+  rec.o = { ...rec.o, registry: r.registry, goal: goalWithLock(rec, part, raw.locked) };
+  if (raw.locked && rec.send) rec.send(lockLiveText(part));
   await io.save(rec);
   return io.okView(rec);
 }

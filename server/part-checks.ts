@@ -53,13 +53,13 @@ export async function checkPartStage(job: RunRec, asset: string, stage: Stage, a
   if (report && report.status !== 'passed') return null;
   const shapes = report ? parseShapes(report.shapes) : null;
   const why = !report ? 'the stage report could not be read.' : !shapes ? 'the stage report has no shape list from the connector.' : undefined;
-  const result: ShapeCheck = shapes ? checkPartShapes(shapes, counts) : { status: 'not_checked', problems: [], counted: [] };
+  const result: ShapeCheck = shapes ? checkPartShapes(shapes, counts) : { status: 'not_checked', problems: [], counted: [], compared: false };
   const line: PartCheckLine = { at, asset, stage, status: result.status, text: checkLineText(part.name, STAGE_LABEL[stage], result, why) };
   // the live view first (the designer sees it at once), then the record
   const map = rec.live.runMap;
   if (map) rec.live = { ...rec.live, runMap: { ...map, checks: [...(map.checks ?? []), line].slice(-MAX_CHECK_LINES) } };
   await fs.mkdir(rec.paths.control, { recursive: true });
-  await fs.appendFile(path.join(rec.paths.control, LOG), `${JSON.stringify({ run: rec.o.productionRuns, at, pass: rec.o.pass ?? null, asset, stage, status: result.status, problems: result.problems, counted: result.counted })}\n`);
+  await fs.appendFile(path.join(rec.paths.control, LOG), `${JSON.stringify({ run: rec.o.productionRuns, at, pass: rec.o.pass ?? null, asset, stage, status: result.status, problems: result.problems, counted: result.counted, compared: result.compared === true })}\n`);
   return result;
 }
 
@@ -71,14 +71,14 @@ addPartStageHook('part-checks', async (job, asset, stage) => {
 /* ---------- C5: the stage verifier's crops ---------- */
 
 /** The latest code check of each asset/stage in this job (control/part-checks.jsonl). */
-async function codeChecks(control: string): Promise<Map<string, { status: string; problems: string[] }>> {
-  const out = new Map<string, { status: string; problems: string[] }>();
+async function codeChecks(control: string): Promise<Map<string, { status: string; problems: string[]; compared: boolean }>> {
+  const out = new Map<string, { status: string; problems: string[]; compared: boolean }>();
   const text = await fs.readFile(path.join(control, LOG), 'utf8').catch(() => '');
   for (const l of text.split('\n')) {
     try {
-      const r = JSON.parse(l) as { asset?: unknown; stage?: unknown; status?: unknown; problems?: unknown };
+      const r = JSON.parse(l) as { asset?: unknown; stage?: unknown; status?: unknown; problems?: unknown; compared?: unknown };
       if (typeof r.asset === 'string' && typeof r.stage === 'string' && typeof r.status === 'string') {
-        out.set(`${r.asset}/${r.stage}`, { status: r.status, problems: Array.isArray(r.problems) ? r.problems.filter((p): p is string => typeof p === 'string').slice(0, 6) : [] });
+        out.set(`${r.asset}/${r.stage}`, { status: r.status, problems: Array.isArray(r.problems) ? r.problems.filter((p): p is string => typeof p === 'string').slice(0, 6) : [], compared: r.compared === true });
       }
     } catch {
       /* a broken line is skipped */
@@ -135,7 +135,8 @@ export async function partCropBlock(run: VerifierRun, dir: string): Promise<stri
       `Crop ${k} (item ${n + 1}): ${q.noun}, alone on plain white. Read it: ${out}`,
       ...q.questions.map((text, i) => `   ${k}.${i + 1} ${text} (yes/no)`),
       ...(code?.status === 'fail' ? [`   Code counted from the agent's own shapes: ${unnamed(code.problems.join(' '), [item.asset, item.name])} If the crop agrees, it is a defect.`]
-        : code?.status === 'ok' ? ['   Code counted the agent\'s own shapes: the counts match the plan.'] : []),
+        // "match" only when code really compared a count with the plan (an older line without `compared` does not say so)
+        : code?.status === 'ok' && code.compared ? ['   Code counted the agent\'s own shapes: the counts match the plan.'] : []),
     ].join('\n'));
   }
   if (!crops.length) return [];

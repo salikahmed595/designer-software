@@ -64,7 +64,7 @@ const CHANGE_STAGE: Record<FeedbackStage, Stage | null> = { comp: 'comp', color:
 type ConceptImage = { ok: true; png: Buffer; model: string } | { ok: false; error: string };
 import { judgeFinalReview, structureProblems, type FinalReviewReply, type StructureReport } from '../src/state/quality';
 import { runSellableCheck } from './sellable';
-import { partRedoMessage, runPartRedo, startPartRedo, type ConceptPartRunner } from './concept-part';
+import { partRedoMessage, runPartRedo, startPartRedo, stopPartRedo, type ConceptPartRunner } from './concept-part';
 import { runPaletteCheck } from './palette';
 import { paletteNote } from '../src/state/traits';
 
@@ -997,7 +997,9 @@ Where the designer's goal or answers differ from the approved preview, the goal 
         };
         recs.set(id, rec);
         const s = rec.o.state;
-        if (CONCEPT_PHASE.has(s)) await escalate(rec, `Interrupted: the app was restarted while the concept was being made (${s}). Resume to continue.`, 'CONCEPT_GENERATING');
+        const partRedoBack = CONCEPT_PHASE.has(s) ? stopPartRedo(rec.o, 'the app was restarted', now()) : null; // a part redo goes back to its gate
+        if (partRedoBack) { rec.o = partRedoBack; await save(rec); }
+        else if (CONCEPT_PHASE.has(s)) await escalate(rec, `Interrupted: the app was restarted while the concept was being made (${s}). Resume to continue.`, 'CONCEPT_GENERATING');
         else if (RUN_PHASE.has(s)) await escalate(rec, `Interrupted: the app was restarted during production (${s}). Resume to continue from the last checked stage.`, 'STAGE_CORRECTING');
         else if (s === 'BRIEF_PENDING' || s === 'ART_DIRECTION_READY') track(() => conceptRound(rec, null), rec);
         else if (s === 'ASSET_PLANNING' || s === 'STAGE_CORRECTING' || s === 'PASS_APPROVED') enqueue(rec);
@@ -1125,7 +1127,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     const [width, height] = conceptSize(rec.job.ratio).split('x').map(Number);
     track(async () => runPartRedo({
       get: () => rec.o, set: (o) => { rec.o = o; }, save: () => save(rec), cancelled: () => cancelled(rec), setAbort: (a) => { rec.abort = a; },
-      onLimit: (hit) => pauseForLimit(rec, hit, 'CONCEPT_GENERATING'), generate, now, jobId: rec.id, root: rec.paths.root, control: rec.paths.control,
+      onLimit: (hit) => pauseForLimit(rec, hit, 'CONCEPT_GENERATING'), noteLimit: (hit) => deps.onLimit?.(hit), generate, now, jobId: rec.id, root: rec.paths.root, control: rec.paths.control,
       canvas: { width, height }, ratio: rec.job.ratio, parts: buildRegistry(rec.job.plan, rec.job).map((a) => ({ id: a.id, name: a.name, detail: a.detail })),
       direction: `${conceptPrompt(contractOf(rec)!, jobOf(rec), [])}${conceptSettings(rec)}\n\n${rulesBlock(rec.job.studioRules)}${anatomyText(rec, await jobAnatomy(rec), 'draw', 'Concept part redo')}`,
       references: [...(rec.job.reference ? [rec.job.reference] : []), ...(rec.job.moreReferences ?? [])].map((x) => ({ file: path.join(rec.paths.brief, x.file), role: x.role })),

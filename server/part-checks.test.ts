@@ -186,6 +186,28 @@ describe('C5: the stage verifier gets zoomed plain-background crops, numbered, o
     expect(px(crop, 384, 384).slice(0, 3)).toEqual([220, 20, 20]); // the part, zoomed to fill the crop
   });
 
+  it('"the counts match the plan" only when code really compared a count with the plan', async () => {
+    const paths = jobPaths(path.join(tmp, 'job3'));
+    const rel = 'evidence/fox-paw/line_art/2/capture-detail.png';
+    await fs.mkdir(path.dirname(path.join(paths.production, rel)), { recursive: true });
+    await fs.writeFile(path.join(paths.production, rel), capture());
+    await fs.mkdir(paths.control, { recursive: true });
+    const run = {
+      jobId: 'abcdefabcdef', paths, run: 2, signal: new AbortController().signal,
+      items: [{ asset: 'fox-paw', name: 'Fox paw', app: 'Illustrator', stage: 'line_art', claimed: 'passed', reason: null, evidence: [rel], checkpoint: null, defectsBefore: [] }],
+    } as unknown as VerifierRun;
+    const log = (r: object) => fs.writeFile(path.join(paths.control, 'part-checks.jsonl'), `${JSON.stringify({ run: 2, at: 1, asset: 'fox-paw', stage: 'line_art', ...r })}\n`);
+    const block = async (dir: string) => (await partCropBlock(run, path.join(tmp, dir))).join('\n');
+    // counted with no plan number: not checked, so no "match" line
+    await log({ status: 'not_checked', problems: [], counted: ['hand-L: 7 fingers'], compared: false });
+    expect(await block('v3')).not.toMatch(/match the plan/);
+    // an old log line that says ok without saying it compared anything: no "match" line either
+    await log({ status: 'ok', problems: [], counted: ['hand-L: 7 fingers'] });
+    expect(await block('v4')).not.toMatch(/match the plan/);
+    await log({ status: 'ok', problems: [], counted: ['hand-L: 5 fingers'], compared: true });
+    expect(await block('v5')).toMatch(/the counts match the plan/);
+  });
+
   it('no risky part, no block', async () => {
     const run = { jobId: 'abcdefabcdef', paths: jobPaths(path.join(tmp, 'job2')), run: 1, items: [{ asset: 'background', name: 'Background', app: 'Photoshop', stage: 'comp', claimed: 'passed', reason: null, evidence: [], checkpoint: null, defectsBefore: [] }] } as unknown as VerifierRun;
     expect(await partCropBlock(run, path.join(tmp, 'v2'))).toEqual([]);

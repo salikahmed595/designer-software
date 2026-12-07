@@ -3,7 +3,7 @@
  * fingers and toes per hand/foot against the plan, fingers not fused, teeth mirrored, eye sizes matched, legs counted.
  */
 import { describe, expect, it } from 'vitest';
-import { CROP_QUESTIONS, checkPartShapes, cropKind, parseShapes, type ShapeBox } from './part-checks';
+import { CROP_QUESTIONS, checkLineText, checkPartShapes, cropKind, parseShapes, type ShapeBox } from './part-checks';
 
 const box = (name: string, x: number, y: number, w: number, h: number): ShapeBox => ({ name, bounds: [x, y, w, h] });
 /** n separate fingers side by side on one hand */
@@ -81,6 +81,20 @@ describe('checkPartShapes: teeth, eyes, legs', () => {
     expect(checkPartShapes(legs, { part: 'Dragon', legs: 4 }).problems.join(' ')).toMatch(/5 legs.*plan says 4/i);
     expect(checkPartShapes(legs.slice(0, 4), { part: 'Dragon', legs: 4 }).status).toBe('ok');
   });
+  it('counted but never compared with a plan number is "not checked", never "ok" (the counts stay for display)', () => {
+    const seven = hand('hand-L', 7);
+    const none = checkPartShapes(seven, null);
+    expect(none.status).toBe('not_checked');
+    expect(none.counted).toEqual(['hand-L: 7 fingers']);
+    expect(checkPartShapes(seven, { part: 'Hand' }).status).toBe('not_checked');
+    expect(checkPartShapes(seven, { part: 'Hand', fingersPerHand: 5 }).status).toBe('fail');
+    expect(checkPartShapes(seven, { part: 'Hand', fingersPerHand: 7 }).status).toBe('ok');
+    // a plan number for another kind does not make these fingers "compared"
+    expect(checkPartShapes(seven, { part: 'Hand', legs: 2 }).status).toBe('not_checked');
+    expect(checkLineText('Paw', 'Line art', none)).toMatch(/not checked.*hand-L: 7 fingers counted.*plan gives no number/i);
+    expect(checkLineText('Paw', 'Line art', none)).not.toMatch(/counts OK/);
+  });
+
   it('no recognisable shapes: not checked, never "ok"', () => {
     expect(checkPartShapes([box('body', 0, 0, 10, 10)], { part: 'X', fingersPerHand: 5 }).status).toBe('not_checked');
     expect(checkPartShapes([], null).status).toBe('not_checked');
