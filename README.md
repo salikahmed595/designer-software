@@ -160,7 +160,7 @@ PhotoCraft and VectorCraft must be registered with Claude Code as MCP servers na
 
 Every run uses the `claude` login on this computer and nothing else. There are no backup accounts and no fallback (owner decision, 2026-12-02). If the plan's usage limit is hit (session, weekly, model or rate limit), the queue pauses: the job waits, nothing else starts, and the Jobs screen says "Paused: session limit" with the reset time. It goes on by itself when the limit resets, or when you click **Resume now**. The old `LUMORA_CLAUDE_TOKEN_n` and `LUMORA_ANTHROPIC_API_KEY` variables are ignored, never passed to a run, and named on the Jobs screen if they are still set.
 
-Other switches: `LUMORA_RUNNER=mock` (placeholder result — used by the tests), `LUMORA_RUNNER=off` (save jobs only), `LUMORA_JOBS_DIR` (where job folders go; it must be inside the Adobe tool servers' allowed folders).
+Other switches: `LUMORA_RUNNER=mock` (placeholder result — used by the tests), `LUMORA_RUNNER=off` (save jobs only), `LUMORA_JOBS_DIR` (where job folders go; it must be inside the Adobe tool servers' allowed folders). `LUMORA_JOB_MINUTES` (the job time budget, default 20: each drawing run is time-boxed — comp 3, colour 4, line art 5 minutes, a correction half of that — a pass gets one correction run, then its gate decides with the open findings named; the three thumbnails are drawn at the same time; `off` turns the budget off).
 
 #### Usage and models
 

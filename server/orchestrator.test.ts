@@ -14,6 +14,7 @@ import { mockConcept, mockCreate, mockPng, mockReviewFinal, mockVerify, type Moc
 import { createOrchestrator, type CreatorRun, type FinalReviewRun, type OrchestratorDeps, type VerifierRun } from './orchestrator';
 import type { FinalReviewReply } from '../src/state/quality';
 import { FIXTURE, pack } from './anatomy.fixture';
+import { speedPlan } from './speed';
 import { loadAnatomyLibrary, type AnatomyLibrary } from './anatomy';
 
 const JOB: ProductionJob = {
@@ -354,6 +355,32 @@ describe('brief → concept → designer review', () => {
 });
 
 describe('three thumbnails, the designer picks one (flow diagram)', () => {
+  it('the three thumbnails are drawn at the same time and still recorded A, B, C; a retry waits its turn', async () => {
+    let running = 0;
+    let most = 0;
+    let bFirst = true;
+    const s = setup({
+      speed: speedPlan({}), thumbnails: 3,
+      generateConcept: async (r) => {
+        running++;
+        most = Math.max(most, running);
+        await new Promise((ok) => setTimeout(ok, 30));
+        running--;
+        // B's first reply is unusable: it is retried after the others, with the reason
+        if (/Option B of 3/.test(r.prompt) && bFirst) {
+          bFirst = false;
+          return { ok: false, retry: true, error: 'no assets in the reply' };
+        }
+        return mockConcept(r);
+      },
+    });
+    const id = await toConceptReview(s);
+    expect(most).toBe(3);
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.state).toBe('CONCEPT_REVIEW');
+    expect(o.concept.versions.map((v) => [v.option, v.attempt])).toEqual([['A', 1], ['B', 2], ['C', 1]]);
+  });
+
   it('one round makes options A, B and C with their own directions; the designer picks B and production uses B', async () => {
     const s = setup({ thumbnails: 3 });
     const id = await toConceptReview(s);
@@ -2135,5 +2162,80 @@ describe('see everything (E1, D3)', () => {
     await s.orch.idle();
     expect(s.orch.get(id)!.orchestration!.state).toBe('HUMAN_INTERVENTION_REQUIRED');
     expect(s.creatorRuns).toHaveLength(1);
+  });
+});
+
+describe('the 20-minute job: time-boxed runs, one correction per pass, then the gate (owner, 2026-12-07)', () => {
+  const failLineArt = (always: boolean) => {
+    let first = true;
+    return async (run: VerifierRun) => {
+      const verdicts: Verdict[] = run.items.map((i) => ({ asset: i.asset, stage: i.stage, pass: true, defects: [] }));
+      const v = verdicts.find((x) => x.asset === 'fox' && x.stage === 'line_art');
+      if (v && (always || first)) {
+        first = false;
+        v.pass = false;
+        v.defects = ['Gap in the ear contour at the top'];
+      }
+      return { ok: true as const, verdicts };
+    };
+  };
+
+  it('every drawing run gets its time box: in the prompt and as the hard stop', async () => {
+    const s = setup({ speed: speedPlan({}) });
+    const id = await toConceptReview(s);
+    await pickAndApprove(s, id);
+    await s.orch.idle();
+    await gates(s, id);
+    expect(state(s.orch, id)).toBe('FINAL_REVIEW');
+    expect(s.creatorRuns.map((r) => r.timeoutMs)).toEqual([3 * 60_000, 4 * 60_000, 5 * 60_000]);
+    expect(s.creatorRuns[0].prompt).toMatch(/^## Time box: 3 minutes \(hard stop\)/);
+  });
+
+  it('a pass that still has findings after its one correction goes to the gate with them named, not to more runs', async () => {
+    const s = setup({ speed: speedPlan({}), runVerifier: failLineArt(true) });
+    const id = await toConceptReview(s);
+    await pickAndApprove(s, id);
+    await s.orch.idle();
+    await gates(s, id);
+    expect(s.creatorRuns).toHaveLength(4); // comp, colour, line art + one line-art correction
+    expect(s.creatorRuns[3].timeoutMs).toBe(2.5 * 60_000); // a correction gets half the pass
+    const o = s.orch.get(id)!.orchestration!;
+    const gate3 = o.history.filter((h) => h.to === 'PASS_REVIEW').at(-1)!;
+    expect(gate3.reason).toMatch(/time budget reached with \d+ open findings? .*Gap in the ear contour/i);
+    const fox = o.registry.find((a) => a.id === 'fox')!;
+    expect(fox.stages.line_art.reason).toMatch(/Time budget reached/);
+    expect(o.state).toBe('FINAL_REVIEW'); // the designer approved Gate 3 in gates()
+  });
+
+  it('without the time budget the old loop still applies (no gate with open findings)', async () => {
+    const s = setup({ maxRuns: 2, runVerifier: failLineArt(true) });
+    const id = await toConceptReview(s);
+    await pickAndApprove(s, id);
+    await s.orch.idle();
+    await gates(s, id);
+    expect(state(s.orch, id)).toBe('HUMAN_INTERVENTION_REQUIRED');
+    expect(s.creatorRuns.every((r) => !r.timeoutMs)).toBe(true);
+  });
+
+  it('a final review below the bar gets one correction run, then Gate 4 shows the score honestly', async () => {
+    const s = setup({
+      speed: speedPlan({}),
+      reviewFinal: async (run) => {
+        reviewRuns.push(run);
+        const ok = await mockReviewFinal(run);
+        if (!ok.ok) return ok;
+        return { ok: true, review: { ...ok.review, scores: { ...ok.review.scores, anatomy: 2, line_shape: 3 }, defects: ['[major] waving arm reads as a second tail'], targets: [] } };
+      },
+    });
+    const id = await toConceptReview(s);
+    await pickAndApprove(s, id);
+    await s.orch.idle();
+    await gates(s, id);
+    expect(s.creatorRuns).toHaveLength(4); // three passes + one final correction
+    expect(s.creatorRuns[3].timeoutMs).toBe(2 * 60_000);
+    const o = s.orch.get(id)!.orchestration!;
+    expect(o.state).toBe('FINAL_REVIEW');
+    expect(o.history.at(-1)!.reason).toMatch(/Time budget reached: the final art review did not pass \(score \d+\/100\)/);
+    expect(o.finalCandidate).not.toBeNull();
   });
 });

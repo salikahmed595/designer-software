@@ -232,7 +232,7 @@ export function realDeps(o: {
       // the job's own turn cap (job settings) wins over the creator role's cap
       const cap = run.maxTurns ?? role.maxTurns;
       const result = await runOnLogin(async (acct) => {
-        const code = await runProcess(claudeBin, [...creatorArgs(acct, run), ...roleArgs({ ...role, maxTurns: cap })], run.paths.production, run.prompt, CREATOR_TIMEOUT_MS, run.logFile, runEnv(env), run.signal, run.live ?? noLive);
+        const code = await runProcess(claudeBin, [...creatorArgs(acct, run), ...roleArgs({ ...role, maxTurns: cap })], run.paths.production, run.prompt, run.timeoutMs ?? CREATOR_TIMEOUT_MS, run.logFile, runEnv(env), run.signal, run.live ?? noLive);
         await record('creator', run.logFile, run.jobId, run.run);
         if (run.signal.aborted) return { problem: null, value: code };
         const wrote = await fs.stat(path.join(run.paths.production, 'stages')).then(() => true, () => false);

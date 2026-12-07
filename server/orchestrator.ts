@@ -66,6 +66,7 @@ import { judgeFinalReview, structureProblems, type FinalReviewReply, type Struct
 import { runSellableCheck } from './sellable';
 import { partRedoMessage, runPartRedo, startPartRedo, stopPartRedo, type ConceptPartRunner } from './concept-part';
 import { runPaletteCheck } from './palette';
+import { creatorMinutes, speedBlock, type SpeedPlan } from './speed';
 import { paletteNote } from '../src/state/traits';
 
 export type StoredJobData = Omit<ProductionJob, 'reference' | 'moreReferences'> & {
@@ -85,6 +86,8 @@ export interface CreatorRun {
   resumeSession?: string | null;
   /** this job's turn cap for the drawing agent (job settings); null = the creator role's cap in models.json */
   maxTurns?: number | null;
+  /** the run's time box (job time budget); null = the creator's default timeout */
+  timeoutMs?: number | null;
 }
 export interface VerifierItem {
   asset: string; name: string; app: string; stage: Stage; claimed: 'passed' | 'not_applicable'; reason: string | null; evidence: string[]; checkpoint: string | null; defectsBefore: string[];
@@ -201,6 +204,8 @@ export interface OrchestratorDeps {
   adobeClosed?: () => string | null;
   /** creator runs per job before a human must step in */
   maxRuns?: number;
+  /** the job time budget (server/speed.ts): time-boxed drawing runs, one correction per pass, then the gate; null = off */
+  speed?: SpeedPlan | null;
   /** the studio rules file (rules.md), read when a job is made; null when there is none */
   studioRules?: () => Promise<string | null>;
   /** the anatomy packs (anatomy/, from npm run anatomy:sync), read when a job is made; null or absent = none */
@@ -449,6 +454,30 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     let passed = 0;
     let lastProblems: string[] = [];
     const anatomyDraw = anatomyText(rec, await jobAnatomy(rec), 'draw', 'Concept preview');
+    const size = conceptSize(rec.job.ratio);
+    const [cw, ch] = size.split('x').map(Number);
+    const request = (notes: string[], attempt: number, workDir: string, signal: AbortSignal) => ({
+      prompt: `${conceptPrompt(contractOf(rec)!, jobOf(rec), notes)}${conceptSettings(rec)}\n\n${rulesBlock(rec.job.studioRules)}${anatomyDraw}`, size, attempt, jobId: rec.id,
+      canvas: { width: cw, height: ch },
+      parts: buildRegistry(rec.job.plan, rec.job).map((a) => ({ id: a.id, name: a.name, detail: a.detail })),
+      references: [
+        ...(rec.job.reference ? [{ file: path.join(rec.paths.brief, rec.job.reference.file), role: rec.job.reference.role }] : []),
+        ...(rec.job.moreReferences ?? []).map((r) => ({ file: path.join(rec.paths.brief, r.file), role: r.role })),
+      ],
+      workDir, signal, ...final?.request,
+    });
+    // The job time budget: the first attempt of every thumbnail is drawn at the same time, not one after another.
+    // Results are still recorded in order (A, B, C) below; only a retry waits for its turn.
+    const firstTries = new Map<string, Promise<ConceptResult>>();
+    const together = deps.speed && !final && options.length > 1 ? new AbortController() : null;
+    if (together) {
+      for (const option of options) {
+        const notes = [THUMBNAIL_HINT[option], ...(feedback ? [feedback] : [])];
+        firstTries.set(option, deps.generateConcept(request(notes, 1, path.join(rec.paths.control, `concept-round-${round}-${option}-attempt-1`), together.signal))
+          .catch((e: unknown): ConceptResult => ({ ok: false, retry: true, error: e instanceof Error ? e.message : String(e) })));
+      }
+    }
+    try {
     for (const option of options) {
       let lastError: string | null = null;
       const hint = final ? final.hint : options.length > 1 ? THUMBNAIL_HINT[option] : null;
@@ -462,22 +491,13 @@ export function createOrchestrator(deps: OrchestratorDeps) {
         await save(rec);
           const last = rec.o.concept.versions[rec.o.concept.versions.length - 1];
           const notes: string[] = [...(hint ? [hint] : []), ...(feedback ? [feedback] : []), ...(attempt > 1 && lastError ? [`The previous attempt could not be used: ${lastError} Reply with every asset this time.`] : attempt > 1 && last && !last.qa.passed ? [`The previous attempt failed these checks; fix them: ${last.qa.problems.join(' ')}`] : [])];
-          const size = conceptSize(rec.job.ratio);
-          const [cw, ch] = size.split('x').map(Number);
           if (cancelled(rec)) return;
           rec.o = withCutWarnings(rec.o, conceptCuts(contractOf(rec)!, jobOf(rec), notes));
-          rec.abort = new AbortController();
-          const img: ConceptResult = await deps.generateConcept({
-            prompt: `${conceptPrompt(contractOf(rec)!, jobOf(rec), notes)}${conceptSettings(rec)}\n\n${rulesBlock(rec.job.studioRules)}${anatomyDraw}`, size, attempt, jobId: rec.id,
-            canvas: { width: cw, height: ch },
-            parts: buildRegistry(rec.job.plan, rec.job).map((a) => ({ id: a.id, name: a.name, detail: a.detail })),
-            references: [
-              ...(rec.job.reference ? [{ file: path.join(rec.paths.brief, rec.job.reference.file), role: rec.job.reference.role }] : []),
-              ...(rec.job.moreReferences ?? []).map((r) => ({ file: path.join(rec.paths.brief, r.file), role: r.role })),
-            ],
-            workDir: path.join(rec.paths.control, `concept-v${rec.o.concept.versions.length + 1}-attempt-${attempt}`),
-            signal: rec.abort.signal, ...final?.request,
-          }).finally(() => { rec.abort = null; });
+          const early = attempt === 1 ? firstTries.get(option) : undefined;
+          rec.abort = early && together ? together : new AbortController();
+          const img: ConceptResult = await (early
+            ?? deps.generateConcept(request(notes, attempt, path.join(rec.paths.control, `concept-v${rec.o.concept.versions.length + 1}-attempt-${attempt}`), rec.abort.signal)))
+            .finally(() => { rec.abort = null; });
           if (cancelled(rec)) return;
           if (!img.ok && img.limit) return pauseForLimit(rec, img.limit, 'CONCEPT_GENERATING');
           if (!img.ok && !img.retry) return escalate(rec, img.error, 'CONCEPT_GENERATING');
@@ -538,6 +558,10 @@ export function createOrchestrator(deps: OrchestratorDeps) {
         lastProblems = qa.problems;
         if (attempt >= MAX_CONCEPT_ATTEMPTS) break;
       }
+    }
+    } finally {
+      // a round that stopped early (cancel, limit, a human needed) leaves no thumbnail drawing in the background
+      together?.abort();
     }
     if (passed > 0) {
       move(rec, 'CONCEPT_REVIEW', 'server', options.length > 1 ? `${passed} of ${options.length} thumbnails passed the automatic checks — the designer picks one` : `Concept v${rec.o.concept.versions.length} passed the automatic checks`);
@@ -690,7 +714,10 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const questionsLeft = Math.max(0, MAX_QUESTIONS_PER_PASS - (rec.o.questionsThisPass ?? 0));
     const settingsBlock = rec.o.settings ? renderSettings(rec.o.settings) : '';
     const anatomy = await jobAnatomy(rec);
-    const prompt = `${renderGoal(goal)}\n\n${settingsBlock ? `${settingsBlock}\n\n` : ''}${askBlock(questionsLeft)}\n\n${stepPlanBlock(rec.o, active)}\n\n${lessons ? `${lessons}\n\n` : ''}${buildOrchestratedPrompt({ ...jobOf(rec), reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint, pass, anatomy: rec.job.anatomy, locked: lockedParts(rec.o.registry) })}
+    // the job time budget: the first run of a pass gets the pass's minutes, a correction half of them
+    const boxMinutes = deps.speed ? creatorMinutes(deps.speed, pass, run - (rec.o.runBase ?? 0) > 1) : null;
+    const box = boxMinutes ? `${speedBlock(boxMinutes)}\n\n` : '';
+    const prompt = `${box}${renderGoal(goal)}\n\n${settingsBlock ? `${settingsBlock}\n\n` : ''}${askBlock(questionsLeft)}\n\n${stepPlanBlock(rec.o, active)}\n\n${lessons ? `${lessons}\n\n` : ''}${buildOrchestratedPrompt({ ...jobOf(rec), reference: null, moreReferences: [] }, p.production, { run, referenceFile, moreReferenceFiles, blueprint, pass, anatomy: rec.job.anatomy, locked: lockedParts(rec.o.registry) })}
 
 ${rulesBlock(rec.job.studioRules)}${anatomyText(rec, anatomy, 'draw', `Drawing run ${run}`, MAX_DRAW_RUN_ANATOMY_CHARS, true)}`;
     await fs.writeFile(path.join(p.control, `prompt-run-${run}.txt`), prompt);
@@ -709,8 +736,8 @@ ${rulesBlock(rec.job.studioRules)}${anatomyText(rec, anatomy, 'draw', `Drawing r
         rec.send = w;
       },
     };
-    const message = resumeSession ? `${resumeMessage ?? 'Continue the run from where you stopped.'}\n\n${renderGoal(goal)}${settingsBlock ? `\n\n${settingsBlock}` : ''}` : prompt;
-    const result = await deps.runCreator({ jobId: rec.id, job: jobOf(rec), paths: p, prompt: message, files, run, logFile: path.join(p.control, `agent-run-${run}.log`), signal: rec.abort.signal, live, resumeSession, maxTurns: rec.o.settings?.maxTurns ?? null });
+    const message = resumeSession ? `${box}${resumeMessage ?? 'Continue the run from where you stopped.'}\n\n${renderGoal(goal)}${settingsBlock ? `\n\n${settingsBlock}` : ''}` : prompt;
+    const result = await deps.runCreator({ jobId: rec.id, job: jobOf(rec), paths: p, prompt: message, files, run, logFile: path.join(p.control, `agent-run-${run}.log`), signal: rec.abort.signal, live, resumeSession, maxTurns: rec.o.settings?.maxTurns ?? null, timeoutMs: boxMinutes ? Math.round(boxMinutes * 60_000) : null });
     rec.abort = null;
     rec.send = null;
     if (cancelled(rec)) return;
@@ -773,6 +800,8 @@ ${rulesBlock(rec.job.studioRules)}${anatomyText(rec, anatomy, 'draw', `Drawing r
 
     const summary = registrySummary(registry, active);
     const defects = openDefects(registry, active);
+    // with the time budget, a stage the automation cannot fix goes to the designer's gate instead of stopping the job
+    if (summary === 'blocked' && deps.speed && verdict.ok && pass !== 'done') return gateOnTime(rec, pass, run, defects);
     if (summary === 'blocked') {
       const why = verdict.ok ? '' : ` The verifier could not run: ${verdict.error}`;
       return escalate(rec, `Production is blocked and needs you: ${defects.slice(0, 4).join(' · ')}${defects.length > 4 ? ` (+${defects.length - 4} more)` : ''}.${why}`, 'STAGE_CORRECTING');
@@ -795,7 +824,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
   }
 
   /** The end of a pass: every asset passed its stages; the designer looks at the exact preview (Gates 1–3). */
-  async function passReview(rec: Rec, pass: Exclude<Pass, 'done'>, run: number): Promise<void> {
+  async function passReview(rec: Rec, pass: Exclude<Pass, 'done'>, run: number, open: string[] = []): Promise<void> {
     const p = rec.paths;
     const preview = path.join(p.output, 'preview.png');
     if (!(await exists(preview))) return correct(rec, [`Pass check: ${passInfo(pass).label} is verified but production/output/preview.png is missing. Export the preview of the whole canvas.`], run);
@@ -807,7 +836,7 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     rec.hasPreview = true;
     rec.o = { ...rec.o, passCandidate: { pass, sha256, createdAt: now() }, corrections: [] };
     if (pass === 'color') rec.o = { ...rec.o, paletteCheck: await runPaletteCheck({ refinedBrief: rec.job.refinedBrief, settingsPalette: rec.o.settings?.palette ?? [], out: p.output, logs: p.logs, run, check: deps.checkStructure && engineOf(rec.job.engine).id === 'adobe' ? (file) => deps.checkStructure!({ file, jobId: rec.id }) : null }) }; // E4
-    move(rec, 'PASS_REVIEW', 'server', `${passInfo(pass).label}: every asset verified — ${passInfo(pass).gate}${pass === 'color' ? paletteNote(rec.o.paletteCheck) : ''}`, ['production/output/preview.png']);
+    move(rec, 'PASS_REVIEW', 'server', `${passInfo(pass).label}: ${open.length ? `time budget reached with ${open.length} open finding${open.length === 1 ? '' : 's'} (${open.slice(0, 3).join(' · ')}${open.length > 3 ? ' …' : ''}); you decide` : 'every asset verified'} — ${passInfo(pass).gate}${pass === 'color' ? paletteNote(rec.o.paletteCheck) : ''}`, ['production/output/preview.png']);
     await save(rec);
   }
 
@@ -870,7 +899,9 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     rec.o = { ...rec.o, reqCheck: ledgerFor(rec.job).items.length ? checkFrom(ledgerFor(rec.job).items, review.review.requirements ?? [], 'final', now()) : null }; // E2
     await fs.appendFile(path.join(p.logs, 'final_review.jsonl'), `${JSON.stringify({ run, at: now(), version, pass: verdictFinal.pass, score: verdictFinal.score, reasons: verdictFinal.reasons, ...review.review })}\n`);
     const scoreText = verdictFinal.score === null ? 'no score' : `score ${verdictFinal.score}/100`;
-    if (!verdictFinal.pass) {
+    // after Gate 3 the time budget allows one correction run for the final review, then Gate 4 decides
+    const finalOverBudget = !verdictFinal.pass && !!deps.speed && run - (rec.o.runBase ?? 0) >= deps.speed.runsPerPass - 1;
+    if (!verdictFinal.pass && !finalOverBudget) {
       const reopened = reopenStages(rec.o.registry, review.review.targets);
       const traced = new Set(review.review.targets.map((t) => t.defect));
       rec.o = { ...rec.o, registry: reopened };
@@ -886,7 +917,9 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     rec.layers = judged.layers;
     rec.hasPreview = true;
     rec.o = { ...rec.o, finalCandidate: { version, files: candidate, createdAt: now() }, corrections: [] };
-    move(rec, 'FINAL_REVIEW', 'server', `Final QA and final art review passed (${scoreText}, compared with ${review.review.comparedWith.join(', ')}): version ${version.slice(0, 12)}`, [...candidate.map((c) => `production/output/${c.name}`), 'logs/final_review.jsonl']);
+    move(rec, 'FINAL_REVIEW', 'server', finalOverBudget
+      ? `Time budget reached: the final art review did not pass (${scoreText}): ${verdictFinal.reasons.slice(0, 2).join(' ')} You decide at Gate 4: approve, or request changes.`
+      : `Final QA and final art review passed (${scoreText}, compared with ${review.review.comparedWith.join(', ')}): version ${version.slice(0, 12)}`, [...candidate.map((c) => `production/output/${c.name}`), 'logs/final_review.jsonl']);
     await save(rec);
   }
 
@@ -928,10 +961,32 @@ Where the designer's goal or answers differ from the approved preview, the goal 
     return result;
   }
 
+  /**
+   * The job time budget is spent for this pass: instead of another automatic run, the designer's gate decides, with
+   * the open findings named in the gate's reason and on the stages. Without a preview there is nothing to show, so a
+   * person is asked as before.
+   */
+  async function gateOnTime(rec: Rec, pass: Exclude<Pass, 'done'>, run: number, open: string[]): Promise<void> {
+    if (!(await exists(path.join(rec.paths.output, 'preview.png')))) {
+      return escalate(rec, `Time budget reached and there is no preview to show: ${open.slice(0, 3).join(' · ')}`, 'STAGE_CORRECTING');
+    }
+    const active = activeStages(pass);
+    const reason = `Time budget reached: sent to ${passInfo(pass).gate} with open findings`;
+    const registry = rec.o.registry.map((a) => ({
+      ...a,
+      stages: Object.fromEntries(STAGES.map((s) => [s, active.includes(s) && !stageDone(a.stages[s].status) ? { ...a.stages[s], status: 'passed' as const, reason } : a.stages[s]])) as typeof a.stages,
+    }));
+    rec.o = { ...rec.o, registry };
+    await writeJson(path.join(rec.paths.plans, 'asset_registry.json'), registry);
+    return passReview(rec, pass, run, open);
+  }
+
   async function correct(rec: Rec, corrections: string[], run: number, reason?: string): Promise<void> {
     // The budget is per pass and per designer/human restart: runs spent on earlier passes never starve this one.
     const used = run - (rec.o.runBase ?? 0);
-    if (used >= (rec.o.settings?.maxRedos ?? maxRuns)) return escalate(rec, `Still not passing after ${used} production run${used === 1 ? '' : 's'} of this pass (run ${run} of the job): ${corrections.slice(0, 3).join(' · ')}`, 'STAGE_CORRECTING');
+    const cap = rec.o.settings?.maxRedos ?? (deps.speed ? deps.speed.runsPerPass : maxRuns);
+    if (used >= cap && deps.speed && rec.o.state === 'STAGE_VERIFYING' && rec.o.pass && rec.o.pass !== 'done') return gateOnTime(rec, rec.o.pass, run, corrections);
+    if (used >= cap) return escalate(rec, `Still not passing after ${used} production run${used === 1 ? '' : 's'} of this pass (run ${run} of the job): ${corrections.slice(0, 3).join(' · ')}`, 'STAGE_CORRECTING');
     move(rec, 'STAGE_CORRECTING', 'server', reason ?? `${corrections.length} finding(s) to correct`);
     rec.o = { ...rec.o, corrections };
     await save(rec);

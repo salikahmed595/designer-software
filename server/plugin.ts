@@ -84,6 +84,7 @@ import { appendUsage, parseRunUsage, readUsage, summarizeUsage } from './usage';
 import { mockConcept, mockConceptPart, mockCreate, mockReviewFinal, mockScoreThumbnail, mockStructure, mockVerify } from './mock-runner';
 import { maxStageCorrections } from '../src/state/quality';
 import { createOrchestrator } from './orchestrator';
+import { speedPlan } from './speed';
 import { partLookFile } from './mouth-first';
 import { createImprover } from './improver';
 import { FEEDBACK_STAGES, appendFeedback, cleanFeedback } from './feedback';
@@ -264,6 +265,8 @@ export function productionBridge(): Plugin {
     // the anatomy packs committed in anatomy/ (npm run anatomy:sync); read per job, frozen into it
     anatomy: () => loadAnatomyLibrary(path.resolve(process.env.LUMORA_ANATOMY_DIR ?? 'anatomy')),
     maxStageCorrections: maxStageCorrections(process.env),
+    // the 20-minute job (owner, 2026-12-07): time-boxed runs, one correction per pass, then the gate
+    speed: speedPlan(process.env),
     canRun: () => runner !== 'off',
     paused: () => limits.paused(),
     onLimit: (hit) => limits.pause(hit),

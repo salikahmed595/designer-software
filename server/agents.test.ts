@@ -342,7 +342,7 @@ describe('role models and the usage ledger on real runs', () => {
     expect((await fake.seen()).args.join(' ')).toContain('--model opus --effort high --max-turns 7');
   }, 60_000);
 
-  it('the drawing agent runs as the creator role (opus/high by default), also without the user CLAUDE.md', async () => {
+  it('the drawing agent runs as the creator role (opus/medium by default, the 20-minute job), also without the user CLAUDE.md', async () => {
     const fake = await fakeClaude(null, RESULT);
     const usageFile = path.join(tmp, 'ledger-3', 'usage.jsonl');
     const deps = realDeps({ env: {}, claudeBin: fake.bin, appDir: path.join(tmp, 'app'), skillDirs: () => [], usageFile });
@@ -351,7 +351,7 @@ describe('role models and the usage ledger on real runs', () => {
     await deps.runCreator({ jobId: 'abcdefabcdef', job: { engine: 'adobe' } as never, paths, prompt: 'draw', files: { mcp: 'm.json', settings: 's.json' }, run: 2, logFile: path.join(paths.control, 'agent-run-2.log'), signal: new AbortController().signal });
     const seen = await fake.seen();
     // full real run 2026-12-04: 6-part passes stopped at 250 turns, so the default is now 400
-    expect(seen.args.join(' ')).toContain('--model opus --effort high --max-turns 400');
+    expect(seen.args.join(' ')).toContain('--model opus --effort medium --max-turns 400');
     expect(seen.noClaudeMd).toBe('1');
     expect(JSON.parse((await fs.readFile(usageFile, 'utf8')).trim())).toMatchObject({ role: 'creator', run: 2 });
   }, 60_000);

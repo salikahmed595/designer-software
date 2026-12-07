@@ -14,7 +14,8 @@ export type { Effort, Models, Role, RoleModel };
 /** Owner's defaults (plan, 2026-12-02): quality is made by the creator; the checkers judge against a checklist. */
 export const DEFAULT_MODELS: Models = {
   // 400: 6-part passes stopped at 250 turns in the full real run (2026-12-04); a job can set its own cap
-  creator: { model: 'opus', effort: 'high', maxTurns: 400 },
+  // effort medium (owner, 2026-12-07): the 20-minute job; most of a drawing run's time went to thinking at high
+  creator: { model: 'opus', effort: 'medium', maxTurns: 400 },
   preview: { model: 'sonnet', effort: 'medium', maxTurns: 12 },
   // B1 (2026-12-05): the one detailed final concept the designer approves before any drawing; the stronger model
   concept: { model: 'opus', effort: 'high', maxTurns: 16 },

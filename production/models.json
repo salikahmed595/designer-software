@@ -1,7 +1,7 @@
 {
   "creator": {
     "model": "opus",
-    "effort": "high",
+    "effort": "medium",
     "maxTurns": 250
   },
   "preview": {

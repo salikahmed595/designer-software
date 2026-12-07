@@ -9,13 +9,13 @@ beforeEach(async () => { tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'lumora-m
 afterEach(() => fs.rm(tmp, { recursive: true, force: true }));
 
 describe('role models (production/models.json)', () => {
-  it('ships the owner’s defaults: creator opus/high; preview, verifier, final review sonnet/medium; drafter sonnet/low', () => {
+  it('ships the owner’s defaults: creator opus/medium (the 20-minute job); preview, verifier, final review sonnet/medium; drafter sonnet/low', () => {
     expect(ROLES).toEqual(['creator', 'preview', 'concept', 'verifier', 'finalReview', 'drafter', 'refiner']);
     // B1 (2026-12-05): the final concept the designer approves is drawn on the stronger model
     expect(DEFAULT_MODELS.concept).toMatchObject({ model: 'opus', effort: 'high' });
     expect(DEFAULT_MODELS.refiner).toMatchObject({ model: 'sonnet', effort: 'medium' });
     expect(DEFAULT_MODELS.refiner.maxTurns).toBeLessThanOrEqual(10);
-    expect(DEFAULT_MODELS.creator).toMatchObject({ model: 'opus', effort: 'high' });
+    expect(DEFAULT_MODELS.creator).toMatchObject({ model: 'opus', effort: 'medium' });
     for (const r of ['preview', 'verifier', 'finalReview'] as const) expect(DEFAULT_MODELS[r]).toMatchObject({ model: 'sonnet', effort: 'medium' });
     expect(DEFAULT_MODELS.drafter).toMatchObject({ model: 'sonnet', effort: 'low' });
     for (const r of ROLES) expect(DEFAULT_MODELS[r].maxTurns).toBeGreaterThan(0);
