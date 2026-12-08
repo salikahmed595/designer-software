@@ -20,13 +20,16 @@ describe('AI colour route screen', () => {
     render(<RenderRoutePage onBack={() => undefined} />);
     expect(await screen.findByText(/Test mode:/)).toBeInTheDocument();
     await user.type(screen.getByLabelText('Order number'), 'F-7200');
-    await user.type(screen.getByLabelText('Brief'), 'Fan art of a famous anime hero');
+    await user.type(screen.getByLabelText('Brief'), 'Pikachu emote set');
     // the brief itself already warns before anything is sent
     expect(screen.getByText(BLOCK_TEXT['fan-art'])).toBeInTheDocument();
+    await user.type(screen.getByLabelText(/Your name/), 'Designer A');
+    await user.click(screen.getByLabelText(/no existing film/));
+    await user.type(screen.getByLabelText(/Order message or note id/), 'portal message 9');
     await user.click(screen.getByLabelText(/The client was told/));
     await user.click(screen.getByRole('button', { name: 'Start this order' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('hand-made route');
-    expect(calls[0].body).toMatchObject({ order: 'F-7200', disclosure: { clientTold: true, wording: CLIENT_LINE, clientChoice: 'ai-assist' } });
+    expect(calls[0].body).toMatchObject({ order: 'F-7200', disclosure: { clientTold: true, wording: CLIENT_LINE, clientChoice: 'ai-assist', reference: 'portal message 9' }, originalConfirmed: { confirmed: true, by: 'Designer A' } });
   });
 
   it('shows the not-told block from the server', async () => {

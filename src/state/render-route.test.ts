@@ -1,21 +1,30 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CLIENT_LINE, MAX_RENDER_ROUNDS, approveFinal, canDeliver, checkIntake, checkLicenceList, lockLineArt, newRouteJob, pickRender,
-  recordContribution, recordLineArt, recordRound, rejectRound, renderRefusal, type IntakeInput, type RouteJob,
+  CLIENT_LINE, HAND_COLOUR_MIN_DIFF_FROM_RENDER, MAX_RENDER_ROUNDS, MIN_LINE_SURVIVAL, MIN_PAINTED_SHARE, approveFinal, canDeliver, checkIntake,
+  checkLicenceList, lockLineArt, namesKnownCharacter, newRouteJob, pickRender, recordContribution, recordLineArt, recordRound, rejectRound,
+  renderRefusal, type IntakeInput, type RouteJob,
 } from './render-route';
 
 const NOW = '2026-12-08T10:00:00.000Z';
 const SHA = 'a'.repeat(64);
 const SHA2 = 'b'.repeat(64);
 const SHA3 = 'c'.repeat(64);
+const AFTER = 'd'.repeat(64);
 
-const told = { clientTold: true, toldAt: '2026-12-08', wording: CLIENT_LINE, clientChoice: 'ai-assist' } as const;
-const input = (over: Partial<IntakeInput> = {}): IntakeInput => ({ order: 'F-7100', brief: 'An original fox knight, full body, standing.', style: 'clean-anime-cel', existingCharacter: false, disclosure: told, ...over });
+const told = { clientTold: true, toldAt: '2026-12-08', wording: CLIENT_LINE, clientChoice: 'ai-assist', reference: 'portal message 4411' } as const;
+const original = { confirmed: true, by: 'Designer A' } as const;
+const input = (over: Partial<IntakeInput> = {}): IntakeInput => ({
+  order: 'F-7100', brief: 'An original fox knight, full body, standing.', style: 'clean-anime-cel', existingCharacter: false, originalConfirmed: original, disclosure: told, ...over,
+});
 
-const REAL_LICENCES = { engine: 'comfyui', mock: false, models: [{ name: 'SDXL base 1.0', licence: 'CreativeML Open RAIL++-M', url: 'https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0', checked: '2026-12-08', commercialUse: true }] };
+const SDXL = { name: 'SDXL base 1.0', licence: 'CreativeML Open RAIL++-M', url: 'https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0', checked: '2026-12-08', commercialUse: true, file: 'sd_xl_base_1.0.safetensors' };
+const REAL_LICENCES = { engine: 'comfyui', mock: false, models: [SDXL] };
+const MOCK_LICENCES = { engine: 'mock', mock: true, models: [] };
+const ALL_PAINTED = { face: 'painted', 'left-hand': 'painted', 'right-hand': 'painted', 'hair-edges': 'painted' } as const;
+const GOOD_LOG = { designer: 'Designer A', minutes: 95, areas: ALL_PAINTED, layers: ['PO face', 'PO hands'], notes: 'Repainted face planes, both hands and the hair edge.', afterSha256: AFTER, changedShare: 0.12, lineSurvival: 0.99, closestRenderShare: 0.12 };
 
-function started(): RouteJob {
-  const checked = checkIntake(input(), NOW);
+function started(over: Partial<IntakeInput> = {}): RouteJob {
+  const checked = checkIntake(input(over), NOW);
   if (!checked.ok) throw new Error(checked.error);
   return newRouteJob('rb-1', checked.value, NOW);
 }
@@ -23,39 +32,50 @@ const ok = <T>(r: { ok: true; job: T } | { ok: false; error: string }): T => {
   if (!r.ok) throw new Error(r.error);
   return r.job;
 };
+const locked = (over: Partial<IntakeInput> = {}) => ok(lockLineArt(ok(recordLineArt(started(over), { sha256: SHA, source: 'L1', width: 10, height: 10 }, NOW)), { sha256: SHA, by: 'D' }, NOW));
+const round = (job: RouteJob, mock = true) => ok(recordRound(job, {
+  engine: mock ? 'mock' : 'comfyui', mock, renders: [SHA2, SHA3, SHA2].map((s, i) => ({ file: `r${i}.png`, sha256: s })), licences: mock ? MOCK_LICENCES : REAL_LICENCES,
+}, '2026-12-08T11:00:00.000Z'));
 
 /** A job walked through every gate with a real (non-mock) engine, ready for delivery. */
 function readyJob(): RouteJob {
-  let job = started();
-  job = ok(recordLineArt(job, { sha256: SHA, source: 'L1', width: 800, height: 800 }, NOW));
-  job = ok(lockLineArt(job, { sha256: SHA, by: 'Designer A' }, NOW));
-  job = ok(recordRound(job, { engine: 'comfyui', mock: false, renders: [SHA2, SHA3, SHA2, SHA3].map((s, i) => ({ file: `r${i}.png`, sha256: s })), licences: REAL_LICENCES }, '2026-12-08T11:00:00.000Z'));
+  let job = round(locked(), false);
   job = ok(pickRender(job, { index: 1, by: 'Designer A' }, NOW));
-  job = ok(recordContribution(job, { designer: 'Designer A', minutes: 95, areas: { face: 'painted', 'left-hand': 'painted', 'right-hand': 'painted', 'hair-edges': 'painted' }, layers: ['PO face', 'PO hands'], afterSha256: 'd'.repeat(64) }, NOW));
+  job = ok(recordContribution(job, GOOD_LOG, NOW));
   return ok(approveFinal(job, { by: 'Designer A' }, NOW));
 }
 
 describe('Gate 0: intake blocks', () => {
-  it('accepts an original painted-style order whose client was told at order time', () => {
-    const r = checkIntake(input(), NOW);
-    expect(r.ok).toBe(true);
+  it('accepts an original painted-style order whose client was told at order time and a designer confirmed is original', () => {
+    expect(checkIntake(input(), NOW).ok).toBe(true);
   });
   it('blocks an order the designer marked as fan art', () => {
-    const r = checkIntake(input({ existingCharacter: true }), NOW);
-    expect(r).toMatchObject({ ok: false, code: 'fan-art' });
+    expect(checkIntake(input({ existingCharacter: true }), NOW)).toMatchObject({ ok: false, code: 'fan-art' });
   });
-  it('blocks fan art found in the brief even when the box was not ticked', () => {
-    const r = checkIntake(input({ brief: 'Fan art of Goku from Dragon Ball in our style' }), NOW);
-    expect(r).toMatchObject({ ok: false, code: 'fan-art' });
+  it('blocks fan art the brief names with clear words', () => {
+    expect(checkIntake(input({ brief: 'Fan art of Goku from Dragon Ball in our style' }), NOW)).toMatchObject({ ok: false, code: 'fan-art' });
+  });
+  it.each(['Draw Goku from Dragon Ball in a hoodie', 'Naruto PFP', 'Pikachu emote set'])('blocks a known character even with the box unticked: “%s”', (brief) => {
+    expect(namesKnownCharacter(brief)).toBe(true);
+    expect(checkIntake(input({ brief }), NOW)).toMatchObject({ ok: false, code: 'fan-art' });
+  });
+  it.each(['An original fox knight', 'My OC Linka, a goblin rogue', 'A dragon with a ball of fire'])('does not flag an original brief: “%s”', (brief) => {
+    expect(namesKnownCharacter(brief)).toBe(false);
+  });
+  it('needs a designer to confirm “no existing character” before the route starts', () => {
+    expect(checkIntake(input({ originalConfirmed: undefined }), NOW)).toMatchObject({ ok: false, code: 'not-confirmed' });
+    expect(checkIntake(input({ originalConfirmed: { confirmed: true, by: ' ' } }), NOW)).toMatchObject({ ok: false, code: 'not-confirmed' });
+    expect(checkIntake(input({ originalConfirmed: { confirmed: false, by: 'A' } }), NOW)).toMatchObject({ ok: false, code: 'not-confirmed' });
   });
   it('blocks when the client was not told at order time', () => {
     expect(checkIntake(input({ disclosure: { ...told, clientTold: false } }), NOW)).toMatchObject({ ok: false, code: 'not-told' });
     expect(checkIntake(input({ disclosure: undefined }), NOW)).toMatchObject({ ok: false, code: 'not-told' });
   });
-  it('blocks when the told line is not the agreed wording or the date is missing or in the future', () => {
+  it('blocks when the wording, date or the order-message reference is missing or wrong', () => {
     expect(checkIntake(input({ disclosure: { ...told, wording: 'we use some tools' } }), NOW)).toMatchObject({ ok: false, code: 'not-told' });
     expect(checkIntake(input({ disclosure: { ...told, toldAt: '' } }), NOW)).toMatchObject({ ok: false, code: 'not-told' });
     expect(checkIntake(input({ disclosure: { ...told, toldAt: '2027-01-01' } }), NOW)).toMatchObject({ ok: false, code: 'not-told' });
+    expect(checkIntake(input({ disclosure: { ...told, reference: '' } }), NOW)).toMatchObject({ ok: false, code: 'not-told' });
   });
   it('sends a client who chose fully hand-made to the hand-made route', () => {
     expect(checkIntake(input({ disclosure: { ...told, clientChoice: 'hand-made' } }), NOW)).toMatchObject({ ok: false, code: 'client-chose-hand-made' });
@@ -81,23 +101,24 @@ describe('Gate 2: line-art lock', () => {
     expect(lockLineArt(job, { sha256: SHA, by: '' }, NOW).ok).toBe(false);
   });
   it('refuses to render when the line-art file changed after the lock', () => {
-    let job = ok(recordLineArt(started(), { sha256: SHA, source: 'L2', width: 10, height: 10 }, NOW));
-    job = ok(lockLineArt(job, { sha256: SHA, by: 'Designer A' }, NOW));
+    const job = locked();
     expect(renderRefusal(job, SHA)).toBeNull();
     expect(renderRefusal(job, SHA2)).toMatch(/changed/i);
   });
   it('a locked line art cannot be replaced', () => {
-    let job = ok(recordLineArt(started(), { sha256: SHA, source: 'L1', width: 10, height: 10 }, NOW));
-    job = ok(lockLineArt(job, { sha256: SHA, by: 'Designer A' }, NOW));
-    expect(recordLineArt(job, { sha256: SHA2, source: 'L1', width: 10, height: 10 }, NOW).ok).toBe(false);
+    expect(recordLineArt(locked(), { sha256: SHA2, source: 'L1', width: 10, height: 10 }, NOW).ok).toBe(false);
+  });
+  it('L2 (agent redraw) is allowed for clean cel only', () => {
+    expect(recordLineArt(started(), { sha256: SHA, source: 'L2', width: 10, height: 10 }, NOW).ok).toBe(true);
+    expect(recordLineArt(started({ style: 'realistic-oil' }), { sha256: SHA, source: 'L2', width: 10, height: 10 }, NOW).ok).toBe(false);
+    expect(recordLineArt(started({ style: 'painterly-semi-real-anime' }), { sha256: SHA, source: 'L2', width: 10, height: 10 }, NOW).ok).toBe(false);
+    expect(recordLineArt(started({ style: 'realistic-oil' }), { sha256: SHA, source: 'L1', width: 10, height: 10 }, NOW).ok).toBe(true);
   });
 });
 
 describe('Gate 3: render pick', () => {
-  const locked = () => ok(lockLineArt(ok(recordLineArt(started(), { sha256: SHA, source: 'L1', width: 10, height: 10 }, NOW)), { sha256: SHA, by: 'D' }, NOW));
-  const round = (job: RouteJob) => ok(recordRound(job, { engine: 'mock', mock: true, renders: [0, 1, 2].map((i) => ({ file: `r${i}.png`, sha256: SHA2 })), licences: { engine: 'mock', mock: true, models: [] } }, NOW));
   it('needs 3 or 4 renders per round', () => {
-    expect(recordRound(locked(), { engine: 'mock', mock: true, renders: [{ file: 'a.png', sha256: SHA }], licences: { engine: 'mock', mock: true, models: [] } }, NOW).ok).toBe(false);
+    expect(recordRound(locked(), { engine: 'mock', mock: true, renders: [{ file: 'a.png', sha256: SHA }], licences: MOCK_LICENCES }, NOW).ok).toBe(false);
   });
   it('the designer picks one render', () => {
     const job = ok(pickRender(round(locked()), { index: 2, by: 'D' }, NOW));
@@ -120,25 +141,41 @@ describe('Gate 3: render pick', () => {
 });
 
 describe('Designer paint-over: human contribution log', () => {
-  const picked = () => {
-    const j = readyJob();
-    return { ...j, stage: 'paint-over' as const, contribution: undefined, finalApproval: undefined };
+  const picked = () => ok(pickRender(round(locked(), false), { index: 1, by: 'Designer A' }, NOW));
+  const handColoured = (mock = false) => {
+    let job = round(locked(), mock);
+    for (let i = 1; i < MAX_RENDER_ROUNDS; i++) job = round(ok(rejectRound(job, { feedback: 'no', by: 'D' }, NOW)), mock);
+    return ok(rejectRound(job, { feedback: 'no', by: 'D' }, NOW));
   };
-  const areas = { face: 'painted', 'left-hand': 'painted', 'right-hand': 'not-shown', 'hair-edges': 'painted' } as const;
-  it('records who painted, for how long, which layers and the before/after fingerprints', () => {
-    const job = ok(recordContribution(picked(), { designer: 'Designer A', minutes: 40, areas, layers: ['PO face'], afterSha256: 'e'.repeat(64) }, NOW));
-    expect(job.contribution).toMatchObject({ designer: 'Designer A', minutes: 40, beforeSha256: SHA3, afterSha256: 'e'.repeat(64), layers: ['PO face'] });
+  it('records who painted, how long, what, which layers, how much changed and the before/after fingerprints', () => {
+    const job = ok(recordContribution(picked(), GOOD_LOG, NOW));
+    expect(job.contribution).toMatchObject({ designer: 'Designer A', minutes: 95, beforeSha256: SHA3, afterSha256: AFTER, layers: ['PO face', 'PO hands'], changedShare: 0.12, lineSurvival: 0.99 });
     expect(job.stage).toBe('final');
   });
   it('refuses a log that skips the face, a hand or the hair edges', () => {
-    const missing = { face: 'painted', 'left-hand': 'painted', 'hair-edges': 'painted' } as unknown as typeof areas;
-    expect(recordContribution(picked(), { designer: 'A', minutes: 40, areas: missing, layers: ['x'], afterSha256: 'e'.repeat(64) }, NOW).ok).toBe(false);
+    const { 'right-hand': _r, ...missing } = ALL_PAINTED;
+    expect(recordContribution(picked(), { ...GOOD_LOG, areas: missing as typeof ALL_PAINTED }, NOW).ok).toBe(false);
   });
-  it('refuses a paint-over that is the untouched render, no time, or no human layers', () => {
-    expect(recordContribution(picked(), { designer: 'A', minutes: 40, areas, layers: ['x'], afterSha256: SHA3 }, NOW).ok).toBe(false);
-    expect(recordContribution(picked(), { designer: 'A', minutes: 0, areas, layers: ['x'], afterSha256: 'e'.repeat(64) }, NOW).ok).toBe(false);
-    expect(recordContribution(picked(), { designer: 'A', minutes: 40, areas, layers: [], afterSha256: 'e'.repeat(64) }, NOW).ok).toBe(false);
-    expect(recordContribution(picked(), { designer: '', minutes: 40, areas, layers: ['x'], afterSha256: 'e'.repeat(64) }, NOW).ok).toBe(false);
+  it('refuses no time, no layers, no designer or no notes', () => {
+    expect(recordContribution(picked(), { ...GOOD_LOG, minutes: 0 }, NOW).ok).toBe(false);
+    expect(recordContribution(picked(), { ...GOOD_LOG, layers: [] }, NOW).ok).toBe(false);
+    expect(recordContribution(picked(), { ...GOOD_LOG, designer: '' }, NOW).ok).toBe(false);
+    expect(recordContribution(picked(), { ...GOOD_LOG, notes: 'ok' }, NOW).ok).toBe(false);
+  });
+  it(`refuses a token change: under ${MIN_PAINTED_SHARE * 100}% of the pixels repainted`, () => {
+    expect(recordContribution(picked(), { ...GOOD_LOG, changedShare: 1 / 10000 }, NOW)).toMatchObject({ ok: false, error: expect.stringMatching(/repainted/) });
+    expect(recordContribution(picked(), { ...GOOD_LOG, changedShare: MIN_PAINTED_SHARE }, NOW).ok).toBe(true);
+  });
+  it('refuses a paint-over that dropped or painted out the locked line art', () => {
+    expect(recordContribution(picked(), { ...GOOD_LOG, lineSurvival: MIN_LINE_SURVIVAL - 0.01 }, NOW)).toMatchObject({ ok: false, error: expect.stringMatching(/line art/) });
+  });
+  it('refuses any file that is one of the stored AI renders', () => {
+    expect(recordContribution(picked(), { ...GOOD_LOG, afterSha256: SHA2 }, NOW).ok).toBe(false);
+    expect(recordContribution(handColoured(), { ...GOOD_LOG, afterSha256: SHA3 }, NOW).ok).toBe(false);
+  });
+  it('a hand-coloured job refuses a picture that is close to a rejected AI render', () => {
+    expect(recordContribution(handColoured(), { ...GOOD_LOG, closestRenderShare: HAND_COLOUR_MIN_DIFF_FROM_RENDER - 0.01 }, NOW).ok).toBe(false);
+    expect(recordContribution(handColoured(), { ...GOOD_LOG, changedShare: 0.6, closestRenderShare: 0.5 }, NOW).ok).toBe(true);
   });
 });
 
@@ -146,17 +183,23 @@ describe('Delivery blocks', () => {
   it('a fully gated job with a real engine and a clean licence list may be delivered', () => {
     expect(canDeliver(readyJob())).toEqual({ ok: true });
   });
-  it('blocks delivery when the client was not told at order time (record missing or changed)', () => {
+  it('blocks delivery when the client was not told at order time (record missing, changed or without its reference)', () => {
     const job = readyJob();
     expect(canDeliver({ ...job, disclosure: undefined as unknown as RouteJob['disclosure'] })).toMatchObject({ ok: false, code: 'not-told' });
     expect(canDeliver({ ...job, disclosure: { ...job.disclosure, clientTold: false as unknown as true } })).toMatchObject({ ok: false, code: 'not-told' });
-    // told only after the colour was rendered: not "at order time"
     expect(canDeliver({ ...job, disclosure: { ...job.disclosure, recordedAt: '2026-12-09T00:00:00.000Z' } })).toMatchObject({ ok: false, code: 'not-told' });
+    expect(canDeliver({ ...job, disclosure: { ...job.disclosure, reference: '' } })).toMatchObject({ ok: false, code: 'not-told' });
   });
   it('blocks delivery of fan art, even if the order slipped through', () => {
     const job = readyJob();
     expect(canDeliver({ ...job, existingCharacter: true })).toMatchObject({ ok: false, code: 'fan-art' });
-    expect(canDeliver({ ...job, brief: 'Two characters from Naruto, full body' })).toMatchObject({ ok: false, code: 'fan-art' });
+    expect(canDeliver({ ...job, brief: 'Pikachu emote set' })).toMatchObject({ ok: false, code: 'fan-art' });
+  });
+  it('blocks delivery when the designer’s “no existing character” confirmation record is missing or came after the render', () => {
+    const job = readyJob();
+    expect(canDeliver({ ...job, originalCheck: undefined as unknown as RouteJob['originalCheck'] })).toMatchObject({ ok: false, code: 'fan-art' });
+    expect(canDeliver({ ...job, originalCheck: { by: '', at: NOW } })).toMatchObject({ ok: false, code: 'fan-art' });
+    expect(canDeliver({ ...job, originalCheck: { by: 'A', at: '2026-12-09T00:00:00.000Z' } })).toMatchObject({ ok: false, code: 'fan-art' });
   });
   it('blocks delivery without final approval or without the human contribution log', () => {
     const job = readyJob();
@@ -165,25 +208,56 @@ describe('Delivery blocks', () => {
   });
   it('never delivers a mock render', () => {
     const job = readyJob();
-    const rounds = job.rounds.map((r) => ({ ...r, mock: true, licences: { engine: 'mock', mock: true, models: [] } }));
+    const rounds = job.rounds.map((r) => ({ ...r, mock: true, licences: MOCK_LICENCES }));
     expect(canDeliver({ ...job, rounds })).toMatchObject({ ok: false, code: 'mock-render' });
   });
-  it('blocks delivery when the licence list is incomplete or names a banned model', () => {
+  it('still checks every round’s licence list and mock flag after hand colouring', () => {
+    const job = readyJob();
+    const hand = { ...job, pick: undefined, handColour: { at: NOW, reason: 'no' } };
+    expect(canDeliver({ ...hand, rounds: job.rounds.map((r) => ({ ...r, mock: true, licences: MOCK_LICENCES })) })).toMatchObject({ ok: false, code: 'mock-render' });
+    expect(canDeliver({ ...hand, rounds: job.rounds.map((r) => ({ ...r, licences: { ...REAL_LICENCES, models: [{ ...SDXL, name: 'Pony Diffusion V6', url: 'https://civitai.com/models/257749' }] } })) })).toMatchObject({ ok: false, code: 'licences' });
+  });
+  it('blocks delivery when the licence list is incomplete or names a model not on the allow-list', () => {
     const job = readyJob();
     const withModels = (models: unknown[]) => ({ ...job, rounds: job.rounds.map((r) => ({ ...r, licences: { ...REAL_LICENCES, models } })) }) as RouteJob;
     expect(canDeliver(withModels([])).ok).toBe(false);
-    expect(canDeliver(withModels([{ ...REAL_LICENCES.models[0], url: '' }]))).toMatchObject({ ok: false, code: 'licences' });
-    expect(canDeliver(withModels([{ ...REAL_LICENCES.models[0], name: 'FLUX.1 dev' }]))).toMatchObject({ ok: false, code: 'licences' });
+    expect(canDeliver(withModels([{ ...SDXL, url: '' }]))).toMatchObject({ ok: false, code: 'licences' });
+    expect(canDeliver(withModels([{ ...SDXL, name: 'FLUX.1 dev' }]))).toMatchObject({ ok: false, code: 'licences' });
   });
 });
 
-describe('checkLicenceList', () => {
+describe('checkLicenceList: allow-list first, deny-list second', () => {
+  const list = (m: Record<string, unknown>) => ({ ...REAL_LICENCES, models: [{ ...SDXL, ...m }] });
   it('accepts the mock list only as mock', () => {
-    expect(checkLicenceList({ engine: 'mock', mock: true, models: [] })).toEqual({ ok: true, mock: true });
+    expect(checkLicenceList(MOCK_LICENCES)).toEqual({ ok: true, mock: true });
   });
-  it('flags community merges and face-copy add-ons', () => {
-    expect(checkLicenceList({ ...REAL_LICENCES, models: [{ ...REAL_LICENCES.models[0], name: 'Illustrious XL' }] }).ok).toBe(false);
-    expect(checkLicenceList({ ...REAL_LICENCES, models: [{ ...REAL_LICENCES.models[0], name: 'InstantID (InsightFace)' }] }).ok).toBe(false);
-    expect(checkLicenceList({ ...REAL_LICENCES, models: [{ ...REAL_LICENCES.models[0], commercialUse: false }] }).ok).toBe(false);
+  it('accepts the allowed models at their official pages', () => {
+    expect(checkLicenceList(REAL_LICENCES)).toEqual({ ok: true, mock: false });
+    expect(checkLicenceList(list({ name: 'FLUX.1 schnell', url: 'https://huggingface.co/black-forest-labs/FLUX.1-schnell', file: 'flux1-schnell.safetensors' })).ok).toBe(true);
+    expect(checkLicenceList(list({ name: 'Qwen-Image', url: 'https://huggingface.co/Qwen/Qwen-Image', file: 'qwen_image.safetensors' })).ok).toBe(true);
+    expect(checkLicenceList(list({ name: 'IP-Adapter SDXL', url: 'https://huggingface.co/h94/IP-Adapter', file: 'ip-adapter_sdxl.safetensors' })).ok).toBe(true);
+  });
+  it.each([
+    ['FLUX.1 [dev]', 'https://huggingface.co/black-forest-labs/FLUX.1-dev', 'flux1-dev.safetensors'],
+    ['flux1-dev.safetensors', 'https://huggingface.co/black-forest-labs/FLUX.1-dev', 'flux1-dev.safetensors'],
+    ['FLUX.1 Kontext [dev]', 'https://huggingface.co/black-forest-labs/FLUX.1-Kontext-dev', 'flux1-kontext-dev.safetensors'],
+    ['Pony Diffusion V6', 'https://civitai.com/models/257749', 'ponyDiffusionV6XL.safetensors'],
+    ['animagine-xl merged', 'https://huggingface.co/cagliostrolab/animagine-xl-3.1', 'animagine-xl-3.1.safetensors'],
+    ['IP-Adapter FaceID', 'https://huggingface.co/h94/IP-Adapter-FaceID', 'ip-adapter-faceid_sdxl.bin'],
+  ])('refuses “%s” at its own page (not on the allow-list)', (name, url, file) => {
+    expect(checkLicenceList(list({ name, url, file })).ok).toBe(false);
+  });
+  it.each(['FLUX.1 [dev]', 'flux1-dev.safetensors', 'FLUX.1 Kontext [dev]', 'Pony Diffusion V6', 'animagine-xl merged', 'IP-Adapter FaceID'])(
+    'refuses “%s” even when it borrows an allowed page (deny-list layer)', (name) => {
+      expect(checkLicenceList(list({ name })).ok).toBe(false);
+      expect(checkLicenceList(list({ file: `${name.replace(/\W+/g, '_')}.safetensors` })).ok).toBe(false);
+    },
+  );
+  it('ignores a self-reported “commercial use” and checks the file and link', () => {
+    expect(checkLicenceList(list({ commercialUse: false })).ok).toBe(true); // the allow-list decides, not the report
+    expect(checkLicenceList(list({ url: 'https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0-merged' })).ok).toBe(false);
+    expect(checkLicenceList(list({ url: 'http://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0' })).ok).toBe(false);
+    expect(checkLicenceList(list({ file: 'sd_xl_base_1.0.ckpt' })).ok).toBe(false);
+    expect(checkLicenceList(list({ file: 'ip-adapter-faceid_sdxl.safetensors', url: 'https://huggingface.co/h94/IP-Adapter' })).ok).toBe(false);
   });
 });

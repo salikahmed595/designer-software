@@ -62,14 +62,28 @@ async function start(engine: RenderEngine) {
 const post = (p: string, body?: unknown) => fetch(`${base}/${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) });
 const upload = (p: string, buf: Buffer) => fetch(`${base}/${p}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: buf });
 const order = (over: Record<string, unknown> = {}) => ({
-  order: 'F-7100', brief: 'An original fox knight, full body.', style: 'clean-anime-cel', existingCharacter: false,
-  disclosure: { clientTold: true, toldAt: '2026-12-01', wording: CLIENT_LINE, clientChoice: 'ai-assist' }, ...over,
+  order: 'F-7100', brief: 'An original fox knight, full body.', style: 'clean-anime-cel', existingCharacter: false, originalConfirmed: { confirmed: true, by: 'Designer A' },
+  disclosure: { clientTold: true, toldAt: '2026-12-01', wording: CLIENT_LINE, clientChoice: 'ai-assist', reference: 'portal message 4411' }, ...over,
 });
+const LOG = { designer: 'Designer A', minutes: 30, areas: { face: 'painted', 'left-hand': 'painted', 'right-hand': 'painted', 'hair-edges': 'painted' }, layers: ['PO face'], notes: 'Repainted the face, both hands and the hair edges.' };
+
+/** A designer-style paint-over: `share` of all pixels repainted (never a line pixel), lines kept. */
+function repaint(png: Buffer, lineArt: Buffer, share = 0.1, dropLines = false): Buffer {
+  const img = decodePng(png);
+  const art = decodePng(lineArt);
+  let left = Math.round(img.width * img.height * share);
+  for (let i = 0; i < img.width * img.height; i++) {
+    const line = isLinePixel(art, i);
+    if (line && dropLines) { img.data.set([250, 250, 250, 255], i * 4); continue; }
+    if (left > 0 && !line) { img.data.set([255, 0, 255, 255], i * 4); left--; }
+  }
+  return encodePng(img);
+}
 
 /** A pretend real engine (the mock's pictures with a full licence list) for the delivery happy path. */
 const fakeReal: RenderEngine = {
   name: 'test-engine', mock: false,
-  render: async (input) => ({ ...(await mockEngine.render(input)), licences: { engine: 'test-engine', mock: false, models: [{ name: 'SDXL base 1.0', licence: 'CreativeML Open RAIL++-M', url: 'https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0', checked: '2026-12-08', commercialUse: true }] } }),
+  render: async (input) => ({ ...(await mockEngine.render(input)), licences: { engine: 'test-engine', mock: false, models: [{ name: 'SDXL base 1.0', licence: 'CreativeML Open RAIL++-M', url: 'https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0', checked: '2026-12-08', commercialUse: true, file: 'sd_xl_base_1.0.safetensors' }] } }),
 };
 
 async function walkToApproved(): Promise<string> {
@@ -80,10 +94,10 @@ async function walkToApproved(): Promise<string> {
   await post(`jobs/${id}/line-art/approve`, { sha256: up.job.lineArt.sha256, by: 'Designer A' });
   expect((await post(`jobs/${id}/render`)).status).toBe(200);
   await post(`jobs/${id}/pick`, { index: 0, by: 'Designer A' });
-  const painted = decodePng(art);
-  painted.data[0] = 1; // the designer changed something
-  await upload(`jobs/${id}/paint-over`, encodePng(painted));
-  const log = await post(`jobs/${id}/paint-over/log`, { designer: 'Designer A', minutes: 30, areas: { face: 'painted', 'left-hand': 'painted', 'right-hand': 'painted', 'hair-edges': 'painted' }, layers: ['PO face'] });
+  const job = (await (await fetch(`${base}/jobs/${id}`)).json()).job;
+  const picked = Buffer.from(await (await fetch(`${base}/jobs/${id}/files/${job.rounds[0].renders[0].file}`)).arrayBuffer());
+  await upload(`jobs/${id}/paint-over`, repaint(picked, art));
+  const log = await post(`jobs/${id}/paint-over/log`, LOG);
   expect(log.status).toBe(200);
   expect((await post(`jobs/${id}/approve`, { by: 'Designer A' })).status).toBe(200);
   return id;
@@ -104,9 +118,13 @@ describe('route-b HTTP', () => {
     const fan = await post('jobs', order({ existingCharacter: true }));
     expect(fan.status).toBe(422);
     expect(await fan.json()).toMatchObject({ code: 'fan-art' });
-    const notTold = await post('jobs', order({ disclosure: { clientTold: false, toldAt: '2026-12-01', wording: CLIENT_LINE, clientChoice: 'ai-assist' } }));
+    const notTold = await post('jobs', order({ disclosure: { clientTold: false, toldAt: '2026-12-01', wording: CLIENT_LINE, clientChoice: 'ai-assist', reference: 'portal message 4411' } }));
     expect(notTold.status).toBe(422);
     expect(await notTold.json()).toMatchObject({ code: 'not-told' });
+    const unconfirmed = await post('jobs', order({ originalConfirmed: undefined }));
+    expect(await unconfirmed.json()).toMatchObject({ code: 'not-confirmed' });
+    const pfp = await post('jobs', order({ brief: 'Naruto PFP' }));
+    expect(await pfp.json()).toMatchObject({ code: 'fan-art' });
     expect(await fs.readdir(path.join(dir, 'route-b')).catch(() => [])).toEqual([]); // nothing stored
   });
 
@@ -124,21 +142,36 @@ describe('route-b HTTP', () => {
     const rendered = await (await post(`jobs/${id}/render`)).json();
     expect(rendered.job.rounds[0].renders).toHaveLength(4);
     const png = await fetch(`${base}/jobs/${id}/files/${rendered.job.rounds[0].renders[2].file}`);
+    await png.arrayBuffer();
     expect(png.headers.get('content-type')).toBe('image/png');
     const lic = await (await fetch(`${base}/jobs/${id}/files/licences-r1.json`)).json();
     expect(lic).toMatchObject({ engine: 'mock', mock: true });
     expect((await post(`jobs/${id}/pick`, { index: 3, by: 'Designer A' })).status).toBe(200);
     // the log needs the paint-over picture first
-    expect((await post(`jobs/${id}/paint-over/log`, { designer: 'A', minutes: 5, areas: {}, layers: ['x'] })).status).toBe(409);
-    const before = Buffer.from(await png.arrayBuffer());
+    expect((await post(`jobs/${id}/paint-over/log`, LOG)).status).toBe(409);
+    const picked = Buffer.from(await (await fetch(`${base}/jobs/${id}/files/${rendered.job.rounds[0].renders[3].file}`)).arrayBuffer());
+    const lineArt = Buffer.from(await (await fetch(`${base}/jobs/${id}/files/line-art.png`)).arrayBuffer());
     expect((await upload(`jobs/${id}/paint-over`, Buffer.from('not a png'))).status).toBe(400);
-    const painted = decodePng(before);
-    painted.data[4] = 7;
-    expect((await upload(`jobs/${id}/paint-over`, encodePng(painted))).status).toBe(200);
-    const logged = await (await post(`jobs/${id}/paint-over/log`, { designer: 'Designer A', minutes: 25, areas: { face: 'painted', 'left-hand': 'painted', 'right-hand': 'not-shown', 'hair-edges': 'painted' }, layers: ['PO face', 'PO hair'] })).json();
+    // a one-pixel touch-up is not a paint-over
+    const token = decodePng(picked);
+    token.data[4] = 7;
+    await upload(`jobs/${id}/paint-over`, encodePng(token));
+    const refused = await post(`jobs/${id}/paint-over/log`, LOG);
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).error).toMatch(/Too little was repainted/);
+    // a repaint that paints out the locked lines is refused
+    await upload(`jobs/${id}/paint-over`, repaint(picked, lineArt, 0.1, true));
+    expect((await (await post(`jobs/${id}/paint-over/log`, LOG)).json()).error).toMatch(/line art is missing/);
+    // the unchanged render itself is refused
+    await upload(`jobs/${id}/paint-over`, picked);
+    expect((await post(`jobs/${id}/paint-over/log`, LOG)).status).toBe(409);
+    expect((await upload(`jobs/${id}/paint-over`, repaint(picked, lineArt))).status).toBe(200);
+    const logged = await (await post(`jobs/${id}/paint-over/log`, { ...LOG, minutes: 25, layers: ['PO face', 'PO hair'] })).json();
     expect(logged.job.contribution.minutes).toBe(25);
+    expect(logged.job.contribution.changedShare).toBeGreaterThanOrEqual(0.09);
+    expect(logged.job.contribution.lineSurvival).toBe(1);
     const log = await (await fetch(`${base}/jobs/${id}/files/human-contribution.json`)).json();
-    expect(log).toMatchObject({ designer: 'Designer A', layers: ['PO face', 'PO hair'] });
+    expect(log).toMatchObject({ designer: 'Designer A', layers: ['PO face', 'PO hair'], notes: LOG.notes });
     await post(`jobs/${id}/approve`, { by: 'Designer A' });
     const deliver = await post(`jobs/${id}/deliver`);
     expect(deliver.status).toBe(409);
@@ -171,7 +204,7 @@ describe('route-b HTTP', () => {
     const id = await walkToApproved();
     const file = path.join(dir, 'route-b', id, 'job.json');
     const job = JSON.parse(await fs.readFile(file, 'utf8'));
-    delete job.disclosure;
+    delete job.disclosure.reference;
     await fs.writeFile(file, JSON.stringify(job));
     const r = await post(`jobs/${id}/deliver`);
     expect(r.status).toBe(409);
@@ -183,7 +216,7 @@ describe('route-b HTTP', () => {
     const id = await walkToApproved();
     const file = path.join(dir, 'route-b', id, 'job.json');
     const job = JSON.parse(await fs.readFile(file, 'utf8'));
-    job.existingCharacter = true;
+    delete job.originalCheck;
     await fs.writeFile(file, JSON.stringify(job));
     const r = await post(`jobs/${id}/deliver`);
     expect(r.status).toBe(409);

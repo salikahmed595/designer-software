@@ -24,7 +24,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { streamFile, writeJsonAtomic } from './jobs-http';
 import { decodePng, encodePng } from './raster';
-import { maskToRgba, partMasks, sampleLineArt } from './render-masks';
+import { isLinePixel, maskToRgba, partMasks, sampleLineArt } from './render-masks';
 import type { RenderEngine } from './render-mock';
 import {
   LINE_ART_SOURCES, MAX_RENDERS, approveFinal, canDeliver, checkIntake, deliveryNote, lockLineArt, newRouteJob, pickRender, recordContribution,
@@ -42,6 +42,31 @@ const ID_RE = /^rb-[a-z0-9]{6,24}$/;
 const FILE_RE = /^(?:line-art\.png|paint-over\.png|human-contribution\.json|licences-r\d{1,2}\.json|masks\/part-\d{1,2}\.png|renders\/r\d{1,2}-\d\.png|delivery\/(?:manifest\.json|ai-assist-note\.txt))$/;
 /** Flat colours per part when the designer gives none (one palette per style family). */
 const DEFAULT_PALETTE = ['#f2c9a5', '#5b6fb3', '#c75a4a', '#e8d27a', '#6fae8f', '#8a6bb0', '#d98f4e', '#9fb7c9'];
+
+/** Share of pixels that differ by more than 8 of 255 in any channel (sizes must match; a size mismatch counts as all changed). */
+export function changedShare(a: Rgba, b: Rgba): number {
+  if (a.width !== b.width || a.height !== b.height) return 1;
+  const n = a.width * a.height;
+  let changed = 0;
+  for (let i = 0; i < n; i++) {
+    const o = i * 4;
+    if (Math.abs(a.data[o] - b.data[o]) > 8 || Math.abs(a.data[o + 1] - b.data[o + 1]) > 8 || Math.abs(a.data[o + 2] - b.data[o + 2]) > 8 || Math.abs(a.data[o + 3] - b.data[o + 3]) > 8) changed++;
+  }
+  return changed / n;
+}
+
+/** Share of the line art's line pixels that are still line pixels in `img`. */
+export function lineSurvival(lineArt: Rgba, img: Rgba): number {
+  if (lineArt.width !== img.width || lineArt.height !== img.height) return 0;
+  let lines = 0;
+  let kept = 0;
+  for (let i = 0; i < lineArt.width * lineArt.height; i++) {
+    if (!isLinePixel(lineArt, i)) continue;
+    lines++;
+    if (isLinePixel(img, i)) kept++;
+  }
+  return lines === 0 ? 0 : kept / lines;
+}
 
 export interface PartInfo { name: string; file: string; pixels: number; colour: string }
 
@@ -216,15 +241,26 @@ export function createRenderRoute(opts: { dir: string; engine: RenderEngine; now
   async function logPaintOver(job: RouteJob, body: Record<string, unknown>): Promise<RouteJob> {
     const onDisk = await fileSha(job.id, 'paint-over.png');
     if (!job.paintOver || onDisk !== job.paintOver.sha256) throw new HttpError(409, 'Upload the paint-over picture first.');
+    // measured from the real files, never taken from the request
+    const dir = jobDir(job.id);
+    const read = async (f: string) => decodePng(await fs.readFile(path.join(dir, ...f.split('/'))));
+    const beforeFile = job.handColour ? 'line-art.png' : job.rounds.find((r) => r.n === job.pick?.round)?.renders[job.pick?.index ?? -1]?.file;
+    if (!beforeFile) throw new HttpError(409, 'Pick a render first.');
+    const [after, before, lineArt] = await Promise.all([read('paint-over.png'), read(beforeFile), read('line-art.png')]);
+    let closest: number | null = null;
+    for (const r of job.rounds) for (const f of r.renders) closest = Math.min(closest ?? 1, changedShare(await read(f.file), after));
     const next = unwrap(recordContribution(job, {
       designer: String(body.designer ?? ''),
       minutes: Number(body.minutes),
       areas: (body.areas ?? {}) as never,
       layers: Array.isArray(body.layers) ? body.layers.map(String) : [],
+      notes: typeof body.notes === 'string' ? body.notes : '',
       afterSha256: job.paintOver.sha256,
+      changedShare: changedShare(before, after),
+      lineSurvival: lineSurvival(lineArt, after),
+      closestRenderShare: closest,
     }, now()));
     const c = next.contribution!;
-    const beforeFile = next.handColour ? 'line-art.png' : next.rounds.find((r) => r.n === next.pick?.round)?.renders[next.pick!.index].file;
     await writeJsonAtomic(path.join(jobDir(job.id), 'human-contribution.json'), { order: job.order, ...c, beforeFile, afterFile: 'paint-over.png', lineArtSource: job.lineArt?.source, lineArtLockedBy: job.lock?.by });
     await save(next);
     return next;

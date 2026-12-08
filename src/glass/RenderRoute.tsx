@@ -5,10 +5,11 @@
  */
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import {
-  BLOCK_TEXT, CLIENT_LINE, LINE_ART_SOURCES, MAX_RENDER_ROUNDS, REQUIRED_AREAS, ROUTE_B_STYLES,
+  BLOCK_TEXT, CLIENT_LINE, L2_STYLES, LINE_ART_SOURCES, MIN_PAINTED_SHARE, MAX_RENDER_ROUNDS, REQUIRED_AREAS, ROUTE_B_STYLES,
   type AreaState, type LineArtSource, type RequiredArea, type RouteJob, type Stage,
 } from '../state/render-route';
 import { namesExistingCharacter } from '../state/orchestration';
+import { namesKnownCharacter } from '../state/known-characters';
 
 const BASE = '/api/production/route-b';
 const NOT_ANSWERING = 'Lumora is not answering. Check that the Lumora window is still open, then try again.';
@@ -93,17 +94,17 @@ export function RenderRoutePage({ onBack }: { onBack: () => void }) {
       {error && <p role="alert" className="field-error">{error}</p>}
       {open
         ? <JobView id={open} designer={designer.trim()} />
-        : <Overview list={list} onOpen={setOpen} onCreated={(id) => { setOpen(id); void load(); }} />}
+        : <Overview list={list} designer={designer.trim()} onOpen={setOpen} onCreated={(id) => { setOpen(id); void load(); }} />}
     </section>
   );
 }
 
 /* ---------- list + new order ---------- */
 
-function Overview({ list, onOpen, onCreated }: { list: ListReply | null; onOpen: (id: string) => void; onCreated: (id: string) => void }) {
+function Overview({ list, designer, onOpen, onCreated }: { list: ListReply | null; designer: string; onOpen: (id: string) => void; onCreated: (id: string) => void }) {
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 [&>*]:min-w-0">
-      <NewOrder onCreated={onCreated} />
+      <NewOrder onCreated={onCreated} designer={designer} />
       <div className="glass panel">
         <p className="step-title">Orders on this route</p>
         {!list && <p className="help">Loading…</p>}
@@ -127,24 +128,26 @@ function Overview({ list, onOpen, onCreated }: { list: ListReply | null; onOpen:
 
 const today = () => new Date().toISOString().slice(0, 10);
 
-function NewOrder({ onCreated }: { onCreated: (id: string) => void }) {
+function NewOrder({ onCreated, designer }: { onCreated: (id: string) => void; designer: string }) {
   const [order, setOrder] = useState('');
   const [brief, setBrief] = useState('');
   const [style, setStyle] = useState(ROUTE_B_STYLES[0].id);
   const [fanArt, setFanArt] = useState(false);
+  const [original, setOriginal] = useState(false);
+  const [reference, setReference] = useState('');
   const [told, setTold] = useState(false);
   const [toldAt, setToldAt] = useState(today);
   const [choice, setChoice] = useState<'ai-assist' | 'hand-made'>('ai-assist');
   const [busy, setBusy] = useState(false);
   const [blocked, setBlocked] = useState<string | null>(null);
-  const looksFanArt = namesExistingCharacter(brief);
+  const looksFanArt = namesExistingCharacter(brief) || namesKnownCharacter(brief);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setBlocked(null);
     try {
-      const r = await postJson<{ job: RouteJob }>(`${BASE}/jobs`, { order, brief, style, existingCharacter: fanArt, disclosure: { clientTold: told, toldAt, wording: CLIENT_LINE, clientChoice: choice } });
+      const r = await postJson<{ job: RouteJob }>(`${BASE}/jobs`, { order, brief, style, existingCharacter: fanArt, originalConfirmed: { confirmed: original, by: designer }, disclosure: { clientTold: told, toldAt, wording: CLIENT_LINE, clientChoice: choice, reference } });
       onCreated(r.job.id);
     } catch (err) {
       setBlocked(err instanceof Error ? err.message : NOT_ANSWERING);
@@ -169,12 +172,17 @@ function NewOrder({ onCreated }: { onCreated: (id: string) => void }) {
         <span>Existing film, TV, game or anime character (fan art)</span>
       </label>
       {(fanArt || looksFanArt) && <p className="help" role="note">{BLOCK_TEXT['fan-art']}</p>}
+      <label className="flex items-start gap-2 text-[15px]">
+        <input type="checkbox" className="mt-1" checked={original} onChange={(e) => setOriginal(e.target.checked)} />
+        <span>I checked the brief and the pictures: <strong>no existing film, TV, game or anime character</strong> (recorded with your name).</span>
+      </label>
       <fieldset className="grid min-w-0 gap-2">
         <legend className="sub-label">Told at order time</legend>
         <label className="flex items-start gap-2 text-[15px]">
           <input type="checkbox" className="mt-1" checked={told} onChange={(e) => setTold(e.target.checked)} />
           <span>The client was told: <strong>“{CLIENT_LINE}”</strong> and was offered fully hand-made.</span>
         </label>
+        <label className="block"><span className="help">Order message or note id where they were told</span><input className="field mt-1" value={reference} onChange={(e) => setReference(e.target.value)} maxLength={120} placeholder="e.g. portal message 4411" /></label>
         <label className="block"><span className="help">Date they were told</span><input type="date" className="field mt-1" value={toldAt} max={today()} onChange={(e) => setToldAt(e.target.value)} /></label>
         <div role="radiogroup" aria-label="The client’s choice" className="flex flex-wrap gap-4 text-[15px]">
           <label className="flex items-center gap-2"><input type="radio" name="choice" checked={choice === 'ai-assist'} onChange={() => setChoice('ai-assist')} /> AI-assisted colour</label>
@@ -241,7 +249,8 @@ function JobView({ id, designer }: { id: string; designer: string }) {
       <div className="glass panel">
         <p className="step-title">{job.order} · {styleLabel(job.style)}</p>
         <p className="help whitespace-pre-wrap">{job.brief}</p>
-        <p className="help mt-2">Client told on {job.disclosure?.toldAt ?? '—'}: “{job.disclosure?.wording ?? '—'}”</p>
+        <p className="help mt-2">Client told on {job.disclosure?.toldAt ?? '—'} ({job.disclosure?.reference ?? 'no reference'}): “{job.disclosure?.wording ?? '—'}”</p>
+        <p className="help">No existing character: confirmed by {job.originalCheck?.by ?? '—'}</p>
         <ol aria-label="Steps" className="pill-row mt-3">
           {STEPS.map((s, i) => (
             <li key={s.title} className="pill" aria-current={i === current ? 'step' : undefined} style={i === current ? { outline: '2px solid currentColor' } : i < current ? { opacity: 0.65 } : undefined}>
@@ -316,7 +325,7 @@ function LineArtStep({ job, url, busy, run, needName, designer }: StepProps) {
           <label className="block">
             <span className="sub-label">Where the lines came from</span>
             <select className="field mt-1" value={source} onChange={(e) => setSource(e.target.value as LineArtSource)}>
-              {(Object.keys(LINE_ART_SOURCES) as LineArtSource[]).map((k) => <option key={k} value={k}>{LINE_ART_SOURCES[k]}</option>)}
+              {(Object.keys(LINE_ART_SOURCES) as LineArtSource[]).filter((k) => k !== 'L2' || L2_STYLES.includes(job.style)).map((k) => <option key={k} value={k}>{LINE_ART_SOURCES[k]}</option>)}
             </select>
           </label>
           <PngInput label="Upload the line art (PNG, dark lines, closed shapes)" disabled={busy} onFile={(f) => void run(() => postFile<JobReply>(`${url}/line-art?source=${source}`, f))} />
@@ -382,6 +391,7 @@ function RenderStep({ job, parts, url, busy, run, needName, designer }: StepProp
 function PaintOverStep({ job, url, busy, run, needName, designer }: StepProps) {
   const [minutes, setMinutes] = useState('');
   const [layers, setLayers] = useState('');
+  const [notes, setNotes] = useState('');
   const [areas, setAreas] = useState<Partial<Record<RequiredArea, AreaState>>>({});
   const picked = job.pick ? job.rounds.find((r) => r.n === job.pick!.round)?.renders[job.pick.index] : undefined;
   return (
@@ -392,7 +402,7 @@ function PaintOverStep({ job, url, busy, run, needName, designer }: StepProps) {
           : <Picture src={fileUrl(job, 'line-art.png')} alt="The line art (before)" caption="Before: the line art (hand colouring)" />}
         {job.paintOver
           ? <Picture src={fileUrl(job, 'paint-over.png', job.paintOver.sha256)} alt="The paint-over (after)" caption="After: the designer’s paint-over" />
-          : <p className="help self-center">Repaint at least the face, both hands, the hair edges and anything glossy or “AI-looking” on new layers above the colour. The lines are never replaced. Then upload the result.</p>}
+          : <p className="help self-center">Repaint at least the face, both hands, the hair edges and anything glossy or “AI-looking” on new layers above the colour (at least {MIN_PAINTED_SHARE * 100}% of the picture). The lines are never replaced. Then upload the result.</p>}
       </div>
       <div className="mt-3"><PngInput label="Upload the painted-over picture (PNG, same size)" disabled={busy} onFile={(f) => void run(() => postFile<JobReply>(`${url}/paint-over`, f))} /></div>
       <fieldset className="grid min-w-0 gap-2 mt-3">
@@ -409,7 +419,8 @@ function PaintOverStep({ job, url, busy, run, needName, designer }: StepProps) {
         <label className="block"><span className="sub-label">Minutes spent</span><input type="number" min={1} className="field mt-1" value={minutes} onChange={(e) => setMinutes(e.target.value)} /></label>
         <label className="block"><span className="sub-label">Layers painted (one per line)</span><textarea className="field mt-1" value={layers} onChange={(e) => setLayers(e.target.value)} placeholder={'PO face\nPO hands'} /></label>
       </div>
-      <button type="button" className="btn btn-primary mt-3" disabled={busy || !job.paintOver} onClick={needName(() => postJson<JobReply>(`${url}/paint-over/log`, { designer, minutes: Number(minutes), areas, layers: layers.split('\n') }))}>
+      <label className="block mt-3"><span className="sub-label">What you painted, in a sentence or two</span><textarea className="field mt-1" value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={2000} /></label>
+      <button type="button" className="btn btn-primary mt-3" disabled={busy || !job.paintOver} onClick={needName(() => postJson<JobReply>(`${url}/paint-over/log`, { designer, minutes: Number(minutes), areas, layers: layers.split('\n'), notes }))}>
         Save the paint-over log
       </button>
     </Panel>
@@ -433,6 +444,8 @@ function FinalStep({ job, url, busy, run, needName, designer }: StepProps) {
             <p>{c.designer}, {c.minutes} minutes</p>
             <p>{(Object.keys(REQUIRED_AREAS) as RequiredArea[]).map((k) => `${REQUIRED_AREAS[k]}: ${c.areas[k] === 'painted' ? 'repainted' : 'not in picture'}`).join(' · ')}</p>
             <p>Layers: {c.layers.join(', ')}</p>
+            <p>{Math.round(c.changedShare * 100)}% of the picture repainted · {Math.round(c.lineSurvival * 100)}% of the locked lines kept</p>
+            <p className="whitespace-pre-wrap">{c.notes}</p>
             <p><a href={fileUrl(job, 'human-contribution.json')} target="_blank" rel="noreferrer">Open the log file</a></p>
           </div>
         </div>

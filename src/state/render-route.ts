@@ -9,6 +9,9 @@
  * (blocked again for fan art, a missing order-time disclosure, a missing log, a mock render or an unclean licence list).
  */
 import { namesExistingCharacter } from './orchestration';
+import { namesKnownCharacter } from './known-characters';
+
+export { namesKnownCharacter } from './known-characters';
 
 /** The order-time line the client is shown (owner answer f1 A). The fully hand-made option is offered with it. */
 export const CLIENT_LINE = 'Hand-drawn lines, AI-assisted colour, finished by our designers.';
@@ -20,6 +23,24 @@ export const HAND_COLOUR_NOTE = 'The line art and the colour were drawn and pain
 export const MAX_RENDER_ROUNDS = 3;
 export const MIN_RENDERS = 3;
 export const MAX_RENDERS = 4;
+
+/**
+ * Paint-over thresholds (Fable review 2026-12-08). Shares are of all pixels in the picture; a pixel counts as changed
+ * when any colour channel moved by more than 8 of 255 (server/render-route.ts measures them from the real files).
+ * - MIN_PAINTED_SHARE 3%: a real repaint of a face, both hands and the hair edges on a full figure touches roughly
+ *   3–8% of the canvas; a token touch-up (a few strokes) stays well under 1%.
+ * - MIN_LINE_SURVIVAL 95%: the locked line pixels must still be dark line pixels in the paint-over (lines are never
+ *   replaced or painted out; 5% slack for a designer tidying a few line ends).
+ * - HAND_COLOUR_MIN_DIFF_FROM_RENDER 25%: a hand-coloured job must differ from every rejected AI render by at least a
+ *   quarter of the picture, so a rejected render with a few strokes can never ship as "hand coloured".
+ */
+export const MIN_PAINTED_SHARE = 0.03;
+export const MIN_LINE_SURVIVAL = 0.95;
+export const HAND_COLOUR_MIN_DIFF_FROM_RENDER = 0.25;
+/** what the designer painted, in their own words */
+export const MIN_NOTES = 15;
+/** Agent-redrawn line art (L2) only for clean cel styles (plan §(a) step 3). */
+export const L2_STYLES: readonly string[] = ['clean-anime-cel'];
 
 export interface RouteStyle { id: string; label: string; wave: 1 | 2 | 3 }
 /** Painted styles that may use the route (plan §(c)). Wave 1 pilots first. */
@@ -51,6 +72,8 @@ export interface Disclosure {
   toldAt: string;
   wording: string;
   clientChoice: 'ai-assist';
+  /** where the client was told: the order message or note id (e.g. "portal message 4411") */
+  reference: string;
   /** when Lumora recorded it (at intake) */
   recordedAt: string;
 }
@@ -74,6 +97,11 @@ export interface Contribution {
   minutes: number;
   areas: Record<RequiredArea, AreaState>;
   layers: string[];
+  notes: string;
+  /** share of pixels the paint-over changed against `beforeSha256` */
+  changedShare: number;
+  /** share of the locked line pixels still present in the paint-over */
+  lineSurvival: number;
   /** the picked render (or the locked line art when hand-coloured) */
   beforeSha256: string;
   afterSha256: string;
@@ -87,6 +115,8 @@ export interface RouteJob {
   brief: string;
   style: string;
   existingCharacter: boolean;
+  /** the designer's "no existing film / TV / game / anime character" confirmation, recorded at intake */
+  originalCheck: { by: string; at: string };
   disclosure: Disclosure;
   stage: Stage;
   lineArt?: { sha256: string; source: LineArtSource; width: number; height: number; at: string };
@@ -107,16 +137,19 @@ export interface IntakeInput {
   brief: string;
   style: string;
   existingCharacter: boolean;
-  disclosure?: { clientTold: boolean; toldAt: string; wording: string; clientChoice: 'ai-assist' | 'hand-made' };
+  /** a designer confirms the order shows no existing film / TV / game / anime character */
+  originalConfirmed?: { confirmed: boolean; by: string };
+  disclosure?: { clientTold: boolean; toldAt: string; wording: string; clientChoice: 'ai-assist' | 'hand-made'; reference: string };
 }
 
-export type BlockCode = 'fan-art' | 'not-told' | 'client-chose-hand-made' | 'style-not-route-b' | 'bad-input';
+export type BlockCode = 'fan-art' | 'not-confirmed' | 'not-told' | 'client-chose-hand-made' | 'style-not-route-b' | 'bad-input';
 export type DeliveryBlock = 'fan-art' | 'not-told' | 'not-approved' | 'no-contribution' | 'licences' | 'mock-render' | 'delivered';
 export type Step = { ok: true; job: RouteJob } | { ok: false; error: string };
 
-export const BLOCK_TEXT: Record<'fan-art' | 'not-told' | 'client-chose-hand-made' | 'style-not-route-b', string> = {
+export const BLOCK_TEXT: Record<'fan-art' | 'not-confirmed' | 'not-told' | 'client-chose-hand-made' | 'style-not-route-b', string> = {
   'fan-art': 'This is fan art (an existing film, TV, game or anime character). It goes to the designer on the hand-made route, never the AI-colour route.',
-  'not-told': `The client was not told at order time. Tell them “${CLIENT_LINE}” and offer fully hand-made first, then record it here.`,
+  'not-confirmed': 'A designer must confirm this order shows no existing film, TV, game or anime character, with their name.',
+  'not-told': `The client was not told at order time. Tell them “${CLIENT_LINE}” and offer fully hand-made first, then record it here with the order message or note id.`,
   'client-chose-hand-made': 'The client chose fully hand-made, so this order goes to the hand-made route.',
   'style-not-route-b': 'This style stays on the usual route (flat vector, silhouette, chibi and emotes do not need AI colour).',
 };
@@ -124,7 +157,7 @@ export const BLOCK_TEXT: Record<'fan-art' | 'not-told' | 'client-chose-hand-made
 const SHA_RE = /^[0-9a-f]{64}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const clean = (s: unknown, max: number): string => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim().slice(0, max) : '');
-const isFanArt = (existing: boolean, brief: string) => existing === true || namesExistingCharacter(brief);
+const isFanArt = (existing: boolean, brief: string) => existing === true || namesExistingCharacter(brief) || namesKnownCharacter(brief);
 const fail = (error: string): Step => ({ ok: false, error });
 const step = (job: RouteJob, patch: Partial<RouteJob>, event: string, at: string): Step => ({ ok: true, job: { ...job, ...patch, history: [...job.history, { at, event }] } });
 
@@ -134,20 +167,23 @@ export function checkIntake(input: IntakeInput, now: string): { ok: true; value:
   const brief = typeof input?.brief === 'string' ? input.brief.trim().slice(0, 4000) : '';
   if (!order || !brief) return { ok: false, code: 'bad-input', error: 'Add the order number and the brief.' };
   if (isFanArt(input.existingCharacter === true, brief)) return { ok: false, code: 'fan-art', error: BLOCK_TEXT['fan-art'] };
+  const checkedBy = clean(input.originalConfirmed?.by, 60);
+  if (input.originalConfirmed?.confirmed !== true || !checkedBy) return { ok: false, code: 'not-confirmed', error: BLOCK_TEXT['not-confirmed'] };
   const d = input.disclosure;
+  const reference = clean(d?.reference, 120);
   if (d?.clientChoice === 'hand-made') return { ok: false, code: 'client-chose-hand-made', error: BLOCK_TEXT['client-chose-hand-made'] };
-  if (!d || d.clientTold !== true || d.wording !== CLIENT_LINE || d.clientChoice !== 'ai-assist' || !DATE_RE.test(d.toldAt) || d.toldAt > now.slice(0, 10)) {
+  if (!d || d.clientTold !== true || d.wording !== CLIENT_LINE || d.clientChoice !== 'ai-assist' || !DATE_RE.test(d.toldAt) || d.toldAt > now.slice(0, 10) || reference.length < 3) {
     return { ok: false, code: 'not-told', error: BLOCK_TEXT['not-told'] };
   }
   if (!ROUTE_B_STYLES.some((s) => s.id === input.style)) return { ok: false, code: 'style-not-route-b', error: BLOCK_TEXT['style-not-route-b'] };
   return {
     ok: true,
-    value: { order, brief, style: input.style, existingCharacter: false, disclosure: { clientTold: true, toldAt: d.toldAt, wording: CLIENT_LINE, clientChoice: 'ai-assist', recordedAt: now } },
+    value: { order, brief, style: input.style, existingCharacter: false, originalCheck: { by: checkedBy, at: now }, disclosure: { clientTold: true, toldAt: d.toldAt, wording: CLIENT_LINE, clientChoice: 'ai-assist', reference, recordedAt: now } },
   };
 }
 
 export function newRouteJob(id: string, value: Omit<RouteJob, 'id' | 'createdAt' | 'stage' | 'rounds' | 'history'>, now: string): RouteJob {
-  return { id, createdAt: now, ...value, stage: 'line-art', rounds: [], history: [{ at: now, event: 'Order taken; client told at order time.' }] };
+  return { id, createdAt: now, ...value, stage: 'line-art', rounds: [], history: [{ at: now, event: `Order taken; client told at order time (${value.disclosure.reference}); ${value.originalCheck.by} confirmed no existing character.` }] };
 }
 
 /** The designer (or agent for L2) uploads the line art. Replaceable until it is locked. */
@@ -155,6 +191,7 @@ export function recordLineArt(job: RouteJob, art: { sha256: string; source: Line
   if (job.lock) return fail('The line art is locked. It can’t be replaced.');
   if (job.stage !== 'line-art') return fail('This job is past the line-art step.');
   if (!SHA_RE.test(art.sha256) || !(art.source in LINE_ART_SOURCES)) return fail('That line art could not be recorded.');
+  if (art.source === 'L2' && !L2_STYLES.includes(job.style)) return fail('Agent-redrawn line art (L2) is only for clean cel. A designer draws the lines for this style.');
   return step(job, { lineArt: { ...art, at: now } }, `Line art uploaded (${art.source}).`, now);
 }
 
@@ -212,7 +249,24 @@ export function rejectRound(job: RouteJob, r: { feedback: string; by: string }, 
 }
 
 /** The human contribution log, recorded with the paint-over file. */
-export function recordContribution(job: RouteJob, c: { designer: string; minutes: number; areas: Record<RequiredArea, AreaState>; layers: string[]; afterSha256: string }, now: string): Step {
+export interface ContributionInput {
+  designer: string;
+  minutes: number;
+  areas: Record<RequiredArea, AreaState>;
+  layers: string[];
+  notes: string;
+  afterSha256: string;
+  /** measured by the server from the files: share changed against the "before" picture */
+  changedShare: number;
+  /** measured: share of the locked line pixels still present */
+  lineSurvival: number;
+  /** measured: the smallest changed share against any stored AI render (null when there is none) */
+  closestRenderShare: number | null;
+}
+
+const share = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 ? v : null);
+
+export function recordContribution(job: RouteJob, c: ContributionInput, now: string): Step {
   if (job.stage !== 'paint-over') return fail('This job is not waiting for a paint-over.');
   const before = job.handColour ? job.lock?.sha256 : job.pick?.sha256;
   if (!before) return fail('Pick a render first.');
@@ -228,9 +282,22 @@ export function recordContribution(job: RouteJob, c: { designer: string; minutes
   if (!Object.values(areas).includes('painted')) return fail('The paint-over must repaint at least one of face, hands or hair edges.');
   const layers = Array.isArray(c.layers) ? c.layers.map((l) => clean(l, 80)).filter(Boolean).slice(0, 50) : [];
   if (layers.length === 0) return fail('Name the layers the designer painted.');
+  const notes = typeof c.notes === 'string' ? c.notes.trim().slice(0, 2000) : '';
+  if (notes.length < MIN_NOTES) return fail('Add a short note on what the designer painted (a sentence or two).');
   if (!SHA_RE.test(c.afterSha256)) return fail('Upload the paint-over picture first.');
-  if (c.afterSha256 === before) return fail('The paint-over is the same picture as the render. Nothing was painted.');
-  const contribution: Contribution = { designer, minutes: c.minutes, areas, layers, beforeSha256: before, afterSha256: c.afterSha256, at: now };
+  if (c.afterSha256 === before || job.rounds.some((r) => r.renders.some((f) => f.sha256 === c.afterSha256))) {
+    return fail('The paint-over is one of the AI renders, unchanged. Nothing was painted.');
+  }
+  const changed = share(c.changedShare);
+  const lines = share(c.lineSurvival);
+  if (changed === null || lines === null) return fail('The paint-over could not be measured. Upload it again.');
+  if (changed < MIN_PAINTED_SHARE) return fail(`Too little was repainted (${(changed * 100).toFixed(1)}% of the picture; at least ${MIN_PAINTED_SHARE * 100}% is needed).`);
+  if (lines < MIN_LINE_SURVIVAL) return fail(`The locked line art is missing from the paint-over (${(lines * 100).toFixed(0)}% of the lines left). Keep the line layer on top, untouched.`);
+  if (job.handColour) {
+    const closest = job.rounds.length === 0 ? 1 : share(c.closestRenderShare);
+    if (closest === null || closest < HAND_COLOUR_MIN_DIFF_FROM_RENDER) return fail('This hand-coloured picture is too close to a rejected AI render. Hand colouring must be painted from the line art.');
+  }
+  const contribution: Contribution = { designer, minutes: c.minutes, areas, layers, notes, changedShare: changed, lineSurvival: lines, beforeSha256: before, afterSha256: c.afterSha256, at: now };
   return step(job, { contribution, stage: 'final' }, `Paint-over logged: ${designer}, ${c.minutes} min, ${layers.length} layer(s).`, now);
 }
 
@@ -242,9 +309,28 @@ export function approveFinal(job: RouteJob, a: { by: string }, now: string): Ste
   return step(job, { finalApproval: { by, at: now }, stage: 'approved' }, `Gate 4: final approved by ${by}.`, now);
 }
 
-const BANNED = [/flux[\s._-]*(?:\.1[\s._-]*)?dev/i, /illustrious/i, /noob\s*ai/i, /insight\s*face/i, /instant\s*id/i, /\bmerge\b/i];
+/**
+ * ALLOW-list (Fable review 2026-12-08): only these models and add-ons, only from their official pages (plan §(b)).
+ * The licence name comes from this list, never from what the engine reports. A model is matched by its page link
+ * (exact repo, https); `sha256` pins the exact file once thread R4 records it in tools/ai-render/licences.md.
+ * Everything not on the list fails. Licences to re-check every three months (plan §(g)).
+ */
+export interface AllowedModel { id: string; label: string; licence: string; pages: readonly string[]; sha256?: readonly string[] }
+export const ALLOWED_MODELS: readonly AllowedModel[] = [
+  { id: 'sdxl-base-1.0', label: 'SDXL base 1.0', licence: 'CreativeML Open RAIL++-M', pages: ['https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0'] },
+  { id: 'flux1-schnell', label: 'FLUX.1 schnell', licence: 'Apache-2.0', pages: ['https://huggingface.co/black-forest-labs/FLUX.1-schnell'] },
+  { id: 'qwen-image', label: 'Qwen-Image', licence: 'Apache-2.0', pages: ['https://huggingface.co/Qwen/Qwen-Image'] },
+  // guide add-ons the plan allows: line-art / pose / depth ControlNet for SDXL, and IP-Adapter (never FaceID)
+  { id: 'controlnet-union-sdxl', label: 'ControlNet Union SDXL 1.0 (line art, pose, depth)', licence: 'Apache-2.0', pages: ['https://huggingface.co/xinsir/controlnet-union-sdxl-1.0'] },
+  { id: 'ip-adapter', label: 'IP-Adapter (not FaceID)', licence: 'Apache-2.0', pages: ['https://huggingface.co/h94/IP-Adapter'] },
+];
 
-/** A licence list from the engine: every model with a link, a licence, a check date and commercial use; nothing banned (plan §(b)). */
+/** Second layer: names never allowed, matched with spaces and punctuation removed (FLUX.1 [dev] → flux1dev). */
+const DENIED = ['fluxdev', 'flux1dev', 'kontext', 'illustrious', 'noobai', 'pony', 'merge', 'faceid', 'insightface', 'instantid', 'animagine'];
+const squash = (s: unknown) => (typeof s === 'string' ? s.toLowerCase().replace(/[^a-z0-9]+/g, '') : '');
+const onPage = (url: string, page: string) => url === page || url.startsWith(`${page}/`);
+
+/** A licence list from the engine: every model on the allow-list, at its official page, as a .safetensors file, checked on a date. */
 export function checkLicenceList(l: unknown): { ok: true; mock: boolean } | { ok: false; error: string } {
   const list = l as LicenceList | null;
   if (!list || typeof list !== 'object' || typeof list.engine !== 'string' || !Array.isArray(list.models)) return { ok: false, error: 'The licence list is missing.' };
@@ -252,9 +338,15 @@ export function checkLicenceList(l: unknown): { ok: true; mock: boolean } | { ok
   if (list.models.length === 0) return { ok: false, error: 'The licence list names no model.' };
   for (const m of list.models) {
     if (!m || typeof m.name !== 'string' || !m.name.trim()) return { ok: false, error: 'A model in the licence list has no name.' };
-    if (BANNED.some((re) => re.test(m.name))) return { ok: false, error: `“${m.name}” is not allowed (banned model or add-on).` };
-    if (!clean(m.licence, 200) || !/^https:\/\//.test(m.url ?? '') || !DATE_RE.test(m.checked ?? '')) return { ok: false, error: `“${m.name}” needs a licence name, an https link and a check date.` };
-    if (m.commercialUse !== true) return { ok: false, error: `“${m.name}” is not cleared for commercial use.` };
+    const name = m.name.trim().slice(0, 120);
+    const url = typeof m.url === 'string' ? m.url.trim() : '';
+    const file = typeof m.file === 'string' ? m.file.trim() : '';
+    if ([name, url, file].some((v) => DENIED.some((d) => squash(v).includes(d)))) return { ok: false, error: `“${name}” is not allowed (banned model or add-on).` };
+    const allowed = ALLOWED_MODELS.find((a) => a.pages.some((p) => onPage(url, p)));
+    if (!allowed) return { ok: false, error: `“${name}” is not on the allowed model list (or its link is not the official page).` };
+    if (!/\.safetensors$/i.test(file)) return { ok: false, error: `“${name}” must be a .safetensors file.` };
+    if (allowed.sha256 && !allowed.sha256.includes(String((m as { sha256?: unknown }).sha256 ?? ''))) return { ok: false, error: `“${name}” is not the exact file on the allowed list.` };
+    if (!DATE_RE.test(m.checked ?? '')) return { ok: false, error: `“${name}” needs the date its licence was checked.` };
   }
   return { ok: true, mock: false };
 }
@@ -263,19 +355,24 @@ export function checkLicenceList(l: unknown): { ok: true; mock: boolean } | { ok
 export function canDeliver(job: RouteJob): { ok: true } | { ok: false; code: DeliveryBlock; error: string } {
   if (job.delivery) return { ok: false, code: 'delivered', error: 'Already delivered.' };
   if (isFanArt(job.existingCharacter, job.brief)) return { ok: false, code: 'fan-art', error: BLOCK_TEXT['fan-art'] };
-  const d = job.disclosure;
   const firstRender = job.rounds[0]?.at ?? null;
+  // the designer's "no existing character" confirmation, recorded before any colour was made
+  const oc = job.originalCheck;
+  const checkedOk = !!oc && typeof oc.by === 'string' && oc.by.trim() !== '' && typeof oc.at === 'string' && oc.at <= job.createdAt && (firstRender === null || oc.at <= firstRender);
+  if (!checkedOk) return { ok: false, code: 'fan-art', error: 'Delivery is blocked: there is no designer confirmation that this order shows no existing character.' };
+  const d = job.disclosure;
   const toldOk = !!d && d.clientTold === true && d.wording === CLIENT_LINE && d.clientChoice === 'ai-assist' && DATE_RE.test(d.toldAt ?? '')
+    && typeof d.reference === 'string' && d.reference.trim().length >= 3
     && typeof d.recordedAt === 'string' && d.recordedAt <= job.createdAt && (firstRender === null || d.recordedAt <= firstRender);
-  if (!toldOk) return { ok: false, code: 'not-told', error: 'Delivery is blocked: there is no record that the client was told at order time.' };
+  if (!toldOk) return { ok: false, code: 'not-told', error: 'Delivery is blocked: there is no record (with the order message or note id) that the client was told at order time.' };
   if (!job.contribution) return { ok: false, code: 'no-contribution', error: 'Delivery is blocked: the designer’s paint-over log is missing.' };
   if (!job.finalApproval || job.stage !== 'approved') return { ok: false, code: 'not-approved', error: 'Delivery is blocked: the final picture is not approved.' };
-  if (!job.handColour) {
-    const round = job.rounds.find((r) => r.n === job.pick?.round);
-    if (!round) return { ok: false, code: 'not-approved', error: 'Delivery is blocked: no render was picked.' };
+  if (!job.handColour && !job.rounds.find((r) => r.n === job.pick?.round)) return { ok: false, code: 'not-approved', error: 'Delivery is blocked: no render was picked.' };
+  // every round, picked or not, hand-coloured or not: licences checked and no mock engine
+  for (const round of job.rounds) {
     const lic = checkLicenceList(round.licences);
     if (!lic.ok) return { ok: false, code: 'licences', error: `Delivery is blocked: ${lic.error}` };
-    if (lic.mock || round.mock) return { ok: false, code: 'mock-render', error: 'Delivery is blocked: this is a mock (test) render. Mock pictures never go to a client.' };
+    if (lic.mock || round.mock) return { ok: false, code: 'mock-render', error: 'Delivery is blocked: this job used the mock (test) render. Mock pictures never go to a client.' };
   }
   return { ok: true };
 }
