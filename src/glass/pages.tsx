@@ -10,12 +10,14 @@ export interface PageProps {
   onAddReference: () => void;
   /** opens the "From the portal" screen (orders read from the portal) */
   onOpenPortal?: () => void;
+  /** opens the AI colour route screen (hand-drawn lines, AI colour, designer paint-over) */
+  onOpenRenderRoute?: () => void;
 }
 
 type Tab = 'popular' | CategoryId;
 
 /** Step 1 — one screen, one click: pick the artwork the client needs. */
-export function HomePage({ state, dispatch, onOpenPortal }: PageProps) {
+export function HomePage({ state, dispatch, onOpenPortal, onOpenRenderRoute }: PageProps) {
   const [tab, setTab] = useState<Tab>('popular');
   const [query, setQuery] = useState('');
   const searching = query.trim() !== '';
@@ -40,9 +42,14 @@ export function HomePage({ state, dispatch, onOpenPortal }: PageProps) {
           <h1 id="page-title" tabIndex={-1}>What does the client need?</h1>
           <p className="stage-sub">Pick the artwork. Next you’ll add the style and the client’s brief, and the agent draws it.</p>
         </div>
-        {onOpenPortal && (
-          <button type="button" className="btn" onClick={onOpenPortal}>From the portal <span aria-hidden>→</span></button>
-        )}
+        <div className="flex flex-wrap gap-2">
+          {onOpenRenderRoute && (
+            <button type="button" className="btn" onClick={onOpenRenderRoute}>AI colour route <span aria-hidden>→</span></button>
+          )}
+          {onOpenPortal && (
+            <button type="button" className="btn" onClick={onOpenPortal}>From the portal <span aria-hidden>→</span></button>
+          )}
+        </div>
       </div>
 
       {inProgress && (state.brief.prompt.trim() !== '' || state.brief.artStyleId) && (

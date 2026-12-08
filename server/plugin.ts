@@ -12,6 +12,7 @@
  *   GET  /api/production/intake                 the intake packets in production/intake/ (valid or not)
  *   GET  /api/production/intake/:order          one packet: mapping, style/size proposal, checked pictures
  *   POST /api/production/intake/:order/confirm  the designer's choice → a job through the POST jobs path
+ *   /api/production/route-b/...                 the AI-render route (server/render-route.ts)
  *
  * Every AI-assisted job runs through the master orchestration (./orchestrator.ts, skill
  * universal-artwork-production-agent): Claude vector preview (reference only) -> designer approval -> native production in
@@ -95,6 +96,8 @@ import { agentLayout, cleanScreenSetting, createScreens } from './screens';
 import { createHandsOff } from './hands-off';
 import { writePlanReferences } from './see-everything';
 import { createIntake, intakeRoute } from './intake';
+import { createRenderRoute } from './render-route';
+import { renderEngineFromEnv } from './render-mock';
 import type { JobSettings } from '../src/state/job-settings';
 
 /** Live dock: the two apps shown on the right of every page, and the job states in which the agent is at work. */
@@ -169,6 +172,8 @@ const exists = (p: string) => fs.stat(p).then((s) => s.size > 0, () => false);
 
 export function productionBridge(): Plugin {
   const jobsDir = path.resolve(process.env.LUMORA_JOBS_DIR ?? 'production/jobs');
+  /** The AI-render route (docs in server/render-route.ts); LUMORA_RENDER_ENGINE=mock (default) until ComfyUI is installed. */
+  const renderRoute = createRenderRoute({ dir: jobsDir, engine: renderEngineFromEnv(process.env.LUMORA_RENDER_ENGINE) });
   /** Which skill draws what — written by the Skills screen. */
   const skillsFile = path.resolve(process.env.LUMORA_SKILLS_FILE ?? 'production/skills.json');
   const claudeBin = process.env.LUMORA_CLAUDE_BIN?.trim() || 'claude';
@@ -605,6 +610,7 @@ export function productionBridge(): Plugin {
     if (!url.startsWith('/api/production/')) return next();
     await ready;
     const route = url.slice('/api/production/'.length);
+    if (route.startsWith('route-b/') && (await renderRoute.handle(req, res, route.slice('route-b/'.length)))) return;
 
     if (req.method === 'GET' && route === 'health') {
       const health: BridgeHealth = { online: true, runner, detail, engines, subscriptionOnly: true, pause: limits.status(), adobe: await freshLights(), reconnecting: reconnecting !== null };

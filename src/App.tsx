@@ -6,6 +6,7 @@ import { SkillsPage, useSkills } from './glass/Skills';
 import { HandmadeBriefPage } from './glass/Handmade';
 import { LiveDock } from './glass/LiveDock';
 import { IntakePage } from './glass/Intake';
+import { RenderRoutePage } from './glass/RenderRoute';
 import { isHandmade } from './state/catalog';
 import { STORAGE_KEY, flowReducer, loadFlow, serialize } from './state/flow';
 
@@ -28,6 +29,8 @@ export default function App() {
   const fileRef = useRef<HTMLInputElement>(null);
   // "From the portal" (slice S4): a screen over Home, so the saved brief flow is untouched
   const [portal, setPortal] = useState(false);
+  // The AI colour route (2026-12-08): its own screen over Home, like the portal
+  const [routeB, setRouteB] = useState(false);
   const firstRender = useRef(true);
 
   // Keep the unfinished brief on this device (the uploaded reference image is never stored).
@@ -47,7 +50,7 @@ export default function App() {
     }
     document.getElementById('top')?.scrollIntoView?.({ block: 'start' });
     document.getElementById('page-title')?.focus({ preventScroll: true });
-  }, [state.page, state.brief.templateId, portal]);
+  }, [state.page, state.brief.templateId, portal, routeB]);
 
   useEffect(() => {
     if (!state.notice) return;
@@ -65,9 +68,10 @@ export default function App() {
     reader.readAsDataURL(file);
   };
 
-  const props: PageProps = { state, dispatch, onAddReference: () => fileRef.current?.click(), onOpenPortal: () => setPortal(true) };
+  const props: PageProps = { state, dispatch, onAddReference: () => fileRef.current?.click(), onOpenPortal: () => setPortal(true), onOpenRenderRoute: () => setRouteB(true) };
   const go = (action: 'goHome' | 'openJobs' | 'openSkills') => () => {
     setPortal(false);
+    setRouteB(false);
     dispatch({ type: action });
   };
   const onIntakeConfirmed = () => {
@@ -82,14 +86,15 @@ export default function App() {
       <GlassHeader page={state.page} activeJobs={bridge.activeJobs} onHome={go('goHome')} onJobs={go('openJobs')} onSkills={go('openSkills')} subscriptionOnly={bridge.health?.subscriptionOnly === true} adobe={bridge.health?.adobe} onReconnect={bridge.reconnect} reconnecting={bridge.health?.reconnecting === true} />
 
       <main id="main">
-        <div key={portal ? 'portal' : `${state.page}-${state.brief.templateId ?? ''}`} className="page-enter">
-          {portal && <IntakePage onConfirmed={onIntakeConfirmed} />}
-          {!portal && state.page === 'home' && <HomePage {...props} />}
-          {!portal && state.page === 'brief' && (isHandmade(state.brief.templateId)
+        <div key={routeB ? 'route-b' : portal ? 'portal' : `${state.page}-${state.brief.templateId ?? ''}`} className="page-enter">
+          {routeB && <RenderRoutePage onBack={() => setRouteB(false)} />}
+          {!routeB && portal && <IntakePage onConfirmed={onIntakeConfirmed} />}
+          {!routeB && !portal && state.page === 'home' && <HomePage {...props} />}
+          {!routeB && !portal && state.page === 'brief' && (isHandmade(state.brief.templateId)
             ? <HandmadeBriefPage {...props} bridge={bridge} />
             : <BriefPage {...props} bridge={bridge} skillMap={skills.data?.map ?? null} />)}
-          {!portal && state.page === 'jobs' && <JobsPage {...props} bridge={bridge} />}
-          {!portal && state.page === 'skills' && <SkillsPage {...props} skills={skills} />}
+          {!routeB && !portal && state.page === 'jobs' && <JobsPage {...props} bridge={bridge} />}
+          {!routeB && !portal && state.page === 'skills' && <SkillsPage {...props} skills={skills} />}
         </div>
       </main>
 
