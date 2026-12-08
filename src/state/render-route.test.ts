@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CLIENT_LINE, HAND_COLOUR_MIN_DIFF_FROM_RENDER, MAX_RENDER_ROUNDS, MIN_LINE_SURVIVAL, MIN_PAINTED_SHARE, approveFinal, canDeliver, checkIntake,
-  checkLicenceList, lockLineArt, namesKnownCharacter, newRouteJob, pickRender, recordContribution, recordLineArt, recordRound, rejectRound,
-  renderRefusal, type IntakeInput, type RouteJob,
+  CLIENT_LINE, HAND_COLOUR_MIN_DIFF_FROM_RENDER, MAX_RENDER_ROUNDS, MIN_CLEANUP_FIX_SHARE, MIN_LINE_SURVIVAL, MIN_PAINTED_SHARE, approveFinal, canDeliver,
+  checkIntake, checkLicenceList, deliveryNote, lockLineArt, namesKnownCharacter, newRouteJob, pickRender, recordCleanup, recordContribution, recordLineArt,
+  recordRough, recordRound, rejectRound, renderRefusal, type IntakeInput, type RouteJob,
 } from './render-route';
 
 const NOW = '2026-12-08T10:00:00.000Z';
@@ -113,6 +113,67 @@ describe('Gate 2: line-art lock', () => {
     expect(recordLineArt(started({ style: 'realistic-oil' }), { sha256: SHA, source: 'L2', width: 10, height: 10 }, NOW).ok).toBe(false);
     expect(recordLineArt(started({ style: 'painterly-semi-real-anime' }), { sha256: SHA, source: 'L2', width: 10, height: 10 }, NOW).ok).toBe(false);
     expect(recordLineArt(started({ style: 'realistic-oil' }), { sha256: SHA, source: 'L1', width: 10, height: 10 }, NOW).ok).toBe(true);
+  });
+});
+
+describe('L4: designer rough + AI cleanup (owner, 2026-12-08)', () => {
+  const ROUGH = '1'.repeat(64);
+  const CLEAN = '2'.repeat(64);
+  const FINAL = '3'.repeat(64);
+  const roughed = (job = started()) => ok(recordRough(job, { sha256: ROUGH, width: 10, height: 10, matchesStored: null }, NOW));
+  const cleaned = (mock = false) => ok(recordCleanup(roughed(), { sha256: CLEAN, engine: mock ? 'mock' : 'comfyui', mock, licences: mock ? MOCK_LICENCES : REAL_LICENCES }, NOW));
+  const finalLine = (job: RouteJob, fixShare = 0.2, sha = FINAL) => recordLineArt(job, { sha256: sha, source: 'L4', width: 10, height: 10, fixShare }, NOW);
+
+  it('blocks a rough that matches a stored AI render or concept file', () => {
+    const r = recordRough(started(), { sha256: ROUGH, width: 10, height: 10, matchesStored: 'renders of order F-7000' }, NOW);
+    expect(r).toMatchObject({ ok: false });
+    expect(!r.ok && r.error).toMatch(/AI picture/);
+  });
+  it('the final line needs a rough and an AI cleanup first', () => {
+    expect(finalLine(started()).ok).toBe(false);
+    expect(finalLine(roughed()).ok).toBe(false);
+    expect(recordCleanup(started(), { sha256: CLEAN, engine: 'mock', mock: true, licences: MOCK_LICENCES }, NOW).ok).toBe(false);
+  });
+  it('the designer’s final line must differ measurably from the AI cleanup', () => {
+    expect(finalLine(cleaned(), 0.2, CLEAN).ok).toBe(false); // the cleanup itself
+    const tooLittle = finalLine(cleaned(), MIN_CLEANUP_FIX_SHARE / 2);
+    expect(!tooLittle.ok && tooLittle.error).toMatch(/fixed/);
+    expect(finalLine(cleaned(), Number.NaN).ok).toBe(false);
+    expect(finalLine(cleaned(), MIN_CLEANUP_FIX_SHARE).ok).toBe(true);
+  });
+  it('the designer approves it with their name and the three fingerprints are kept on the job', () => {
+    const job = ok(finalLine(cleaned()));
+    expect(lockLineArt(job, { sha256: FINAL, by: '' }, NOW).ok).toBe(false);
+    const lockedJob = ok(lockLineArt(job, { sha256: FINAL, by: 'Designer A' }, NOW));
+    expect(lockedJob.stage).toBe('render');
+    expect(lockedJob).toMatchObject({ rough: { sha256: ROUGH }, cleanup: { sha256: CLEAN }, lineArt: { sha256: FINAL, source: 'L4', fixShare: 0.2 }, lock: { sha256: FINAL, by: 'Designer A' } });
+    expect(lockedJob.history.at(-1)?.event).toMatch(/rough.*cleanup.*final/i);
+  });
+  it('a new rough clears the old cleanup and final line; nothing changes after the lock', () => {
+    const job = ok(finalLine(cleaned()));
+    const again = roughed(job);
+    expect(again.cleanup).toBeUndefined();
+    expect(again.lineArt).toBeUndefined();
+    const lockedJob = ok(lockLineArt(job, { sha256: FINAL, by: 'Designer A' }, NOW));
+    expect(recordRough(lockedJob, { sha256: ROUGH, width: 10, height: 10, matchesStored: null }, NOW).ok).toBe(false);
+    expect(recordCleanup(lockedJob, { sha256: CLEAN, engine: 'mock', mock: true, licences: MOCK_LICENCES }, NOW).ok).toBe(false);
+  });
+  it('delivery: a mock cleanup never goes to a client; a real one says so in the delivery note', () => {
+    const walk = (mock: boolean) => {
+      let job = ok(lockLineArt(ok(finalLine(cleaned(mock))), { sha256: FINAL, by: 'Designer A' }, NOW));
+      job = round(job, false);
+      job = ok(pickRender(job, { index: 1, by: 'Designer A' }, NOW));
+      job = ok(recordContribution(job, GOOD_LOG, NOW));
+      return ok(approveFinal(job, { by: 'Designer A' }, NOW));
+    };
+    expect(canDeliver(walk(true))).toMatchObject({ ok: false, code: 'mock-render' });
+    const real = walk(false);
+    expect(canDeliver(real)).toEqual({ ok: true });
+    expect(deliveryNote(real)).toMatch(/rough sketch.*cleaned up with AI/);
+    // the record of the three files must still be on the job
+    expect(canDeliver({ ...real, cleanup: undefined })).toMatchObject({ ok: false, code: 'line-art' });
+    expect(canDeliver({ ...real, lineArt: { ...real.lineArt!, fixShare: 0.001 } })).toMatchObject({ ok: false, code: 'line-art' });
+    expect(canDeliver({ ...real, cleanup: { ...real.cleanup!, licences: { engine: 'x', mock: false, models: [{ ...SDXL, url: 'https://civitai.com/models/1' }] } } })).toMatchObject({ ok: false, code: 'licences' });
   });
 });
 

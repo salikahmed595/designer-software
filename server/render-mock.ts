@@ -11,11 +11,42 @@ import { isLinePixel } from './render-masks';
 export interface RenderPart { name: string; mask: Uint8Array; colour: string }
 export interface RenderInput { lineArt: Rgba; parts: RenderPart[]; style: string; count: number }
 export interface RenderOutput { renders: Rgba[]; licences: LicenceList }
+export interface CleanupOutput { image: Rgba; licences: LicenceList }
 export interface RenderEngine {
   name: string;
   /** true for the mock: its pictures are for testing the route only */
   mock: boolean;
   render(input: RenderInput): Promise<RenderOutput>;
+  /** L4: clean a designer's rough sketch into line art (same size; the designer fixes it afterwards) */
+  cleanup(rough: Rgba): Promise<CleanupOutput>;
+}
+
+/** Brightness of pixel i as seen on white paper (0 dark … 255 white). */
+function inkOnWhite(img: Rgba, i: number): number {
+  const o = i * 4;
+  const a = img.data[o + 3] / 255;
+  const l = 0.299 * img.data[o] + 0.587 * img.data[o + 1] + 0.114 * img.data[o + 2];
+  return l * a + 255 * (1 - a);
+}
+
+/**
+ * The MOCK cleanup: plain thresholding, no AI. Pencil marks darker than the cut become solid black line, the rest
+ * white paper, and lone dark dots (no dark neighbour) are dropped as specks.
+ */
+export function mockCleanup(rough: Rgba): Rgba {
+  const { width: w, height: h } = rough;
+  const dark = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) dark[i] = inkOnWhite(rough, i) < 170 ? 1 : 0;
+  const out = new Uint8Array(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    const x = i % w, y = (i - x) / w;
+    let near = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      if ((dx || dy) && x + dx >= 0 && x + dx < w && y + dy >= 0 && y + dy < h) near += dark[i + dy * w + dx];
+    }
+    out.set(dark[i] && near > 0 ? [0, 0, 0, 255] : [255, 255, 255, 255], i * 4);
+  }
+  return { width: w, height: h, data: out };
 }
 
 /** Light directions, one per version (x right, y down). */
@@ -68,6 +99,9 @@ export const mockEngine: RenderEngine = {
     const renders = Array.from({ length: count }, (_, v) => shadeOne(input, LIGHTS[v], BACKGROUNDS[v]));
     return { renders, licences: { engine: 'mock', mock: true, models: [], note: 'Mock render: no AI model was used. Test pictures only; never delivered.' } };
   },
+  async cleanup(rough) {
+    return { image: mockCleanup(rough), licences: { engine: 'mock', mock: true, models: [], note: 'Mock cleanup: no AI model was used. Test pictures only; never delivered.' } };
+  },
 };
 
 /** Placeholder until thread R4 installs ComfyUI on this PC: it refuses with a plain message. */
@@ -76,6 +110,9 @@ export const comfyUiNotInstalled: RenderEngine = {
   mock: false,
   async render() {
     throw new Error('The AI colour engine (ComfyUI) is not installed on this PC yet. Use the mock engine (LUMORA_RENDER_ENGINE=mock) for now.');
+  },
+  async cleanup() {
+    throw new Error('The AI line cleanup (ComfyUI) is not installed on this PC yet. Use the mock engine (LUMORA_RENDER_ENGINE=mock) for now.');
   },
 };
 

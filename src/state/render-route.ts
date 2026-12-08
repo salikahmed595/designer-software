@@ -18,6 +18,9 @@ export const CLIENT_LINE = 'Hand-drawn lines, AI-assisted colour, finished by ou
 /** The note in the delivery pack. */
 export const AI_ASSIST_NOTE = 'The line art was drawn by our designers. Colour and shading were AI-assisted under those lines, then painted over and finished by our designers. You were offered a fully hand-made version when you ordered.';
 export const HAND_COLOUR_NOTE = 'The line art and the colour were drawn and painted by our designers. No AI picture is in this file.';
+/** L4 (designer rough + AI cleanup, owner 2026-12-08): the notes say the lines were cleaned up with AI. */
+export const AI_ASSIST_NOTE_L4 = 'The line art started as our designer’s rough sketch, was cleaned up with AI help, then fixed and approved by our designer. Colour and shading were AI-assisted under those lines, then painted over and finished by our designers. You were offered a fully hand-made version when you ordered.';
+export const HAND_COLOUR_NOTE_L4 = 'The line art started as our designer’s rough sketch, was cleaned up with AI help, then fixed and approved by our designer. The colour was painted by our designers. No AI-coloured picture is in this file.';
 
 /** First render + two retries (plan §(a) step 5). */
 export const MAX_RENDER_ROUNDS = 3;
@@ -39,6 +42,12 @@ export const MIN_LINE_SURVIVAL = 0.95;
 export const HAND_COLOUR_MIN_DIFF_FROM_RENDER = 0.25;
 /** what the designer painted, in their own words */
 export const MIN_NOTES = 15;
+/**
+ * L4: the designer's final line must differ from the AI cleanup by at least this share of line pixels
+ * (pixels that are line in one file and not in the other, out of all pixels that are line in either file).
+ * 5% is a real fix of a face, hand or contour, not a stray dot. Measured from the files by the server.
+ */
+export const MIN_CLEANUP_FIX_SHARE = 0.05;
 /** Agent-redrawn line art (L2) only for clean cel styles (plan §(a) step 3). */
 export const L2_STYLES: readonly string[] = ['clean-anime-cel'];
 
@@ -53,11 +62,12 @@ export const ROUTE_B_STYLES: readonly RouteStyle[] = [
   { id: 'realistic-oil', label: 'Realistic oil', wave: 3 },
 ];
 
-export type LineArtSource = 'L1' | 'L2' | 'L3';
+export type LineArtSource = 'L1' | 'L2' | 'L3' | 'L4';
 export const LINE_ART_SOURCES: Record<LineArtSource, string> = {
   L1: 'A designer drew it',
   L2: 'The agent redrew it, a designer fixed face, hands and feet',
   L3: 'An approved sketch, cleaned up by a designer',
+  L4: 'A designer’s rough, cleaned up by AI, then fixed by the designer',
 };
 
 export type RequiredArea = 'face' | 'left-hand' | 'right-hand' | 'hair-edges';
@@ -119,7 +129,12 @@ export interface RouteJob {
   originalCheck: { by: string; at: string };
   disclosure: Disclosure;
   stage: Stage;
-  lineArt?: { sha256: string; source: LineArtSource; width: number; height: number; at: string };
+  /** L4 only: the designer's rough sketch */
+  rough?: { sha256: string; width: number; height: number; at: string };
+  /** L4 only: the AI cleanup of that rough (mock for now) */
+  cleanup?: { sha256: string; engine: string; mock: boolean; licences: LicenceList; at: string };
+  /** `fixShare` (L4 only): share of line pixels the designer changed against the AI cleanup */
+  lineArt?: { sha256: string; source: LineArtSource; width: number; height: number; at: string; fixShare?: number };
   lock?: { sha256: string; by: string; at: string };
   rounds: RenderRound[];
   pick?: { round: number; index: number; sha256: string; by: string; at: string };
@@ -143,7 +158,7 @@ export interface IntakeInput {
 }
 
 export type BlockCode = 'fan-art' | 'not-confirmed' | 'not-told' | 'client-chose-hand-made' | 'style-not-route-b' | 'bad-input';
-export type DeliveryBlock = 'fan-art' | 'not-told' | 'not-approved' | 'no-contribution' | 'licences' | 'mock-render' | 'delivered';
+export type DeliveryBlock = 'fan-art' | 'not-told' | 'not-approved' | 'no-contribution' | 'line-art' | 'licences' | 'mock-render' | 'delivered';
 export type Step = { ok: true; job: RouteJob } | { ok: false; error: string };
 
 export const BLOCK_TEXT: Record<'fan-art' | 'not-confirmed' | 'not-told' | 'client-chose-hand-made' | 'style-not-route-b', string> = {
@@ -186,13 +201,53 @@ export function newRouteJob(id: string, value: Omit<RouteJob, 'id' | 'createdAt'
   return { id, createdAt: now, ...value, stage: 'line-art', rounds: [], history: [{ at: now, event: `Order taken; client told at order time (${value.disclosure.reference}); ${value.originalCheck.by} confirmed no existing character.` }] };
 }
 
-/** The designer (or agent for L2) uploads the line art. Replaceable until it is locked. */
-export function recordLineArt(job: RouteJob, art: { sha256: string; source: LineArtSource; width: number; height: number }, now: string): Step {
-  if (job.lock) return fail('The line art is locked. It can’t be replaced.');
-  if (job.stage !== 'line-art') return fail('This job is past the line-art step.');
+const lineArtOpen = (job: RouteJob): string | null => (job.lock ? 'The line art is locked. It can’t be replaced.' : job.stage !== 'line-art' ? 'This job is past the line-art step.' : null);
+
+/**
+ * L4 step 1: the designer's rough sketch. `matchesStored` names the stored AI render or concept it matches (the
+ * server compares it with every one), or is null. A new rough clears the old cleanup and the old L4 final line.
+ */
+export function recordRough(job: RouteJob, r: { sha256: string; width: number; height: number; matchesStored: string | null }, now: string): Step {
+  const closed = lineArtOpen(job);
+  if (closed) return fail(closed);
+  if (!SHA_RE.test(r.sha256)) return fail('That rough could not be recorded.');
+  if (r.matchesStored) return fail(`This rough matches a stored AI picture (${r.matchesStored}). Only a designer’s own rough sketch can be cleaned up.`);
+  const keepLine = job.lineArt && job.lineArt.source !== 'L4' ? job.lineArt : undefined;
+  return step(job, { rough: { sha256: r.sha256, width: r.width, height: r.height, at: now }, cleanup: undefined, lineArt: keepLine }, 'Designer rough uploaded (L4).', now);
+}
+
+/** L4 step 2: the AI cleanup of the rough. */
+export function recordCleanup(job: RouteJob, c: { sha256: string; engine: string; mock: boolean; licences: LicenceList }, now: string): Step {
+  const closed = lineArtOpen(job);
+  if (closed) return fail(closed);
+  if (!job.rough) return fail('Upload the designer’s rough first.');
+  if (!SHA_RE.test(c.sha256)) return fail('That cleanup could not be recorded.');
+  const keepLine = job.lineArt && job.lineArt.source !== 'L4' ? job.lineArt : undefined;
+  return step(job, { cleanup: { ...c, at: now }, lineArt: keepLine }, `AI cleanup of the rough made (${c.mock ? 'mock' : c.engine}).`, now);
+}
+
+/** The designer (or agent for L2) uploads the line art. Replaceable until it is locked. L4: the designer's fixed final line. */
+export function recordLineArt(job: RouteJob, art: { sha256: string; source: LineArtSource; width: number; height: number; fixShare?: number }, now: string): Step {
+  const closed = lineArtOpen(job);
+  if (closed) return fail(closed);
   if (!SHA_RE.test(art.sha256) || !(art.source in LINE_ART_SOURCES)) return fail('That line art could not be recorded.');
   if (art.source === 'L2' && !L2_STYLES.includes(job.style)) return fail('Agent-redrawn line art (L2) is only for clean cel. A designer draws the lines for this style.');
-  return step(job, { lineArt: { ...art, at: now } }, `Line art uploaded (${art.source}).`, now);
+  if (art.source !== 'L4') return step(job, { lineArt: { sha256: art.sha256, source: art.source, width: art.width, height: art.height, at: now } }, `Line art uploaded (${art.source}).`, now);
+  if (!job.rough || !job.cleanup) return fail('Upload the designer’s rough and make the AI cleanup first.');
+  if (art.sha256 === job.cleanup.sha256) return fail('That is the AI cleanup itself. Upload the line after the designer fixed it.');
+  const fix = art.fixShare;
+  if (typeof fix !== 'number' || !Number.isFinite(fix) || fix < 0 || fix > 1) return fail('The change from the AI cleanup could not be measured.');
+  if (fix < MIN_CLEANUP_FIX_SHARE) {
+    return fail(`Too little was fixed: ${(fix * 100).toFixed(1)}% of the lines differ from the AI cleanup; at least ${Math.round(MIN_CLEANUP_FIX_SHARE * 100)}% must be redrawn by the designer.`);
+  }
+  return step(job, { lineArt: { sha256: art.sha256, source: 'L4', width: art.width, height: art.height, at: now, fixShare: fix } }, `Designer-fixed line uploaded (L4, ${(fix * 100).toFixed(1)}% of lines changed from the AI cleanup).`, now);
+}
+
+/** L4: the rough, the cleanup and a measured designer fix are all on the job. */
+function l4Recorded(job: RouteJob): boolean {
+  const l = job.lineArt;
+  return !!l && l.source === 'L4' && !!job.rough && SHA_RE.test(job.rough.sha256) && !!job.cleanup && SHA_RE.test(job.cleanup.sha256)
+    && l.sha256 !== job.cleanup.sha256 && typeof l.fixShare === 'number' && l.fixShare >= MIN_CLEANUP_FIX_SHARE;
 }
 
 /** Gate 2: the designer approves exactly this file; no render can start before. */
@@ -202,6 +257,12 @@ export function lockLineArt(job: RouteJob, a: { sha256: string; by: string }, no
   if (job.lock) return fail('The line art is already locked.');
   if (!by) return fail('Add the name of the designer who approves the line art.');
   if (a.sha256 !== job.lineArt.sha256) return fail('That is not the line art on file. Reload and approve again.');
+  if (job.lineArt.source === 'L4') {
+    if (!l4Recorded(job)) return fail('The rough, the AI cleanup and the designer’s fixed line must all be on file.');
+    const short = (s: string) => s.slice(0, 12);
+    return step(job, { lock: { sha256: a.sha256, by, at: now }, stage: 'render' },
+      `Gate 2: line art approved and locked by ${by} (L4: rough ${short(job.rough!.sha256)}, AI cleanup ${short(job.cleanup!.sha256)}, final ${short(a.sha256)}).`, now);
+  }
   return step(job, { lock: { sha256: a.sha256, by, at: now }, stage: 'render' }, `Gate 2: line art approved and locked by ${by}.`, now);
 }
 
@@ -368,6 +429,12 @@ export function canDeliver(job: RouteJob): { ok: true } | { ok: false; code: Del
   if (!job.contribution) return { ok: false, code: 'no-contribution', error: 'Delivery is blocked: the designer’s paint-over log is missing.' };
   if (!job.finalApproval || job.stage !== 'approved') return { ok: false, code: 'not-approved', error: 'Delivery is blocked: the final picture is not approved.' };
   if (!job.handColour && !job.rounds.find((r) => r.n === job.pick?.round)) return { ok: false, code: 'not-approved', error: 'Delivery is blocked: no render was picked.' };
+  if (job.lineArt?.source === 'L4') {
+    if (!l4Recorded(job)) return { ok: false, code: 'line-art', error: 'Delivery is blocked: the record of the rough, the AI cleanup and the designer’s fix is missing.' };
+    const lic = checkLicenceList(job.cleanup!.licences);
+    if (!lic.ok) return { ok: false, code: 'licences', error: `Delivery is blocked (line cleanup): ${lic.error}` };
+    if (lic.mock || job.cleanup!.mock) return { ok: false, code: 'mock-render', error: 'Delivery is blocked: the line cleanup used the mock (test) engine. Mock pictures never go to a client.' };
+  }
   // every round, picked or not, hand-coloured or not: licences checked and no mock engine
   for (const round of job.rounds) {
     const lic = checkLicenceList(round.licences);
@@ -379,5 +446,7 @@ export function canDeliver(job: RouteJob): { ok: true } | { ok: false; code: Del
 
 /** The files and notes that make up the delivery pack. */
 export function deliveryNote(job: RouteJob): string {
-  return job.handColour ? HAND_COLOUR_NOTE : AI_ASSIST_NOTE;
+  const l4 = job.lineArt?.source === 'L4';
+  if (job.handColour) return l4 ? HAND_COLOUR_NOTE_L4 : HAND_COLOUR_NOTE;
+  return l4 ? AI_ASSIST_NOTE_L4 : AI_ASSIST_NOTE;
 }

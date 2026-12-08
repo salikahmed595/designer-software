@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import {
-  BLOCK_TEXT, CLIENT_LINE, L2_STYLES, LINE_ART_SOURCES, MIN_PAINTED_SHARE, MAX_RENDER_ROUNDS, REQUIRED_AREAS, ROUTE_B_STYLES,
+  BLOCK_TEXT, CLIENT_LINE, L2_STYLES, LINE_ART_SOURCES, MIN_CLEANUP_FIX_SHARE, MIN_PAINTED_SHARE, MAX_RENDER_ROUNDS, REQUIRED_AREAS, ROUTE_B_STYLES,
   type AreaState, type LineArtSource, type RequiredArea, type RouteJob, type Stage,
 } from '../state/render-route';
 import { namesExistingCharacter } from '../state/orchestration';
@@ -306,8 +306,9 @@ function PngInput({ label, disabled, onFile }: { label: string; disabled: boolea
 }
 
 function LineArtStep({ job, url, busy, run, needName, designer }: StepProps) {
-  const [source, setSource] = useState<LineArtSource>('L1');
+  const [source, setSource] = useState<LineArtSource>(job.lineArt?.source ?? (job.rough ? 'L4' : 'L1'));
   const locked = !!job.lock;
+  const l4 = source === 'L4';
   return (
     <Panel n={1} title="Line art (Gate 2: approve and lock)" done={locked}>
       {job.lineArt && (
@@ -315,23 +316,51 @@ function LineArtStep({ job, url, busy, run, needName, designer }: StepProps) {
           <Picture
             src={fileUrl(job, 'line-art.png', job.lineArt.sha256)}
             alt="The line art"
-            caption={<>{LINE_ART_SOURCES[job.lineArt.source]} · fingerprint {job.lineArt.sha256.slice(0, 12)}…{locked && <> · <strong>locked by {job.lock!.by}</strong></>}</>}
+            caption={<>
+              {LINE_ART_SOURCES[job.lineArt.source]} · fingerprint {job.lineArt.sha256.slice(0, 12)}…
+              {job.lineArt.fixShare !== undefined && <> · {(job.lineArt.fixShare * 100).toFixed(1)}% of the lines fixed by the designer</>}
+              {locked && <> · <strong>locked by {job.lock!.by}</strong></>}
+            </>}
           />
         </div>
       )}
+      {(l4 || job.lineArt?.source === 'L4') && (job.rough || job.cleanup) && (
+        <ul className="grid grid-cols-2 gap-3 mt-3 max-w-[660px]" aria-label="Rough and AI cleanup">
+          {job.rough && <li className="min-w-0"><Picture src={fileUrl(job, 'rough.png', job.rough.sha256)} alt="The designer’s rough" caption={<>Rough · {job.rough.sha256.slice(0, 12)}…</>} /></li>}
+          {job.cleanup && (
+            <li className="min-w-0">
+              <Picture src={fileUrl(job, 'cleanup.png', job.cleanup.sha256)} alt={`The AI cleanup${job.cleanup.mock ? ' (mock)' : ''}`} caption={<>AI cleanup{job.cleanup.mock ? ' (mock, test only)' : ''} · {job.cleanup.sha256.slice(0, 12)}…</>} />
+            </li>
+          )}
+        </ul>
+      )}
       {!locked && (
         <div className="grid gap-3 mt-3">
-          <p className="help">Only a designer’s line art (or an approved sketch a designer cleaned up) goes here. Never an AI drawing.</p>
+          <p className="help">Only a designer’s line art (or an approved sketch a designer cleaned up) goes here. Never an AI drawing. With “a designer’s rough, cleaned up by AI”, the rough must be the designer’s own sketch, and the designer fixes the AI cleanup before it is locked.</p>
           <label className="block">
             <span className="sub-label">Where the lines came from</span>
             <select className="field mt-1" value={source} onChange={(e) => setSource(e.target.value as LineArtSource)}>
               {(Object.keys(LINE_ART_SOURCES) as LineArtSource[]).filter((k) => k !== 'L2' || L2_STYLES.includes(job.style)).map((k) => <option key={k} value={k}>{LINE_ART_SOURCES[k]}</option>)}
             </select>
           </label>
-          <PngInput label="Upload the line art (PNG, dark lines, closed shapes)" disabled={busy} onFile={(f) => void run(() => postFile<JobReply>(`${url}/line-art?source=${source}`, f))} />
+          {l4 ? (
+            <ol className="grid gap-3">
+              <li><PngInput label="1. Upload the designer’s rough sketch (PNG)" disabled={busy} onFile={(f) => void run(() => postFile<JobReply>(`${url}/rough`, f))} /></li>
+              <li>
+                <button type="button" className="btn" disabled={busy || !job.rough} onClick={() => void run(() => postJson<JobReply>(`${url}/rough/cleanup`))}>Clean up the rough with AI</button>
+                {!job.rough && <span className="help ml-2">Upload the rough first.</span>}
+              </li>
+              <li>
+                <PngInput label="3. Upload the line after you fixed it (same size as the cleanup)" disabled={busy || !job.cleanup} onFile={(f) => void run(() => postFile<JobReply>(`${url}/line-art?source=L4`, f))} />
+                <p className="help">Lumora measures your fix: at least {Math.round(MIN_CLEANUP_FIX_SHARE * 100)}% of the lines must differ from the AI cleanup.</p>
+              </li>
+            </ol>
+          ) : (
+            <PngInput label="Upload the line art (PNG, dark lines, closed shapes)" disabled={busy} onFile={(f) => void run(() => postFile<JobReply>(`${url}/line-art?source=${source}`, f))} />
+          )}
           <div className="flex flex-wrap gap-2">
-            <button type="button" className="btn" disabled={busy} onClick={() => void run(() => postJson<JobReply>(`${url}/line-art/sample`))}>Use the demo drawing (test mode)</button>
-            {job.lineArt && (
+            {!l4 && <button type="button" className="btn" disabled={busy} onClick={() => void run(() => postJson<JobReply>(`${url}/line-art/sample`))}>Use the demo drawing (test mode)</button>}
+            {job.lineArt && (job.lineArt.source === 'L4') === l4 && (
               <button type="button" className="btn btn-primary" disabled={busy} onClick={needName(() => postJson<JobReply>(`${url}/line-art/approve`, { sha256: job.lineArt!.sha256, by: designer }))}>
                 Approve and lock this line art
               </button>

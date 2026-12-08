@@ -6,7 +6,9 @@
  *   GET  jobs                                  the route's jobs + which engine runs
  *   POST jobs                     {order, brief, style, existingCharacter, disclosure}   Gate 0 (422 + code when blocked)
  *   GET  jobs/:id                              one job + its parts
- *   POST jobs/:id/line-art?source=L1|L2|L3     PNG body (application/octet-stream): the human line art
+ *   POST jobs/:id/line-art?source=L1|L2|L3|L4  PNG body (application/octet-stream): the human line art (L4: the designer-fixed cleanup)
+ *   POST jobs/:id/rough                        L4: PNG body, the designer's rough (refused when it matches a stored AI render or concept)
+ *   POST jobs/:id/rough/cleanup                L4: the AI cleanup of the rough (mock for now)
  *   POST jobs/:id/line-art/sample              mock engine only: a demo drawing in place of a designer's file
  *   POST jobs/:id/line-art/approve {sha256, by}  Gate 2: lock that exact file, make the part masks
  *   POST jobs/:id/render          {palette?}   the render step: 3–4 versions + a licence list (refused unless locked and unchanged)
@@ -27,8 +29,8 @@ import { decodePng, encodePng } from './raster';
 import { isLinePixel, maskToRgba, partMasks, sampleLineArt } from './render-masks';
 import type { RenderEngine } from './render-mock';
 import {
-  LINE_ART_SOURCES, MAX_RENDERS, approveFinal, canDeliver, checkIntake, deliveryNote, lockLineArt, newRouteJob, pickRender, recordContribution,
-  recordLineArt, recordRound, rejectRound, renderRefusal, type IntakeInput, type LineArtSource, type RouteJob, type Step,
+  LINE_ART_SOURCES, MAX_RENDERS, approveFinal, canDeliver, checkIntake, deliveryNote, lockLineArt, newRouteJob, pickRender, recordCleanup, recordContribution,
+  recordLineArt, recordRough, recordRound, rejectRound, renderRefusal, type IntakeInput, type LineArtSource, type RouteJob, type Step,
 } from '../src/state/render-route';
 import type { Rgba } from '../src/state/sellable';
 
@@ -39,7 +41,7 @@ const MAX_JSON_BYTES = 64 * 1024;
 const MIN_SIDE = 64;
 const MAX_SIDE = 4096;
 const ID_RE = /^rb-[a-z0-9]{6,24}$/;
-const FILE_RE = /^(?:line-art\.png|paint-over\.png|human-contribution\.json|licences-r\d{1,2}\.json|masks\/part-\d{1,2}\.png|renders\/r\d{1,2}-\d\.png|delivery\/(?:manifest\.json|ai-assist-note\.txt))$/;
+const FILE_RE = /^(?:rough\.png|cleanup\.png|cleanup-licences\.json|line-art-log\.json|line-art\.png|paint-over\.png|human-contribution\.json|licences-r\d{1,2}\.json|masks\/part-\d{1,2}\.png|renders\/r\d{1,2}-\d\.png|delivery\/(?:manifest\.json|ai-assist-note\.txt))$/;
 /** Flat colours per part when the designer gives none (one palette per style family). */
 const DEFAULT_PALETTE = ['#f2c9a5', '#5b6fb3', '#c75a4a', '#e8d27a', '#6fae8f', '#8a6bb0', '#d98f4e', '#9fb7c9'];
 
@@ -66,6 +68,50 @@ export function lineSurvival(lineArt: Rgba, img: Rgba): number {
     if (isLinePixel(img, i)) kept++;
   }
   return lines === 0 ? 0 : kept / lines;
+}
+
+/**
+ * L4: share of line pixels that differ between two line drawings (line in one and not the other), out of all pixels
+ * that are line in either. A size mismatch counts as all changed.
+ */
+export function lineChangedShare(a: Rgba, b: Rgba): number {
+  if (a.width !== b.width || a.height !== b.height) return 1;
+  let either = 0;
+  let differ = 0;
+  for (let i = 0; i < a.width * a.height; i++) {
+    const la = isLinePixel(a, i);
+    const lb = isLinePixel(b, i);
+    if (la || lb) either++;
+    if (la !== lb) differ++;
+  }
+  return either === 0 ? 0 : differ / either;
+}
+
+const PRINT = 32;
+/** A 32 × 32 brightness thumbnail (on white paper): the same picture resized or turned grey keeps nearly the same print. */
+export function picturePrint(img: Rgba): Float32Array {
+  const out = new Float32Array(PRINT * PRINT);
+  const count = new Float32Array(PRINT * PRINT);
+  for (let y = 0; y < img.height; y++) {
+    const py = Math.min(PRINT - 1, Math.floor((y * PRINT) / img.height));
+    for (let x = 0; x < img.width; x++) {
+      const o = (y * img.width + x) * 4;
+      const a = img.data[o + 3] / 255;
+      const l = (0.299 * img.data[o] + 0.587 * img.data[o + 1] + 0.114 * img.data[o + 2]) * a + 255 * (1 - a);
+      const k = py * PRINT + Math.min(PRINT - 1, Math.floor((x * PRINT) / img.width));
+      out[k] += l;
+      count[k]++;
+    }
+  }
+  for (let k = 0; k < out.length; k++) out[k] = count[k] ? out[k] / count[k] : 255;
+  return out;
+}
+/** Two prints this close (mean brightness gap of at most 6 of 255) are the same picture. */
+export const SAME_PICTURE_GAP = 6;
+export function samePicture(a: Float32Array, b: Float32Array): boolean {
+  let sum = 0;
+  for (let k = 0; k < a.length; k++) sum += Math.abs(a[k] - b[k]);
+  return sum / a.length <= SAME_PICTURE_GAP;
 }
 
 export interface PartInfo { name: string; file: string; pixels: number; colour: string }
@@ -165,8 +211,91 @@ export function createRenderRoute(opts: { dir: string; engine: RenderEngine; now
     return jobs.filter((j): j is RouteJob => j !== null).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 50);
   }
 
+  /** Every stored AI picture: route-b renders and cleanups, and the main flow's concepts (<jobs>/<id>/concepts/reference_only/). */
+  async function storedAiPictures(): Promise<Array<{ file: string; label: string }>> {
+    const out: Array<{ file: string; label: string }> = [];
+    const dirs = async (d: string) => (await fs.readdir(d, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory()).map((e) => e.name);
+    const pngs = async (d: string) => (await fs.readdir(d).catch(() => [] as string[])).filter((n) => n.endsWith('.png')).map((n) => path.join(d, n));
+    for (const id of (await dirs(root)).filter((n) => ID_RE.test(n))) {
+      for (const f of await pngs(path.join(root, id, 'renders'))) out.push({ file: f, label: `an AI colour render of route job ${id}` });
+      out.push({ file: path.join(root, id, 'cleanup.png'), label: `the AI line cleanup of route job ${id}` });
+    }
+    for (const id of (await dirs(opts.dir)).filter((n) => n !== 'route-b')) {
+      const c = path.join(opts.dir, id, 'concepts', 'reference_only');
+      for (const f of await pngs(c)) out.push({ file: f, label: `an AI concept of job ${id}` });
+      for (const sub of await dirs(c)) for (const f of await pngs(path.join(c, sub))) out.push({ file: f, label: `an AI concept part of job ${id}` });
+    }
+    return out.slice(0, 5000);
+  }
+  const prints = new Map<string, { key: string; sha: string; print: Float32Array }>();
+  /** Null, or which stored AI picture the rough is (the same file, or the same picture resized or turned grey). */
+  async function matchStored(buf: Buffer, img: Rgba): Promise<string | null> {
+    const sha = sha256(buf);
+    const mine = picturePrint(img);
+    for (const { file, label } of await storedAiPictures()) {
+      const st = await fs.stat(file).catch(() => null);
+      if (!st) continue;
+      const key = `${st.size}:${st.mtimeMs}`;
+      let p = prints.get(file);
+      if (!p || p.key !== key) {
+        const bytes = await fs.readFile(file).catch(() => null);
+        if (!bytes) continue;
+        let print: Float32Array;
+        try { print = picturePrint(decodePng(bytes)); } catch { continue; }
+        p = { key, sha: sha256(bytes), print };
+        prints.set(file, p);
+      }
+      if (p.sha === sha || samePicture(p.print, mine)) return label;
+    }
+    return null;
+  }
+
+  async function setRough(job: RouteJob, buf: Buffer, img: Rgba): Promise<RouteJob> {
+    const match = await matchStored(buf, img);
+    const step = recordRough(job, { sha256: sha256(buf), width: img.width, height: img.height, matchesStored: match }, now());
+    if (!step.ok) {
+      if (match) {
+        await save({ ...job, history: [...job.history, { at: now(), event: `Rough refused: it matches ${match}.` }] });
+        throw new HttpError(409, step.error, 'rough-is-ai');
+      }
+      throw new HttpError(409, step.error);
+    }
+    const dir = jobDir(job.id);
+    await fs.writeFile(path.join(dir, 'rough.png'), buf);
+    await fs.rm(path.join(dir, 'cleanup.png'), { force: true });
+    await fs.rm(path.join(dir, 'cleanup-licences.json'), { force: true });
+    if (job.lineArt?.source === 'L4') await fs.rm(path.join(dir, 'line-art.png'), { force: true });
+    await save(step.job);
+    return step.job;
+  }
+
+  async function cleanupRough(job: RouteJob): Promise<RouteJob> {
+    if (!job.rough || (await fileSha(job.id, 'rough.png')) !== job.rough.sha256) throw new HttpError(409, 'Upload the designer’s rough first.');
+    const dir = jobDir(job.id);
+    let out;
+    try {
+      out = await engine.cleanup(decodePng(await fs.readFile(path.join(dir, 'rough.png'))));
+    } catch (e) {
+      throw new HttpError(503, e instanceof Error ? e.message : 'The line cleanup failed.');
+    }
+    const buf = encodePng(out.image);
+    const next = unwrap(recordCleanup(job, { sha256: sha256(buf), engine: engine.name, mock: engine.mock, licences: out.licences }, now()));
+    await fs.writeFile(path.join(dir, 'cleanup.png'), buf);
+    await writeJsonAtomic(path.join(dir, 'cleanup-licences.json'), out.licences);
+    if (job.lineArt?.source === 'L4') await fs.rm(path.join(dir, 'line-art.png'), { force: true });
+    await save(next);
+    return next;
+  }
+
   async function setLineArt(job: RouteJob, buf: Buffer, img: Rgba, source: LineArtSource): Promise<RouteJob> {
-    const next = unwrap(recordLineArt(job, { sha256: sha256(buf), source, width: img.width, height: img.height }, now()));
+    let fixShare: number | undefined;
+    if (source === 'L4') {
+      if (!job.cleanup || (await fileSha(job.id, 'cleanup.png')) !== job.cleanup.sha256) throw new HttpError(409, 'Make the AI cleanup of the rough first.');
+      const cleanup = decodePng(await fs.readFile(path.join(jobDir(job.id), 'cleanup.png')));
+      if (img.width !== cleanup.width || img.height !== cleanup.height) throw new HttpError(400, `The fixed line must be the same size as the cleanup (${cleanup.width} × ${cleanup.height}).`);
+      fixShare = lineChangedShare(cleanup, img); // measured from the files, never taken from the request
+    }
+    const next = unwrap(recordLineArt(job, { sha256: sha256(buf), source, width: img.width, height: img.height, fixShare }, now()));
     await fs.mkdir(jobDir(job.id), { recursive: true });
     await fs.writeFile(path.join(jobDir(job.id), 'line-art.png'), buf);
     await save(next);
@@ -188,6 +317,17 @@ export function createRenderRoute(opts: { dir: string; engine: RenderEngine; now
       info.push({ name: p.name, file, pixels: p.pixels, colour: DEFAULT_PALETTE[k % DEFAULT_PALETTE.length] });
     }
     await writeJsonAtomic(path.join(jobDir(job.id), 'parts.json'), info);
+    if (next.lineArt?.source === 'L4') {
+      const [roughSha, cleanupSha] = await Promise.all([fileSha(job.id, 'rough.png'), fileSha(job.id, 'cleanup.png')]);
+      if (roughSha !== next.rough?.sha256 || cleanupSha !== next.cleanup?.sha256) throw new HttpError(409, 'The rough or the AI cleanup file changed. Upload them again.');
+      await writeJsonAtomic(path.join(jobDir(job.id), 'line-art-log.json'), {
+        order: job.order, source: 'L4', approvedBy: next.lock!.by, at: next.lock!.at,
+        rough: { file: 'rough.png', sha256: next.rough!.sha256, at: next.rough!.at },
+        cleanup: { file: 'cleanup.png', sha256: next.cleanup!.sha256, engine: next.cleanup!.engine, mock: next.cleanup!.mock, at: next.cleanup!.at },
+        final: { file: 'line-art.png', sha256: next.lineArt.sha256, at: next.lineArt.at },
+        fixShare: next.lineArt.fixShare,
+      });
+    }
     await save(next);
     return next;
   }
@@ -274,6 +414,7 @@ export function createRenderRoute(opts: { dir: string; engine: RenderEngine; now
     await fs.mkdir(out, { recursive: true });
     const files = ['line-art.png', 'paint-over.png', 'human-contribution.json'];
     if (!job.handColour && job.pick) files.push(`licences-r${job.pick.round}.json`);
+    if (job.lineArt?.source === 'L4') files.push('rough.png', 'cleanup.png', 'cleanup-licences.json', 'line-art-log.json');
     for (const f of files) await fs.copyFile(path.join(dir, f), path.join(out, f));
     const note = deliveryNote(job);
     await fs.writeFile(path.join(out, 'ai-assist-note.txt'), `${note}\n`);
@@ -310,10 +451,10 @@ export function createRenderRoute(opts: { dir: string; engine: RenderEngine; now
       return send(res, 200, { job: await load(id), parts: await parts(id) }), true;
     }
     if (req.method !== 'POST') return false;
-    const known = ['line-art', 'line-art/sample', 'line-art/approve', 'render', 'pick', 'reject', 'paint-over', 'paint-over/log', 'approve', 'deliver'];
+    const known = ['rough', 'rough/cleanup', 'line-art', 'line-art/sample', 'line-art/approve', 'render', 'pick', 'reject', 'paint-over', 'paint-over/log', 'approve', 'deliver'];
     if (!known.includes(action)) return false;
     // bodies are read before the job's turn in the queue, so a slow upload never holds the job
-    const isUpload = action === 'line-art' || action === 'paint-over';
+    const isUpload = action === 'line-art' || action === 'paint-over' || action === 'rough';
     const png = isUpload ? await readPng(req) : null;
     const body = isUpload ? {} : await readJsonBody(req);
     const source = new URL(req.url ?? '/', 'http://x').searchParams.get('source') ?? 'L1';
@@ -321,7 +462,7 @@ export function createRenderRoute(opts: { dir: string; engine: RenderEngine; now
       const job = await load(id);
       switch (action) {
         case 'line-art':
-          if (!(source in LINE_ART_SOURCES)) throw new HttpError(400, 'Say where the line art came from (L1, L2 or L3).');
+          if (!(source in LINE_ART_SOURCES)) throw new HttpError(400, 'Say where the line art came from (L1, L2, L3 or L4).');
           return setLineArt(job, png!.buf, png!.img, source as LineArtSource);
         case 'line-art/sample': {
           if (!engine.mock) throw new HttpError(409, 'The demo drawing is only for the mock engine. Upload the designer’s line art.');
@@ -329,6 +470,8 @@ export function createRenderRoute(opts: { dir: string; engine: RenderEngine; now
           return setLineArt(job, encodePng(img), img, 'L1');
         }
         case 'line-art/approve': return lock(job, body);
+        case 'rough': return setRough(job, png!.buf, png!.img);
+        case 'rough/cleanup': return cleanupRough(job);
         case 'render': return render(job, body);
         case 'pick': {
           const next = unwrap(pickRender(job, { index: Number(body.index), by: String(body.by ?? '') }, now()));

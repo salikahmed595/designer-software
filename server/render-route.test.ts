@@ -80,9 +80,53 @@ function repaint(png: Buffer, lineArt: Buffer, share = 0.1, dropLines = false): 
   return encodePng(img);
 }
 
+/** A designer-style rough: the drawing in soft grey pencil with stray marks. */
+function roughOf(art: { width: number; height: number; data: Uint8Array }): Buffer {
+  const img = { width: art.width, height: art.height, data: new Uint8Array(art.data) };
+  for (let i = 0; i < img.width * img.height; i++) {
+    if (isLinePixel(art, i)) img.data.set([90, 90, 95, 255], i * 4);
+    else if (i % 97 === 0) img.data.set([200, 200, 205, 255], i * 4);
+  }
+  return encodePng(img);
+}
+
+/** The designer's fixes: new dark line pixels worth `share` of the existing lines, in the empty top-left corner. */
+function addLines(png: Buffer, share: number): Buffer {
+  const img = decodePng(png);
+  let lines = 0;
+  for (let i = 0; i < img.width * img.height; i++) if (isLinePixel(img, i)) lines++;
+  let left = Math.max(1, Math.ceil(lines * share));
+  for (let y = 2; y < img.height && left > 0; y++) {
+    for (let x = 2; x < 30 && left > 0; x++) {
+      const i = y * img.width + x;
+      if (!isLinePixel(img, i)) { img.data.set([0, 0, 0, 255], i * 4); left--; }
+    }
+  }
+  return encodePng(img);
+}
+
+/** A stand-in AI concept: a soft colour gradient. */
+function gradient(size: number) {
+  const data = new Uint8Array(size * size * 4);
+  for (let i = 0; i < size * size; i++) data.set([(i % size) % 256, 120, Math.floor(i / size) % 256, 255], i * 4);
+  return { width: size, height: size, data };
+}
+
+/** A greyscale copy (a desaturated AI render). */
+function grey(png: Buffer): Buffer {
+  const img = decodePng(png);
+  for (let i = 0; i < img.width * img.height; i++) {
+    const o = i * 4;
+    const l = Math.round(0.299 * img.data[o] + 0.587 * img.data[o + 1] + 0.114 * img.data[o + 2]);
+    img.data.set([l, l, l, 255], o);
+  }
+  return encodePng(img);
+}
+
 /** A pretend real engine (the mock's pictures with a full licence list) for the delivery happy path. */
 const fakeReal: RenderEngine = {
   name: 'test-engine', mock: false,
+  cleanup: mockEngine.cleanup,
   render: async (input) => ({ ...(await mockEngine.render(input)), licences: { engine: 'test-engine', mock: false, models: [{ name: 'SDXL base 1.0', licence: 'CreativeML Open RAIL++-M', url: 'https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0', checked: '2026-12-08', commercialUse: true, file: 'sd_xl_base_1.0.safetensors' }] } }),
 };
 
@@ -221,6 +265,59 @@ describe('route-b HTTP', () => {
     const r = await post(`jobs/${id}/deliver`);
     expect(r.status).toBe(409);
     expect(await r.json()).toMatchObject({ code: 'fan-art' });
+  });
+
+  it('L4: designer rough → mock AI cleanup → designer-fixed final line (measured) → approve; three fingerprints logged', async () => {
+    await start(mockEngine);
+    const id = (await (await post('jobs', order())).json()).job.id as string;
+    expect((await post(`jobs/${id}/rough/cleanup`)).status).toBe(409); // no rough yet
+    const rough = await (await upload(`jobs/${id}/rough`, roughOf(sampleLineArt(160)))).json();
+    expect(rough.job.rough.sha256).toMatch(/^[0-9a-f]{64}$/);
+    const cleaned = await (await post(`jobs/${id}/rough/cleanup`)).json();
+    expect(cleaned.job.cleanup).toMatchObject({ engine: 'mock', mock: true });
+    const cleanup = Buffer.from(await (await fetch(`${base}/jobs/${id}/files/cleanup.png`)).arrayBuffer());
+    // the AI cleanup itself, or a few touched pixels, is not the designer's line
+    const same = await upload(`jobs/${id}/line-art?source=L4`, cleanup);
+    expect(same.status).toBe(409);
+    expect((await upload(`jobs/${id}/line-art?source=L4`, addLines(cleanup, 0.002))).status).toBe(409);
+    const fixed = await (await upload(`jobs/${id}/line-art?source=L4`, addLines(cleanup, 0.15))).json();
+    expect(fixed.job.lineArt.source).toBe('L4');
+    expect(fixed.job.lineArt.fixShare).toBeGreaterThanOrEqual(0.1);
+    const locked = await (await post(`jobs/${id}/line-art/approve`, { sha256: fixed.job.lineArt.sha256, by: 'Designer A' })).json();
+    expect(locked.job.stage).toBe('render');
+    const log = await (await fetch(`${base}/jobs/${id}/files/line-art-log.json`)).json();
+    expect(log).toMatchObject({
+      source: 'L4', approvedBy: 'Designer A',
+      rough: { file: 'rough.png', sha256: rough.job.rough.sha256 }, cleanup: { file: 'cleanup.png', sha256: cleaned.job.cleanup.sha256, mock: true },
+      final: { file: 'line-art.png', sha256: fixed.job.lineArt.sha256 },
+    });
+    expect(log.fixShare).toBe(fixed.job.lineArt.fixShare);
+    expect((await post(`jobs/${id}/render`)).status).toBe(200);
+  });
+
+  it('L4: a rough that matches a stored AI render or concept file blocks the route', async () => {
+    await start(mockEngine);
+    const first = (await (await post('jobs', order())).json()).job.id as string;
+    const sample = await (await post(`jobs/${first}/line-art/sample`)).json();
+    await post(`jobs/${first}/line-art/approve`, { sha256: sample.job.lineArt.sha256, by: 'Designer A' });
+    const rendered = await (await post(`jobs/${first}/render`)).json();
+    const render = Buffer.from(await (await fetch(`${base}/jobs/${first}/files/${rendered.job.rounds[0].renders[1].file}`)).arrayBuffer());
+    const id = (await (await post('jobs', order({ order: 'F-7101' }))).json()).job.id as string;
+    for (const copy of [render, grey(render)]) {
+      const r = await upload(`jobs/${id}/rough`, copy);
+      expect(r.status).toBe(409);
+      expect(await r.json()).toMatchObject({ code: 'rough-is-ai' });
+    }
+    // an AI concept from the main production flow (<jobs>/<id>/concepts/reference_only/)
+    const concept = encodePng(gradient(200));
+    await fs.mkdir(path.join(dir, 'abc123def456', 'concepts', 'reference_only'), { recursive: true });
+    await fs.writeFile(path.join(dir, 'abc123def456', 'concepts', 'reference_only', 'concept-v1.png'), concept);
+    expect(await (await upload(`jobs/${id}/rough`, concept)).json()).toMatchObject({ code: 'rough-is-ai' });
+    const job = (await (await fetch(`${base}/jobs/${id}`)).json()).job;
+    expect(job.rough).toBeUndefined();
+    expect(job.history.filter((h: { event: string }) => /Rough refused/.test(h.event))).toHaveLength(3);
+    // the designer's own rough still goes through
+    expect((await upload(`jobs/${id}/rough`, roughOf(sampleLineArt(160)))).status).toBe(200);
   });
 
   it('the sample drawing is only for the mock engine; files outside the job are never served', async () => {
